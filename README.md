@@ -34,23 +34,34 @@ Unity/                    # Unity 6000.6.3f1 voice-interview prototype
 See **[docs/SETUP.md](docs/SETUP.md)** for the complete setup guide, including
 installing Unity, Blender, Ollama, ComfyUI, and wiring up the MCP servers.
 
-For the playable black-screen menu and voice interview, open `Unity/` in Unity
-Hub and follow **[Unity/README.md](Unity/README.md)**. It uses the local model
-orchestrator, supports microphone interruptions and saves validated JSON before
-exiting. Load game is not implemented yet.
+The Unity menu/interview prototype lives in `Unity/`. Its transport and character
+review flow exist, but **current default game inference is unavailable**: every
+default pipeline remains ineligible under the
+[complete-stack audit](docs/PIPELINE_ELIGIBILITY.md). Missing/default configuration
+and `{}` therefore fail resolution; cached models do not bypass the gate.
+Load game is not implemented.
 
-The implemented text/voice path uses llama.cpp and sherpa-onnx behind the
-local service, not the vision table's Ollama authoring stack. See
-[orchestrator API](orchestrator/README.md) and
-[exact service usage](docs/SERVICE_USAGE.md). Python applications explicitly use
-`orchestrator.client.ServiceClient.start_owned(...)` or `attach(...)` on a worker;
-its synchronous API returns typed text/tool outcomes. The Unity transport is
-implemented and offline-tested. Startup automatically provisions missing selected
-text/speech weights and the configured llama.cpp runtime. Unity's `--text-only`
-selects the text profile without speech/audio devices. Image/3D/animation serving
-is opt-in and experimental, requiring configured cached visual workers and weights;
-automatic visual provisioning, shipping clearance, music/SFX serving and joint
-resource scheduling remain unresolved.
+The runtime uses llama.cpp and sherpa-onnx, not the vision table's Ollama authoring
+stack. One [startup configuration](docs/ORCHESTRATOR_CONFIGURATION.md) controls
+pipeline selection, resource reserves, background provisioning and managed cache
+policy. Run `python -m orchestrator.configuration_gui` (or installed
+`echocradle-config`) to inspect/edit it without Unity or inference startup.
+Its lazy managed cleanup backend makes **Delete unused models** available on a
+valid resolvable draft, with preview and confirmation; ordinary configuration
+operations do not open managed storage. Packaged text URLs are revision-pinned,
+and model/runtime downloads enforce supplied SHA-256s and exact published sizes.
+That artifact binding does **not** clear the remaining complete-stack audit.
+See [package overview](orchestrator/README.md) and
+[service usage](docs/SERVICE_USAGE.md).
+
+Python applications use `ServiceClient.start_owned(config_path=...)` or `attach(...)`
+off the UI thread. Unity's `--orchestrator-config` supplies the same file;
+`--text-only` changes interaction, not pipeline selection. Service liveness,
+configuration readiness and installed/loaded models are distinct. AI downloads or
+warmup must not gate entering the game; requests need pending/error UI or scripted
+fallbacks. **Visual capabilities are unsupported/unavailable through public startup**;
+cached experimental workers cannot be selected there. Automatic visual-stack
+provisioning and a functioning end-to-end character-generation player are not claimed.
 
 ## Skills
 

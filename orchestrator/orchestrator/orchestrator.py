@@ -1,113 +1,226 @@
-"""The orchestrator: the single object the game and experiments talk to.
-
-It wires together the catalog, probe, store, planner and hosts, and exposes a
-small, blocking-but-quick API. Every call returns as soon as it has an answer;
-heavy work happens inside the hosts.
-
-Typical use::
-
-    mo = ModelOrchestrator()
-    mo.start()                       # probe + load the text model
-    reply = mo.chat([{"role": "user", "content": "hi"}])
-    audio = mo.speak("hello", out_path)
-    text  = mo.transcribe(wav_path)
-    mo.stop()
-
-The orchestrator is intentionally *not* a web service yet. The design doc's
-HTTP surface can be layered on top later without changing this API.
-"""
+"""Fixed startup-resolved pipelines with managed provisioning and admission."""
 
 from __future__ import annotations
 
-import logging
+import json
+import os
+import tempfile
 import threading
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from orchestrator.catalog import Catalog, Modality
-from orchestrator.errors import ModelNotAvailableError, OrchestratorError
+from orchestrator.admission import AdmissionError, RuntimeAdmission
+from orchestrator.config import (ConfigurationError, OrchestratorConfig,
+                                 config_path as configuration_path, load_configuration)
+from orchestrator.deployment import RuntimeAssets
 from orchestrator.hosts.base import HostError
 from orchestrator.hosts.speech import SpeechResult, SttHost, TtsHost
 from orchestrator.hosts.text import TextHost
-from orchestrator.paths import cache_dir
-from orchestrator.planner import Planner
+from orchestrator.pipelines import PipelineCatalog
 from orchestrator.probe import ProbeReport, probe
+from orchestrator.provisioning import ProvisioningCoordinator, ProvisioningFailed, asset_adapters
+from orchestrator.resolution import HardwareSnapshot, hardware_from_report, resolve_configuration
 from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.store import ModelStore
-from orchestrator.visual import VisualBackend, VisualError
+from orchestrator.visual import VisualCancelled
+from orchestrator.visual_deployment import VISUAL_STAGES, VisualHost, visual_backend
 
-log = logging.getLogger("orchestrator")
+
+def _admitted(role: str):
+    """Keep a fixed host's lane and leases for a complete synchronous request."""
+    def decorate(method):
+        @wraps(method)
+        def locked(self, *args, **kwargs):
+            if "model_id" in kwargs:
+                raise ConfigurationError("Per-call model selection is forbidden")
+            with self.request(role):
+                return method(self, *args, **kwargs)
+        return locked
+    return decorate
 
 
-def _gpu_serialized(method):
-    """Hold the shared reentrant lane for synchronous text/lifecycle operations."""
-    @wraps(method)
-    def locked(self, *args, **kwargs):
-        with self.gpu_lock:
-            return method(self, *args, **kwargs)
-    return locked
+def _write_report(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.",
+                                         suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write((json.dumps(payload, indent=2, allow_nan=False) + "\n").encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class ModelOrchestrator:
-    """Owns models, picks them, loads them, and runs requests."""
+    """Resolve once; background-provision assets, then admit fixed native hosts.
+
+    Direct host callers must hold request(capability) for the full native job.
+    Injected stores are caller-owned. stop waits for workers before releasing leases.
+    """
 
     def __init__(
         self,
+        config_path: str | Path | None = None,
         *,
+        config: OrchestratorConfig | None = None,
         catalog: Catalog | None = None,
         store: ModelStore | None = None,
-        report: ProbeReport | None = None,
-        text_base_url: str | None = None,
-        shippable_only: bool = False,
-        cache: Path | None = None,
+        report: ProbeReport | HardwareSnapshot | None = None,
         runtimes: RuntimeCatalog | None = None,
-        visual_config: Path | None = None,
+        pipeline_catalog: PipelineCatalog | None = None,
+        hosts: dict[str, Any] | None = None,
+        hardware_probe: Callable[[], HardwareSnapshot] | None = None,
+        assets=None,
+        runtime_ensure=None,
+        runtime_ready=None,
+        resolved_path: Path | None = None,
     ) -> None:
+        if config is not None and not isinstance(config, OrchestratorConfig):
+            raise ConfigurationError("config must be an OrchestratorConfig")
+        self.config = config if config is not None else load_configuration(config_path)
         self.catalog = catalog if catalog is not None else Catalog.default()
-        self.store = store or ModelStore()
-        self.report = report or probe()
-        self.planner = Planner(self.catalog, self.report)
-        self.shippable_only = shippable_only
-        self.cache = cache or cache_dir()
-        # Service callers using hosts directly must take this same lock.
-        self.gpu_lock = threading.RLock()
-        self.visual = (VisualBackend(visual_config, shippable_only=shippable_only)
-                   if visual_config is not None else None)
-
+        self.report = report if report is not None else probe()
+        inventory = (pipeline_catalog if pipeline_catalog is not None
+                     else PipelineCatalog.default(self.catalog))
+        self.resolved = resolve_configuration(self.config, self.report, inventory)
+        selections = self.resolved.selections
+        if set(selections) - {"agentic", "tts", "stt", *VISUAL_STAGES}:
+            raise ConfigurationError("Selected capability has no product inference adapter")
+        for role, pipeline in selections.items():
+            if role in VISUAL_STAGES:
+                if pipeline.model_ids:
+                    raise ConfigurationError(f"{role}: visual workers use deployment assets, not models")
+                continue
+            if len(pipeline.model_ids) != 1:
+                raise ConfigurationError(f"{role}: adapter requires one primary model")
+            self.catalog.get(pipeline.model_ids[0])
+        device_id = self.resolved.budget.device_id
+        if any(p.peak_vram_gib for p in selections.values()) and (
+            not device_id.startswith("cuda:") or not device_id[5:].isdigit()
+        ):
+            raise ConfigurationError("Text adapter requires a cuda:<ordinal> device ID")
+        if hosts is not None and set(selections) - set(hosts) - set(VISUAL_STAGES):
+            raise ConfigurationError("Missing selected inference host")
+        target = configuration_path(config_path)
+        self.resolved_path = Path(resolved_path) if resolved_path else target.with_suffix(
+            ".resolved.json")
+        if self.resolved_path.resolve() == target.resolve():
+            raise ConfigurationError("Resolved report must not overwrite user configuration")
+        _write_report(self.resolved_path, self.resolved.to_dict())
+        # Complete resolution precedes all store, host and provisioning construction.
+        self._owns_store = store is None
+        self.store = store if store is not None else ModelStore()
+        self.storage = self.store.storage
+        self.storage.floor_bytes = int(self.config.storage.min_free_gib * 1024 ** 3)
+        self.storage.evict_unselected = self.config.storage.evict_unselected
         self.runtimes = runtimes if runtimes is not None else RuntimeCatalog.default()
-        self.text = TextHost(base_url=text_base_url, runtime=self.runtimes.get("llama.cpp"))
-        self.tts = TtsHost()
-        self.stt = SttHost()
-
-        self._hosts = {
-            Modality.TEXT: self.text,
-            Modality.TTS: self.tts,
-            Modality.STT: self.stt,
+        self._deployment = RuntimeAssets(self.store, self.runtimes)
+        if hosts is None:
+            hosts = {}
+            if "agentic" in selections:
+                pipeline = selections["agentic"]
+                runtime = self.runtimes.get("llama.cpp")
+                hosts["agentic"] = TextHost(
+                    runtime=runtime, binary_dir=self._deployment.path(runtime),
+                    n_gpu_layers=(0 if pipeline.devices == ("cpu",) else
+                                  int(pipeline.adapter_options.get("n_gpu_layers", 99))),
+                    context=int(pipeline.workload_limits.get("context", 4096)),
+                    provision_on_load=False,
+                    main_gpu=(int(self.resolved.budget.device_id.split(":")[1])
+                              if pipeline.peak_vram_gib else None),
+                )
+            if "tts" in selections:
+                hosts["tts"] = TtsHost()
+            if "stt" in selections:
+                hosts["stt"] = SttHost()
+        hosts = dict(hosts)
+        self.visual = None
+        self._visual_hosts: dict[str, VisualHost] = {}
+        backends = {}
+        for role, stage in VISUAL_STAGES.items():
+            if role not in selections:
+                continue
+            pipeline = selections[role]
+            deployment_config = pipeline.adapter_options.get("deployment_config")
+            if deployment_config is not None and (
+                not isinstance(deployment_config, str) or not deployment_config
+            ):
+                raise ConfigurationError(f"{role}: deployment_config must be a nonempty path")
+            if deployment_config not in backends:
+                backends[deployment_config] = visual_backend(deployment_config)
+            backend = backends[deployment_config]
+            if self.visual is None:
+                self.visual = backend
+            visual_host = VisualHost(pipeline.id, stage, backend)
+            self._visual_hosts[role] = visual_host
+            hosts.setdefault(role, visual_host)
+        self._hosts = dict(hosts)
+        self.text, self.tts, self.stt = (hosts.get(k) for k in ("agentic", "tts", "stt"))
+        visual_assets = {
+            asset_id: self._visual_hosts[role].asset_adapter(asset_id)
+            for role, pipeline in selections.items() if role in VISUAL_STAGES
+            for asset_id in pipeline.asset_ids if asset_id.startswith("visual:")
         }
-        self._started = False
+        adapters = asset_adapters(
+            self.store, self.catalog,
+            {a for p in selections.values() for a in p.asset_ids} - visual_assets.keys(),
+            runtime_ensure=runtime_ensure or self._deployment.ensure,
+            runtime_ready=runtime_ready or self._deployment.ready,
+        ) if assets is None else dict(assets)
+        adapters = {**visual_assets, **adapters}
+        self.provisioning = ProvisioningCoordinator(
+            selections, adapters, storage=self.storage,
+            startup_prefetch=self.config.provisioning.startup_prefetch,
+            priority=self.config.provisioning.priority,
+        )
+
+        def snapshot() -> HardwareSnapshot:
+            value = hardware_probe() if hardware_probe is not None else (
+                report if report is not None else probe(samples=1))
+            return value if isinstance(value, HardwareSnapshot) else hardware_from_report(value)
+
+        self._admission = RuntimeAdmission(self.resolved, self.storage, self._hosts,
+                                           snapshot, self._load)
+        self.gpu_lock = self._admission.gpu_lock
+        self._lifecycle = threading.RLock()
+        self._stopped = False
 
     # -- lifecycle ---------------------------------------------------------
 
-    def start(self, *, warm: tuple[Modality, ...] = (Modality.TEXT,)) -> None:
-        """Probe is already done; optionally pre-load models for ``warm``."""
-        for modality in warm:
-            try:
-                self.ensure_model(modality)
-            except (ModelNotAvailableError, OrchestratorError) as exc:
-                log.warning("could not warm %s: %s", modality.value, exc)
-        self._started = True
+    def start(self) -> None:
+        """Nonblocking prefetch; never warm inference hosts."""
+        with self._lifecycle:
+            if self._stopped:
+                raise AdmissionError("startup", code="ORCHESTRATOR_STOPPED")
+            self.provisioning.start()
 
-    @_gpu_serialized
     def stop(self) -> None:
-        for host in self._hosts.values():
-            try:
-                host.unload()
-            except Exception:  # noqa: BLE001 - shutdown must not raise
-                log.exception("error unloading %s", host.modality)
-        self._started = False
+        with self._lifecycle:
+            if self._stopped:
+                return
+            self._stopped = True
+        try:
+            # Unblock dependency waiters before waiting for active native lanes.
+            # Signalling alone never releases their assets or process leases.
+            self.provisioning.request_stop()
+            self._admission.stop()
+            self.provisioning.stop()
+            if self._owns_store:
+                self.store.close()
+        except BaseException:
+            with self._lifecycle:
+                self._stopped = False
+            raise
 
     def __enter__(self) -> ModelOrchestrator:
+        self.start()
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -116,87 +229,133 @@ class ModelOrchestrator:
     # -- model management --------------------------------------------------
 
     def create_vad(self):
-        """Load the small CPU Silero speech detector from the shared model store.
-
-        This is an auxiliary speech component, not a competing task model.
-        A missing model is downloaded once from sherpa-onnx's official release.
-        """
-        import urllib.request
-
+        """Obtain VAD through the same audited speech manifest and managed queue."""
         from orchestrator.vad import SileroVad
+        pipeline = self.resolved.selections.get("stt")
+        if pipeline is None or "silero-vad" not in pipeline.asset_ids:
+            raise AdmissionError("stt", code="VAD_NOT_CONFIGURED")
+        with self.request("stt"):
+            installed = self.store.installed(self.catalog.get("silero-vad"))
+            if installed is None:
+                raise AdmissionError("stt", code="ASSET_NOT_READY")
+            path = installed.path
+            return SileroVad(path if path.is_file() else path / "silero_vad.onnx")
 
-        directory = self.store.root / "silero-vad"
-        path = directory / "silero_vad.onnx"
-        if not path.exists():
-            directory.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".part")
-            try:
-                request = urllib.request.Request(
-                    self.catalog.get("silero-vad").url
-                )
-                with urllib.request.urlopen(request, timeout=30) as response:
-                    payload = response.read(2 * 1024 * 1024 + 1)
-                if not 100_000 <= len(payload) <= 2 * 1024 * 1024:
-                    raise OrchestratorError("Unexpected Silero VAD download size")
-                temporary.write_bytes(payload)
-                SileroVad(temporary)  # Validate before installing the model.
-                temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
-        return SileroVad(path)
+    @staticmethod
+    def _role(capability: str | Modality) -> str:
+        value = capability.value if isinstance(capability, Modality) else capability
+        return {"text": "agentic", "animate_3d": "animation"}.get(value, value)
 
-    def ensure_model(
-        self,
-        modality: Modality,
-        *,
-        model_id: str | None = None,
-        progress=None,
-    ):
-        """Plan, download if needed, and load a model for ``modality``."""
-        if modality is Modality.TEXT:
+    @contextmanager
+    def request(self, capability: str | Modality) -> Iterator[Any]:
+        """Own admission for direct host calls, including full generator lifetime."""
+        role = self._role(capability)
+        with self._lifecycle:
+            if self._stopped:
+                raise AdmissionError(role, code="ORCHESTRATOR_STOPPED")
+            if role not in self.resolved.selections:
+                raise AdmissionError(role, code="UNSUPPORTED_CAPABILITY")
+            future = self.provisioning.request(role)
+        try:
+            future.result()
+        except ProvisioningFailed as exc:
+            error = AdmissionError(role, code=exc.error.code, resource="dependency")
+            error.retryable = exc.error.retryable
+            raise error from exc
+        if role in VISUAL_STAGES:
             with self.gpu_lock:
-                return self._load_model(modality, model_id=model_id, progress=progress)
-        return self._load_model(modality, model_id=model_id, progress=progress)
+                self._release_text_for_visual(role)
+                with self._admission.request(role) as host:
+                    yield host
+        else:
+            with self._admission.request(role) as host:
+                yield host
 
-    def _load_model(self, modality: Modality, *, model_id: str | None = None, progress=None):
-        plan = self.planner.plan(
-            modality,
-            shippable_only=self.shippable_only,
-            model_id=model_id,
-        )
-        log.info("planned %s -> %s (%s)", modality.value, plan.model.id, plan.reason)
-        installed = self.store.ensure(plan.model, progress=progress)
-        host = self._hosts[modality]
-        if host.loaded_model_id != plan.model.id:
-            host.load(installed)
-            if modality is Modality.TTS:
-                speaker = plan.model.params.get("speaker_id", 0)
-                # A fallback model may have only one voice. Never carry Kokoro's
-                # speaker (or a previous override) into a different model.
-                self.tts.speaker_id = (
-                    speaker if isinstance(speaker, int) and 0 <= speaker < self.tts.num_speakers
-                    else 0
-                )
-        return plan.model
+    def _release_text_for_visual(self, role: str) -> None:
+        """Even resident portfolios cannot leave a text server on the worker GPU."""
+        if self.text is None:
+            return
+        with self._admission._condition:
+            if "agentic" in self._admission._active:
+                raise AdmissionError(role, code="CONCURRENCY_NOT_SUPPORTED")
+            if getattr(self.text, "base_url", None) is not None:
+                raise AdmissionError(role, code="UNLOAD_FAILED")
+            if "agentic" in self._admission._leases:
+                self._admission._unload("agentic")
+            elif self.text.loaded_model_id is not None:
+                self.text.unload()
+            if (self.text.loaded_model_id is not None
+                    or getattr(self.text, "_process", None) is not None):
+                raise AdmissionError(role, code="UNLOAD_FAILED")
+
+    def ensure_model(self, capability: str | Modality):
+        """Prepare selection only; direct inference must still hold request()."""
+        role = self._role(capability)
+        with self.request(role):
+            if role in VISUAL_STAGES:
+                return self.resolved.selections[role]
+            return self.catalog.get(self.resolved.selections[role].model_ids[0])
+
+    def _load(self, role: str) -> None:
+        pipeline = self.resolved.selections[role]
+        if role in VISUAL_STAGES:
+            self._hosts[role].load()
+            return
+        model = self.catalog.get(pipeline.model_ids[0])
+        installed = self.store.installed(model)
+        if installed is None:
+            raise AdmissionError(role, code="ASSET_NOT_READY")
+        host = self._hosts[role]
+        host.load(installed)
+        if role == "tts":
+            speaker = model.params.get("speaker_id", 0)
+            host.speaker_id = (speaker if type(speaker) is int
+                               and 0 <= speaker < host.num_speakers else 0)
 
     def capabilities(self) -> dict[str, Any]:
-        """Probe report plus what the planner would choose per modality."""
-        choices: dict[str, Any] = {}
-        for modality in Modality:
-            try:
-                plan = self.planner.plan(modality, shippable_only=self.shippable_only)
-                choices[modality.value] = {
-                    "model_id": plan.model.id,
-                    "quality": plan.model.quality,
-                    "reason": plan.reason,
-                }
-            except ModelNotAvailableError as exc:
-                choices[modality.value] = {"model_id": None, "reason": str(exc)}
-        return {"probe": self.report.to_dict(), "planned": choices}
+        """Snapshot only: no probes, installs or native calls."""
+        statuses = {k: v.to_dict() for k, v in self.provisioning.status().items()}
+        return {"probe": self.report.to_dict(), "provisioning": statuses,
+                "capabilities": {
+                    role: {**statuses[role], "pipeline_id": p.id,
+                           "model_id": p.model_ids[0] if p.model_ids else None,
+                           **({"cached_only": True,
+                               **self._visual_hosts[role].availability()}
+                              if role in self._visual_hosts else {})}
+                    for role, p in self.resolved.selections.items()}}
+
+    # -- cached visual workers ---------------------------------------------
+
+    def _visual_call(self, role: str, method: str, *args: Any, **kwargs: Any) -> Path:
+        should_stop = kwargs.get("should_stop")
+        if should_stop is not None and should_stop():
+            raise VisualCancelled("Visual generation cancelled")
+        with self.request(role):
+            if should_stop is not None and should_stop():
+                raise VisualCancelled("Visual generation cancelled")
+            host = self._visual_hosts[role]
+            host.require_cached()
+            return getattr(host.backend, method)(*args, **kwargs)
+
+    def generate_image(self, text: str, output: Path, *, seed: int,
+                       negative_prompt: str = "",
+                       should_stop: Callable[[], bool] | None = None) -> Path:
+        return self._visual_call("image", "generate_image", text, output, seed=seed,
+                                 negative_prompt=negative_prompt, should_stop=should_stop)
+
+    def generate_3d(self, image: Path, output: Path, *, seed: int,
+                    should_stop: Callable[[], bool] | None = None) -> Path:
+        return self._visual_call("image_to_3d", "generate_3d", image, output, seed=seed,
+                                 should_stop=should_stop)
+
+    def animate_3d(self, mesh: Path, output: Path, *, seed: int,
+                   should_stop: Callable[[], bool] | None = None) -> Path:
+        return self._visual_call("animation", "animate_3d", mesh, output, seed=seed,
+                                 should_stop=should_stop)
 
     # -- text --------------------------------------------------------------
 
-    @_gpu_serialized
+    @_admitted("agentic")
     def chat(
         self,
         messages: list[dict[str, str]],
@@ -204,10 +363,8 @@ class ModelOrchestrator:
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 512,
         temperature: float = 0.7,
-        model_id: str | None = None,
     ) -> str:
         """One text completion. Loads the text model on first use."""
-        self._ensure_loaded(Modality.TEXT, model_id)
         return self.text.chat(
             messages,
             json_schema=json_schema,
@@ -221,16 +378,19 @@ class ModelOrchestrator:
         *,
         max_tokens: int = 512,
         temperature: float = 0.7,
-        model_id: str | None = None,
+        json_schema: dict[str, Any] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> Iterator[str]:
         """Stream a text completion as deltas."""
         # A generator must own the lane during iteration, not just construction.
         # Exhaust/close it on the creating thread before another lane can run.
-        with self.gpu_lock:
-            self._ensure_loaded(Modality.TEXT, model_id)
-            stream = self.text.stream_chat(
-                messages, max_tokens=max_tokens, temperature=temperature
-            )
+        with self.request("agentic"):
+            options = {"max_tokens": max_tokens, "temperature": temperature}
+            if json_schema is not None:
+                options["json_schema"] = json_schema
+            if should_stop is not None:
+                options["should_stop"] = should_stop
+            stream = self.text.stream_chat(messages, **options)
             try:
                 yield from stream
             finally:
@@ -238,7 +398,7 @@ class ModelOrchestrator:
                 if close is not None:
                     close()
 
-    @_gpu_serialized
+    @_admitted("agentic")
     def chat_with_tools(
         self,
         messages: list[dict[str, str]],
@@ -247,13 +407,11 @@ class ModelOrchestrator:
         max_tokens: int = 512,
         temperature: float = 0.7,
         max_rounds: int = 4,
-        model_id: str | None = None,
     ) -> tuple[str, list[Any]]:
         """Chat, letting the model call tools from ``registry`` mid-turn.
 
         Returns ``(final_text, tool_calls)``.
         """
-        self._ensure_loaded(Modality.TEXT, model_id)
         return self.text.chat_with_tools(
             messages,
             registry,
@@ -262,7 +420,7 @@ class ModelOrchestrator:
             max_rounds=max_rounds,
         )
 
-    @_gpu_serialized
+    @_admitted("agentic")
     def stream_chat_with_tools(
         self,
         messages: list[dict[str, str]],
@@ -273,7 +431,6 @@ class ModelOrchestrator:
         max_rounds: int = 4,
         on_text: Any = None,
         should_stop: Any = None,
-        model_id: str | None = None,
     ) -> tuple[str, list[Any]]:
         """Stream a chat turn, executing tool calls, reporting text as it arrives.
 
@@ -282,7 +439,6 @@ class ModelOrchestrator:
         when it returns True generation is abandoned and the text so far is
         returned — the mechanism behind barge-in.
         """
-        self._ensure_loaded(Modality.TEXT, model_id)
         return self.text.stream_chat_with_tools(
             messages,
             registry,
@@ -293,71 +449,30 @@ class ModelOrchestrator:
             should_stop=should_stop,
         )
 
-    # -- experimental cached visual generation -----------------------------
-
-    def _visual_call(self, method: str, *args: Any, **kwargs: Any) -> Path:
-        with self.gpu_lock:
-            if self.shippable_only:
-                raise VisualError("Experimental visual stages forbidden in shippable_only mode")
-            if self.visual is None:
-                raise VisualError("Visual backend is not configured")
-            should_stop = kwargs.get("should_stop")
-            if should_stop is not None and should_stop():
-                from orchestrator.visual import VisualCancelled
-
-                raise VisualCancelled("Visual generation cancelled")
-            # An external server is not owned by us: unload() cannot free its GPU.
-            if self.text.base_url is not None:
-                raise VisualError("Cannot release GPU memory owned by an external text server")
-            try:
-                self.text.unload()
-            except Exception as exc:
-                raise VisualError("Could not unload text before visual inference") from exc
-            if self.text.loaded_model_id is not None or self.text._process is not None:
-                raise VisualError("Text host remains resident; visual inference refused")
-            # _ensure_loaded (or service ensure_model) lazily reloads text on next use.
-            return getattr(self.visual, method)(*args, **kwargs)
-
-    def generate_image(self, text: str, output: Path, *, seed: int,
-                       negative_prompt: str = "",
-                       should_stop: Callable[[], bool] | None = None) -> Path:
-        """Generate a cached experimental PNG, unloading text under ``gpu_lock``."""
-        return self._visual_call("generate_image", text, output, seed=seed,
-                                 negative_prompt=negative_prompt, should_stop=should_stop)
-
-    def generate_3d(self, image: Path, output: Path, *, seed: int,
-                    should_stop: Callable[[], bool] | None = None) -> Path:
-        """Reconstruct a static GLB from a PNG using the cached TripoSR worker."""
-        return self._visual_call("generate_3d", image, output, seed=seed, should_stop=should_stop)
-
-    def animate_3d(self, mesh: Path, output: Path, *, seed: int,
-                   should_stop: Callable[[], bool] | None = None) -> Path:
-        """Auto-rig, texture, generate and retarget five clips using cached 0110 workers."""
-        return self._visual_call("animate_3d", mesh, output, seed=seed, should_stop=should_stop)
-
     # -- speech ------------------------------------------------------------
 
+    @_admitted("tts")
     def speak(
         self,
         text: str,
         out_path: Path | str,
         *,
-        model_id: str | None = None,
         speaker_id: int | None = None,
     ) -> SpeechResult:
         """Synthesize ``text`` to a WAV file."""
-        self._ensure_loaded(Modality.TTS, model_id)
         if speaker_id is not None:
+            if type(speaker_id) is not int or not 0 <= speaker_id < self.tts.num_speakers:
+                raise ConfigurationError("Speaker ID outside model range")
             self.tts.speaker_id = speaker_id
         return self.tts.synthesize(text, Path(out_path))
 
+    @_admitted("tts")
     def speak_streaming(
         self,
         text: str,
         out_dir: Path | str,
         player: Any | None = None,
         *,
-        model_id: str | None = None,
         speaker_id: int | None = None,
         prefix: str = "line",
         index: int = 0,
@@ -367,8 +482,9 @@ class ModelOrchestrator:
         Pass an :class:`~orchestrator.hosts.speech.AudioPlayer` to hear it; the
         WAVs are written either way.
         """
-        self._ensure_loaded(Modality.TTS, model_id)
         if speaker_id is not None:
+            if type(speaker_id) is not int or not 0 <= speaker_id < self.tts.num_speakers:
+                raise ConfigurationError("Speaker ID outside model range")
             self.tts.speaker_id = speaker_id
         return self.tts.speak_streaming(
             text, Path(out_dir), player, prefix=prefix, index=index
@@ -379,33 +495,36 @@ class ModelOrchestrator:
         chunks: Iterator[str],
         out_dir: Path | str,
         *,
-        model_id: str | None = None,
         prefix: str = "tts",
     ) -> Iterator[SpeechResult]:
         """Synthesize a text stream sentence by sentence, as it arrives."""
-        self._ensure_loaded(Modality.TTS, model_id)
         from orchestrator.streaming import stream_sentences  # noqa: PLC0415
 
-        return self.tts.stream_sentences(
-            stream_sentences(chunks), Path(out_dir), prefix=prefix
-        )
+        with self.request("tts"):
+            stream = self.tts.stream_sentences(stream_sentences(chunks), Path(out_dir),
+                                               prefix=prefix)
+            try:
+                yield from stream
+            finally:
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    close()
 
+    @_admitted("stt")
     def transcribe(
         self,
         wav_path: Path | str,
         *,
-        model_id: str | None = None,
         on_partial=None,
     ) -> str:
         """Transcribe a WAV file, reporting partials as they are recognised."""
-        self._ensure_loaded(Modality.STT, model_id)
         return self.stt.transcribe_stream(Path(wav_path), on_partial=on_partial)
 
+    @_admitted("stt")
     def listen(
         self,
         recorder: Any,
         *,
-        model_id: str | None = None,
         on_partial=None,
         on_ready=None,
         on_block=None,
@@ -418,7 +537,6 @@ class ModelOrchestrator:
         start talking. ``on_block`` receives each captured audio block, which is
         useful for saving the raw audio or showing a level meter.
         """
-        self._ensure_loaded(Modality.STT, model_id)
         return self.stt.transcribe_mic(
             recorder,
             on_partial=on_partial,
@@ -426,11 +544,11 @@ class ModelOrchestrator:
             on_block=on_block,
         )
 
+    @_admitted("stt")
     def listen_continuous(
         self,
         recorder: Any,
         *,
-        model_id: str | None = None,
         on_partial=None,
         on_block=None,
     ) -> str:
@@ -439,27 +557,6 @@ class ModelOrchestrator:
         Streaming models are fed the live block stream; offline models capture
         the whole utterance first and decode it in one pass.
         """
-        self._ensure_loaded(Modality.STT, model_id)
         return self.stt.listen(recorder, on_partial=on_partial, on_block=on_block)
-
-    # -- internals ---------------------------------------------------------
-
-    def _ensure_loaded(self, modality: Modality, model_id: str | None) -> None:
-        host = self._hosts[modality]
-        loaded_id = host.loaded_model_id
-        if loaded_id is not None and (model_id is None or model_id == loaded_id):
-            try:
-                self.planner.plan(
-                    modality, model_id=loaded_id, shippable_only=self.shippable_only
-                )
-            except (ModelNotAvailableError, KeyError):
-                # No-ID callers can fall back if the loaded model is no longer
-                # eligible. Explicit overrides must still pass all checks.
-                if model_id is not None:
-                    raise
-            else:
-                return
-        self.ensure_model(modality, model_id=model_id)
-
 
 __all__ = ["ModelOrchestrator", "HostError"]

@@ -51,6 +51,8 @@ class TextHost:
         startup_timeout_s: float = 180.0,
         binary_dir: Path | None = None,
         runtime: RuntimeDescriptor | None = None,
+        provision_on_load: bool = True,
+        main_gpu: int | None = None,
     ) -> None:
         #: When ``base_url`` is set the host talks to an *external* server
         #: (e.g. a running Ollama) and never spawns a process.
@@ -60,6 +62,8 @@ class TextHost:
         self.context = context
         self.startup_timeout_s = startup_timeout_s
         self.runtime = runtime if runtime is not None else RuntimeCatalog.default().get("llama.cpp")
+        self.provision_on_load = provision_on_load
+        self.main_gpu = main_gpu
         self.binary_dir = binary_dir or self.runtime.cache_dir(model_store_dir())
         self._process: subprocess.Popen | None = None
         self._model: InstalledModel | None = None
@@ -558,6 +562,9 @@ class TextHost:
             # for native tool calling and for reasoning models to behave.
             "--jinja",
         ]
+        if self.main_gpu is not None:
+            # A resolved portfolio belongs to ONE device, never pooled GPUs.
+            cmd.extend(["--split-mode", "none", "--main-gpu", str(self.main_gpu)])
         self._process = subprocess.Popen(
             cmd,
             cwd=str(exe.parent),
@@ -587,6 +594,8 @@ class TextHost:
                        if path.is_file() and path.stat().st_size > 0), None)
         if cached is not None:
             return cached
+        if not self.provision_on_load:
+            raise HostError("Managed text runtime is not ready; provisioning must finish first")
         # Publish only after *all* archives succeed. An executable extracted
         # before a failed CUDA dependency download must not count as installed.
         self.binary_dir.parent.mkdir(parents=True, exist_ok=True)

@@ -197,14 +197,16 @@ public sealed class VisualTransportTests
     }
 
     [Test]
-    public void OwnedStartup_CommandQuotesProfileConfigAndTrailingSlashes()
+    public void OwnedStartup_CommandQuotesConfigAndTrailingSlashes()
     {
         Type type = typeof(OwnedOrchestrator).Assembly.GetType("EchoCradle.Orchestration.WindowsOrchestratorProcess");
         MethodInfo build = type.GetMethod("BuildCommand", BindingFlags.Static | BindingFlags.NonPublic);
-        string command = (string)build.Invoke(null, new object[] { @"C:\Python Folder\python.exe", "visual", @"C:\Visual Config\automatic.json" });
-        Assert.That(command, Is.EqualTo("\"C:\\Python Folder\\python.exe\" -m orchestrator.service --profile \"visual\" --port 0 --visual-config \"C:\\Visual Config\\automatic.json\""));
-        command = (string)build.Invoke(null, new object[] { "python", "voice", "C:\\folder\\" });
+        string command = (string)build.Invoke(null, new object[] { @"C:\Python Folder\python.exe", @"C:\Config Folder\orchestrator.json" });
+        Assert.That(command, Is.EqualTo("\"C:\\Python Folder\\python.exe\" -m orchestrator.service --port 0 --config-path \"C:\\Config Folder\\orchestrator.json\""));
+        command = (string)build.Invoke(null, new object[] { "python", "C:\\folder\\" });
         Assert.That(command, Does.EndWith("\"C:\\folder\\\\\""));
+        command = (string)build.Invoke(null, new object[] { "python", null });
+        Assert.That(command, Does.Not.Contain("--config-path"));
     }
 
     private sealed class VisualServer : IDisposable
@@ -304,7 +306,7 @@ public sealed class VisualTransportTests
                         string path = request[1], method = request[0], media = "application/json", extra = "";
                         int status = 200;
                         JObject result = Identity(); byte[] raw = null;
-                        if (path == "/v1/health/ready") { result["ready"] = true; result["state"] = "ready"; }
+                        if (path == "/v1/health/live") { result["live"] = true; result["state"] = "starting"; }
                         else if (path == "/v1/capabilities") { result["kinds"] = new JObject(); result["probe"] = new JObject(); }
                         else if (path == "/v1/artifacts")
                         {

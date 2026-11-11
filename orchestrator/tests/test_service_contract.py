@@ -16,6 +16,7 @@ from orchestrator.service_protocol import (
     JSON_LIMIT, JobSpec, ServiceError, decode, decode_value, encode, session_spec,
 )
 from orchestrator.tools import ToolCall, ToolSpec
+from service_fakes import facade
 
 
 DECLARATION = ToolSpec("lookup", "Local lookup", {
@@ -27,6 +28,7 @@ DECLARATION = ToolSpec("lookup", "Local lookup", {
 def runtime(config: ServiceConfig | None = None) -> _Runtime:
     service = _Runtime(config or ServiceConfig(), None, None)
     service.state = "ready"
+    service.facade = facade()
     service.diagnostics["actual"]["text"] = {"model_id": "offline"}
     return service
 
@@ -56,7 +58,8 @@ def test_value_decoder_remains_strict(raw: str) -> None:
 ])
 def test_inference_accepts_admitted_schema_roots(schema: dict, output: str) -> None:
     service = runtime()
-    service.facade = SimpleNamespace(text=SimpleNamespace(
+    service.loop = asyncio.new_event_loop()
+    service.facade = facade(text=SimpleNamespace(loaded_model_id="offline",
         _post=lambda *args: {"tokens": [1]}, stream_chat=lambda *args, **kwargs: iter([output]),
     ))
     job = service.submit(JobSpec.parse({"kind": "text", "text": "test", "json_schema": schema}))
@@ -99,6 +102,7 @@ def test_http_errors_and_canonical_snapshots() -> None:
         app = create_app(ServiceConfig(port=8765), token="offline-secret")
         service = app.state.service
         service.state = "ready"
+        service.facade = facade()
         service.loop = asyncio.get_running_loop()
         service.diagnostics["actual"]["text"] = {"model_id": "offline"}
 
@@ -199,11 +203,11 @@ def test_tool_records_preserve_real_host_order_and_model_ids() -> None:
         registry.results_delivered(calls)
         return "test", calls
 
-    service.facade = SimpleNamespace(text=SimpleNamespace(
+    service.facade = facade(text=SimpleNamespace(
         _post=lambda *args: {"tokens": [1]}, stream_chat_with_tools=chat,
     ))
     try:
-        result = service.infer(job)
+        result = service._infer(job)
         assert set(result) == {"text", "calls"}
         assert result["calls"] == [{
             "id": "model-id", "name": "lookup", "arguments": {"key": 42},
@@ -324,7 +328,7 @@ def test_real_host_reports_delivery_only_on_continuation_response(ending: str) -
             yield {"choices": [{"delta": {"content": "answer"}}]}
 
     host._sse_chunks = chunks
-    service.facade = SimpleNamespace(text=host)
+    service.facade = facade(text=host)
     original = _RemoteRegistry.invoke
 
     def invoke(registry: _RemoteRegistry, name: str, arguments: dict):
@@ -339,9 +343,9 @@ def test_real_host_reports_delivery_only_on_continuation_response(ending: str) -
         with patch.object(_RemoteRegistry, "invoke", invoke):
             if ending == "failure":
                 with pytest.raises(HostError):
-                    service.infer(job)
+                    service._infer(job)
             else:
-                service.infer(job)
+                service._infer(job)
         call = job.result["calls"][0]
         assert call["outcome"] == "rejected"
         assert call["result_delivered"] is (ending == "response")

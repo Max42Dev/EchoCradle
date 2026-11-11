@@ -50,6 +50,7 @@ class ServiceClientError(OrchestratorError):
         self, code: str, message: str, *, status: int | None = None,
         retryable: bool = False, job_id: str | None = None, phase: str = "client",
         partial_result: TextResult | None = None,
+        details: Any = None,
     ) -> None:
         self.code = code
         self.status = status
@@ -57,6 +58,7 @@ class ServiceClientError(OrchestratorError):
         self.job_id = job_id
         self.phase = phase
         self.partial_result = partial_result
+        self.details = freeze_json(details or {})
         super().__init__(f"{code}: {message}")
 
 
@@ -84,9 +86,12 @@ def _wire_error(
         correlation = _identifier(correlation)
         if job_id is not None and correlation != job_id:
             raise _failure("PROTOCOL_ERROR", "Error job identity mismatch.", phase=phase)
+    if "details" in value and not isinstance(value["details"], dict):
+        raise _failure("PROTOCOL_ERROR", "Invalid structured error details.", phase=phase)
     return _failure(
         code, "Service operation did not complete.", status=status, retryable=retryable,
         job_id=correlation or job_id, phase=phase, partial_result=partial_result,
+        details=value.get("details"),
     )
 
 
@@ -196,7 +201,7 @@ class _TtsProxy:
 class ServiceClient:
     """Blocking application client. Use ``start_owned`` or ``attach`` explicitly.
 
-    Constructor model overrides are service startup policy only. Tool turns use
+    The configuration path is owned-service startup policy only. Tool turns use
     the backend's fixed four-round policy. STT uploads at most 30 seconds of
     mono 16 kHz PCM; the streaming capability describes the server's recognizer,
     not partial network transcripts. Callbacks and tool invocation run only on
@@ -208,18 +213,12 @@ class ServiceClient:
 
     @classmethod
     def start_owned(
-        cls, *, profile: str = "voice", text_model: str | None = None,
-        tts_model: str | None = None, stt_model: str | None = None,
-        speaker_id: int | None = None, shippable_only: bool = False,
+        cls, *, config_path: Path | None = None, speaker_id: int | None = None,
         vad_path: Path | str | None = None,
-        visual_config: Path | None = None,
     ) -> ServiceClient:
-        """Start a cached-only service; missing deployments fail, never provision."""
+        """Start the configured service without waiting for model installation."""
         return cls(
-            profile=profile, text_model=text_model, tts_model=tts_model,
-            stt_model=stt_model, speaker_id=speaker_id,
-            shippable_only=shippable_only, vad_path=vad_path,
-            visual_config=visual_config,
+            config_path=config_path, speaker_id=speaker_id, vad_path=vad_path,
         )
 
     @classmethod
@@ -232,21 +231,12 @@ class ServiceClient:
     def __init__(
         self,
         *,
-        profile: str = "voice",
+        config_path: Path | None = None,
         url: str | None = None,
         token: str | None = None,
-        text_model: str | None = None,
-        tts_model: str | None = None,
-        stt_model: str | None = None,
         speaker_id: int | None = None,
-        shippable_only: bool = False,
         vad_path: Path | str | None = None,
-        visual_config: Path | None = None,
     ) -> None:
-        if profile not in ("voice", "text", "visual"):
-            raise _failure("INVALID_CONFIG", "Profile must be voice, text or visual.")
-        if url is None and profile == "visual" and visual_config is None:
-            raise _failure("INVALID_CONFIG", "Visual profile requires visual_config.")
         self._lock = threading.RLock()
         self._closing = threading.Event()
         self._closed = False
@@ -269,10 +259,7 @@ class ServiceClient:
         try:
             if self._owned:
                 self._token = secrets.token_urlsafe(32)
-                bootstrap = self._spawn(
-                    profile, text_model, tts_model, stt_model, speaker_id, shippable_only,
-                    visual_config,
-                )
+                bootstrap = self._spawn(config_path, speaker_id)
                 if bootstrap.get("protocol_version") != PROTOCOL_VERSION:
                     raise _failure("PROTOCOL_ERROR", "Unsupported bootstrap protocol.")
                 port = bootstrap.get("port")
@@ -281,9 +268,7 @@ class ServiceClient:
                 self._instance = _identifier(bootstrap.get("service_instance_id"))
                 self._url = f"http://127.0.0.1:{port}"
             else:
-                if any(value is not None for value in (
-                    text_model, tts_model, stt_model, speaker_id, visual_config,
-                )) or shippable_only:
+                if config_path is not None or speaker_id is not None:
                     raise _failure("INVALID_CONFIG", "Attached service owns model policy.")
                 self._url = self._validate_url(url or "")
                 self._token = token or os.environ.get("ECHOCRADLE_SERVICE_TOKEN", "")
@@ -317,20 +302,15 @@ class ServiceClient:
         return url.rstrip("/")
 
     def _spawn(
-        self, profile: str, text_model: str | None, tts_model: str | None,
-        stt_model: str | None, speaker_id: int | None, shippable_only: bool,
-        visual_config: Path | None = None,
+        self, config_path: Path | None, speaker_id: int | None,
     ) -> dict[str, Any]:
-        command = [sys.executable, "-m", "orchestrator.service", "--profile", profile]
+        command = [sys.executable, "-m", "orchestrator.service"]
         for flag, value in (
-            ("--text-model", text_model), ("--tts-model", tts_model),
-            ("--stt-model", stt_model), ("--speaker-id", speaker_id),
-            ("--visual-config", visual_config.resolve() if visual_config is not None else None),
+            ("--speaker-id", speaker_id),
+            ("--config-path", Path(config_path).resolve() if config_path is not None else None),
         ):
             if value is not None:
                 command.extend([flag, str(value)])
-        if shippable_only:
-            command.append("--shippable-only")
         environment = os.environ.copy()
         environment["ECHOCRADLE_SERVICE_TOKEN"] = self._token
         environment["PYTHONUNBUFFERED"] = "1"
@@ -491,7 +471,7 @@ class ServiceClient:
                 raise _failure("STARTUP_FAILED", "Owned service exited during startup.")
             try:
                 health = self._request(
-                    "GET", "/v1/health/ready", identity=True, allow_unready=True,
+                    "GET", "/v1/health/live", identity=True, allow_unready=True,
                     deadline=deadline,
                 )
             except ServiceClientError as exc:
@@ -499,10 +479,8 @@ class ServiceClient:
                     raise
             else:
                 if health.get("state") == "failed":
-                    error = health.get("error") or {}
-                    code = error.get("code", "STARTUP_FAILED")
-                    raise _failure(str(code)[:80], "Configured service profile failed to load.")
-                if health.get("ready") is True and health.get("state") == "ready":
+                    raise _wire_error(health.get("error"), phase="startup")
+                if health.get("state") in ("starting", "ready"):
                     return
                 if health.get("state") in ("draining", "stopped"):
                     raise _failure("NOT_READY", "Service is shutting down.")
@@ -514,6 +492,8 @@ class ServiceClient:
         data = self._request("GET", "/v1/capabilities", identity=True)
         probe = data.get("probe")
         kinds = data.get("kinds")
+        if probe is None and data.get("state") == "starting":
+            probe = {}
         if not isinstance(probe, dict) or not isinstance(kinds, dict):
             raise _failure("PROTOCOL_ERROR", "Service capabilities are incomplete.")
         report = dict(probe)
@@ -526,7 +506,8 @@ class ServiceClient:
             raise _failure("PROTOCOL_ERROR", "Invalid GPU capabilities.")
         for kind in kinds.values():
             if not isinstance(kind, dict) or kind.get("state") not in (
-                "ready", "warming", "unsupported", "unprovisioned", "unavailable",
+                "ready", "queued", "downloading", "installing", "failed", "disabled",
+                "unsupported", "unavailable",
             ):
                 raise _failure("PROTOCOL_ERROR", "Invalid modality capabilities.")
         tts, stt = kinds.get("tts", {}), kinds.get("stt", {})

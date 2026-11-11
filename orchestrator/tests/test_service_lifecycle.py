@@ -3,18 +3,27 @@
 import asyncio
 import threading
 import time
+from collections.abc import Iterator
+from concurrent.futures import CancelledError
+from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
+from orchestrator.pipelines import EligibilityEvidence, PipelineDescriptor
+from orchestrator.provisioning import AssetAdapter, ProvisioningCoordinator
 from orchestrator.service import ServiceConfig, _Connection, _Runtime, _Session
 from orchestrator.service_protocol import JobSpec, ServiceError, TTL_SECONDS
+from orchestrator.storage import ManagedStorage
+from service_fakes import facade
 
 
-def make_runtime(profile: str = "text") -> _Runtime:
-    runtime = _Runtime(ServiceConfig(profile=profile), None, None)
+def make_runtime() -> _Runtime:
+    runtime = _Runtime(ServiceConfig(), None, None)
     runtime.state = "ready"
+    runtime.facade = facade()
     return runtime
 
 
@@ -189,7 +198,7 @@ def test_cancelled_native_job_reserves_capacity_until_return(cancel_worker_twice
         entered = asyncio.Event()
         release = threading.Event()
         events = []
-        runtime.facade = SimpleNamespace(stop=lambda: events.append("stop"))
+        runtime.facade = facade(stop=lambda: events.append("stop"))
         runtime.store_lock = SimpleNamespace(release=lambda: events.append("release"))
 
         def infer(job: object) -> dict:
@@ -230,9 +239,123 @@ def test_cancelled_native_job_reserves_capacity_until_return(cancel_worker_twice
     asyncio.run(run())
 
 
+def test_shutdown_cancels_dependency_waiters_but_retains_ownership_until_adapter_exit(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        runtime = make_runtime()
+        runtime.loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+        stopping = asyncio.Event()
+        release = threading.Event()
+        events: list[str] = []
+
+        def selection(capability: str, asset: str) -> PipelineDescriptor:
+            return PipelineDescriptor(
+                id=f"{capability}-fixture", capability=capability, model_ids=(),
+                asset_ids=(asset,), peak_vram_gib=0, resident_vram_gib=0,
+                peak_ram_gib=1, quality=1, devices=("cpu",), adapter="fixture",
+                stack_complete=True, eligibility_evidence=(EligibilityEvidence(
+                    asset_id=asset, revision="fixture-sha", license_expression="MIT",
+                    license_source="https://example.invalid/LICENSE",
+                    download_source="https://example.invalid/artifact",
+                    checked_at="2026-10-25", eu_commercial=True, anonymous_download=True,
+                ),),
+            )
+
+        def ensure(cancel: threading.Event, report: object) -> None:
+            runtime.loop.call_soon_threadsafe(entered.set)
+            assert cancel.wait(5)
+            runtime.loop.call_soon_threadsafe(cancelled.set)
+            assert release.wait(5)
+            events.append("adapter-return")
+            raise CancelledError()
+
+        def unexpected(cancel: threading.Event, report: object) -> None:
+            pytest.fail("Queued provisioning must not run during shutdown")
+
+        with ManagedStorage(tmp_path, min_free_gib=0) as storage:
+            coordinator = ProvisioningCoordinator(
+                {"agentic": selection("agentic", "model"),
+                 "tts": selection("tts", "voice")},
+                {"model": AssetAdapter("model", ensure, lambda: False),
+                 "voice": AssetAdapter("voice", unexpected, lambda: False)},
+                storage=storage, startup_prefetch=False,
+            )
+            futures = {}
+
+            @contextmanager
+            def request(capability: str) -> Iterator[None]:
+                future = coordinator.request(capability)
+                futures[capability] = future
+                future.result()
+                pytest.fail("Cancelled dependency must not reach inference")
+                yield
+
+            def stop() -> None:
+                runtime.loop.call_soon_threadsafe(stopping.set)
+                coordinator.stop()
+                events.append("stop")
+
+            runtime.facade = facade(provisioning=coordinator, request=request, stop=stop)
+            runtime.model_store = SimpleNamespace(close=lambda: events.append("store-close"))
+            runtime.store_lock = SimpleNamespace(release=lambda: events.append("release"))
+            active = runtime.submit(JobSpec.parse({"kind": "text", "text": "active"}))
+            queued = runtime.submit(JobSpec.parse({"kind": "text", "text": "queued"}))
+            runtime.workers = [asyncio.create_task(runtime.lane("text"))]
+            shutdown = None
+            try:
+                await asyncio.wait_for(entered.wait(), 1)
+                pending = coordinator.request("tts")
+                shutdown = asyncio.create_task(runtime.stop())
+                await asyncio.wait_for(cancelled.wait(), 1)
+                # Native dependency waiters drain even while the adapter unwinds.
+                await asyncio.wait_for(stopping.wait(), 1)
+                assert futures["agentic"].cancelled() and pending.cancelled()
+                assert active.state == queued.state == "cancelled"
+                assert not active.host_pending and not runtime.native_pending
+                assert active.result is None and queued.result is None
+                assert not shutdown.done() and runtime.state == "draining"
+                assert storage.snapshot()["leases"]
+                assert events == []
+                release.set()
+                await asyncio.wait_for(shutdown, 1)
+                assert events == ["adapter-return", "stop", "store-close", "release"]
+                assert not storage.snapshot()["leases"]
+                assert not coordinator._thread.is_alive()
+                assert runtime.state == "stopped"
+                await runtime.stop()
+                assert events.count("release") == 1
+            finally:
+                release.set()
+                await asyncio.to_thread(coordinator.stop)
+                if shutdown is not None:
+                    await asyncio.wait_for(shutdown, 2)
+                await finish(runtime)
+
+    asyncio.run(run())
+
+
+def test_request_stop_is_nonblocking_idempotent_and_retains_lease(tmp_path: Path) -> None:
+    # No adapters are needed to verify the signal never releases selection ownership.
+    with ManagedStorage(tmp_path, min_free_gib=0) as storage:
+        coordinator = ProvisioningCoordinator({}, {}, storage=storage, startup_prefetch=False)
+        coordinator.start()
+        try:
+            coordinator.request_stop()
+            coordinator.request_stop()
+            assert storage.snapshot()["leases"]
+            with pytest.raises(RuntimeError, match="stopped"):
+                coordinator.start()
+        finally:
+            coordinator.stop(timeout=1)
+        assert not storage.snapshot()["leases"]
+
+
 def test_multibyte_stt_is_failed_before_success() -> None:
     async def run() -> None:
-        runtime = make_runtime("voice")
+        runtime = make_runtime()
         runtime.loop = asyncio.get_running_loop()
         artifact = runtime.publish(b"\0\0", 16000)
         job = runtime.submit(JobSpec.parse({"kind": "stt", "input_artifact_id": artifact["artifact_id"]}))
@@ -251,7 +374,7 @@ def test_multibyte_stt_is_failed_before_success() -> None:
 
 
 def test_idempotency_quota_and_expiry_accounting() -> None:
-    runtime = make_runtime("voice")
+    runtime = make_runtime()
     try:
         spec = JobSpec.parse({"kind": "text", "text": "test", "idempotency_key": "one"})
         first = runtime.submit(spec)

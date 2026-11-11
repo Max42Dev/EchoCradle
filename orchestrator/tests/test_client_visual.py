@@ -436,8 +436,8 @@ def test_upload_released_even_when_polling_fails(make_client, monkeypatch) -> No
 
 
 @pytest.mark.parametrize("factory", [ServiceClient, ServiceClient.start_owned])
-def test_owned_visual_config_reaches_spawn(monkeypatch, tmp_path, factory) -> None:
-    config = tmp_path / "visual config.json"
+def test_owned_config_path_reaches_spawn(monkeypatch, tmp_path, factory) -> None:
+    config = tmp_path / "orchestrator config.json"
     captured = []
 
     def spawn(self, *args):
@@ -449,11 +449,11 @@ def test_owned_visual_config_reaches_spawn(monkeypatch, tmp_path, factory) -> No
     monkeypatch.setattr(ServiceClient, "_wait_ready", lambda self: None)
     monkeypatch.setattr(ServiceClient, "capabilities", lambda self: {})
     monkeypatch.setattr(ServiceClient, "_request", lambda *args, **kwargs: {})
-    with factory(profile="text", visual_config=config):
-        assert captured == [("text", None, None, None, None, False, config)]
+    with factory(config_path=config):
+        assert captured == [(config, None)]
 
 
-def test_attached_client_rejects_visual_config_before_requests(monkeypatch, tmp_path) -> None:
+def test_attached_client_rejects_config_path_before_requests(monkeypatch, tmp_path) -> None:
     def unexpected(*args, **kwargs):
         pytest.fail("Attached visual config must be rejected before startup or HTTP.")
 
@@ -461,11 +461,11 @@ def test_attached_client_rejects_visual_config_before_requests(monkeypatch, tmp_
     monkeypatch.setattr(httpx, "Client", unexpected)
     with pytest.raises(ServiceClientError, match="INVALID_CONFIG"):
         ServiceClient(url="http://127.0.0.1:1234", token="token",
-                      visual_config=tmp_path / "visual.json")
+                      config_path=tmp_path / "orchestrator.json")
 
 
 @pytest.mark.parametrize("config", [None, Path("visual config.json")])
-def test_spawn_visual_config_command_is_server_owned(monkeypatch, config) -> None:
+def test_spawn_config_path_command_is_server_owned(monkeypatch, config) -> None:
     import orchestrator.client as module
 
     commands = []
@@ -485,10 +485,10 @@ def test_spawn_visual_config_command_is_server_owned(monkeypatch, config) -> Non
     client._lock = threading.RLock()
     client._closing = threading.Event()
     client._threads = set()
-    assert client._spawn("text", None, None, None, None, False, config) == bootstrap
-    expected = [module.sys.executable, "-m", "orchestrator.service", "--profile", "text"]
+    assert client._spawn(config, None) == bootstrap
+    expected = [module.sys.executable, "-m", "orchestrator.service"]
     if config is not None:
-        expected.extend(["--visual-config", str(config.resolve())])
+        expected.extend(["--config-path", str(config.resolve())])
     assert commands == [expected]
 
 

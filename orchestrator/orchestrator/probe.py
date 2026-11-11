@@ -205,7 +205,14 @@ def _total_ram_gb() -> float:
 
 
 def _free_disk_gb(path: Path) -> float:
+    """Measure the store volume without creating missing directories."""
     try:
+        path = path.absolute()
+        while not path.exists():
+            parent = path.parent
+            if parent == path:
+                return 0.0
+            path = parent
         return shutil.disk_usage(path).free / (1024**3)
     except OSError:
         return 0.0
@@ -266,7 +273,7 @@ def probe(
         min_free = min(readings) if readings else sum(g.free_gb for g in gpus)
 
     ram_gb = _total_ram_gb()
-    disk_gb = _free_disk_gb(model_store_dir())
+    disk_gb = _free_disk_gb(model_store_dir(create=False))
 
     total_vram = sum(g.total_gb for g in gpus)
     score = (

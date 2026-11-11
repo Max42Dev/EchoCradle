@@ -62,25 +62,29 @@ Recommended fields:
 |---|---|
 | `schema_version` | Current schema; reject unsupported versions, no migration layer |
 | `resources.game_vram_reserve_gib` | 5.0 |
-| `resources.vram_safety_margin_gib` | Separate explicit fragmentation/estimation headroom; calibrate from measurements |
-| `resources.game_ram_reserve_gib` | Configurable system-memory headroom |
+| `resources.vram_safety_margin_fraction` | 0.10 of selected GPU total dedicated capacity; configurable |
+| `resources.game_ram_reserve_gib` | 4.0 of available system RAM for game/OS headroom; configurable |
 | `resources.device` | Auto or one identified GPU; do not pool unrelated GPUs |
-| `resources.residency` | `resident` by default; optional explicit `staged` policy |
-| `pipelines` | Capability -> `auto`, exact pipeline ID, or `disabled` |
+| `resources.residency` | `auto` by default: resident-first, staged fallback; explicit `resident` or `staged` allowed |
+| `pipelines` | Optional capability -> exact pipeline ID pin; omission means automatic |
 | `provisioning.startup_prefetch` | True: enqueue all selected assets asynchronously |
 | `provisioning.priority` | Agentic, TTS, STT, image, image-to-3D, animation, remaining capabilities |
-| `storage.min_free_gib` | Free-space floor after installation; configurable |
+| `storage.min_free_gib` | 2.0 free-space floor after installation; configurable |
 | `storage.evict_unselected` | True; only orchestrator-owned cache assets |
 
 Rules:
 
 - Missing file, blank/whitespace file, and `{}` mean automatic defaults. A supplied
   but missing explicit path should instead fail as a likely typo.
-- Missing capability entries mean `auto`; `disabled` must be explicit.
-- All shipped/enabled capabilities require one selection. Do not invent pipelines
-  for unimplemented capabilities; report unsupported/no-eligible-pipeline clearly.
-- Explicit selections are pins, not preferences. Reject ineligible/over-budget
-  pins with actionable diagnostics; never silently substitute another model.
+- Missing capability entries mean automatic selection. Entries must name a real
+  exact pipeline ID; there is no disabled state or sentinel value.
+- Resolve every supported capability automatically unless explicitly pinned. Do not
+  invent pipelines for unimplemented capabilities; report unsupported/no-eligible
+  pipelines clearly.
+- Explicit selections are pins, not preferences. Manual portfolios may exceed
+  the combined resident budget and use staged unloading/reloading under `auto`
+  residency. Reject ineligible pins or a task that cannot fit even with staging;
+  never silently substitute another model. Explicit `resident` requires joint fit.
 - Reject unknown fields/IDs, wrong capability assignments, negative/non-finite
   costs, incompatible settings, and malformed JSON before downloads start.
 - Remove superseded model-selection flags/paths once entrypoints use this contract;
@@ -122,8 +126,11 @@ is a real implementation dependency, not already solved by current workers.
 
 Selection is a constrained quality optimization, not “smallest model wins.”
 VRAM cost determines feasibility; a quality/preference rank determines which
-feasible portfolio is best. Define capability weights and deterministic tie-breaks
-explicitly, so one large agentic choice cannot greedily starve all other roles.
+feasible portfolio is best. Prioritize **balanced quality across capabilities**,
+using equally weighted normalized per-capability quality ranks initially. Define
+normalization and deterministic tie-breaks explicitly, so one large agentic choice
+cannot greedily starve all other roles. Latency/workload limits need measured
+catalog profiles; there are no additional hard response-time targets yet.
 
 1. Probe supported devices, sampled free VRAM, available RAM, and the actual store
    volume. Filter candidates by complete-stack eligibility, adapter availability,
@@ -134,22 +141,29 @@ explicitly, so one large agentic choice cannot greedily starve all other roles.
    maximize weighted quality. Break ties deterministically by lower resource cost
    then stable pipeline ID. Disk/cache state must not override hardware/quality
    selection; eviction addresses disk pressure instead.
-4. Record every selection/rejection reason and final resource accounting. Fail
-   resolution before provisioning if no complete feasible combination exists.
+4. With `auto` residency, search complete resident portfolios first. Only if none
+  fits, search staged portfolios and clearly report the swapping fallback. Manual
+  pins remain fixed in both searches. Record every selection/rejection reason and
+  final accounting; fail before provisioning if neither policy can fit the tasks.
 
-### Residency decision — important
+### Residency policy — confirmed
 
-**Default recommendation: `resident`.** This matches the requested interpretation
-that one selected model per section fits alongside the game. Conservatively require
-the sum of selected peak costs to fit the AI budget, or use verified resident plus
-simultaneous-workspace accounting where available. Do not select a portfolio that
-fits only by secretly unloading other sections.
+**Automatic selection is resident-first.** Choose a complete portfolio that fits
+together alongside the game, even if a staged portfolio could use larger models.
+Conservatively require the sum of selected peak costs to fit the AI budget, or use
+verified resident plus simultaneous-workspace accounting where available.
 
-**Optional `staged` policy:** allow agentic and visual workloads to swap, keeping
-latency-critical speech resident where possible. Account for each permitted
-concurrency group and pipeline stage; the maximum scheduled peak, not the sum of
-all installed pipelines, must fit. This enables stronger visual models but causes
-load delays and pauses in shared-device inference. Make that tradeoff explicit.
+**Staged fallback is automatic if no complete resident set fits**, even with the
+smallest eligible alternatives. Manual configurations may also select a larger
+combined portfolio: unload/reload models as needed without replacing the pins.
+Always warn and expose effective residency in diagnostics and the GUI. An explicit
+`resident` policy disables this fallback; explicit `staged` requests swapping.
+
+During staging, keep latency-critical speech resident where feasible, but do not
+assume it is mandatory. Account for each permitted concurrency group and pipeline
+stage; the maximum scheduled peak, not the sum of all installed pipelines, must
+fit. Swapping adds load delays and can pause inference. A task that cannot fit on
+its own after unloading others still fails; staging cannot manufacture memory.
 
 Startup selection alone cannot enforce safety: runtime admission must use the same
 residency/concurrency contract, with leases for loaded assets and exclusive GPU
@@ -158,8 +172,13 @@ pressure, and return a structured resource error rather than silently reselectin
 
 ### Reserve accounting
 
-If probing before the game allocates memory, subtract the 5 GiB game reservation
-and safety margin from free GPU memory. If the game is already running, subtract
+The initial defaults are 5 GiB game VRAM, a separate GPU safety margin of **10% of
+the selected device's total dedicated VRAM**, 4 GiB game/OS RAM headroom, and a
+2 GiB post-install disk floor. All are configurable estimates requiring hardware
+validation. Replace the old 12% headroom formula rather than stacking both margins.
+
+If probing before the game allocates memory, subtract the game reservation and
+safety margin from free GPU memory, clamping the AI budget at zero. If the game is already running, subtract
 only the unconsumed part of that reservation when reliable attribution exists;
 otherwise use a conservative documented policy. Do not unintentionally subtract
 the full game reserve twice. Startup is still an estimate, not a GPU reservation.
@@ -167,8 +186,9 @@ the full game reserve twice. Startup is still an estimate, not a GPU reservation
 Windows shared GPU memory is spillover into system RAM, **not** extra equivalent
 dedicated VRAM. Independently attached GPUs are not one additive VRAM pool. CPU
 fallbacks must meet available-RAM and latency requirements, not merely report zero
-VRAM. No requirement to enable every capability on hardware that cannot support it;
-report the limitation and require explicit disabling or another residency policy.
+VRAM. Try automatic staging before reporting hardware insufficiency. If even a
+staged complete portfolio cannot fit, report the limitation and require an explicit
+configuration change; never silently disable a capability.
 
 ## 4. Provision asynchronously, in likely-use order
 
@@ -189,8 +209,11 @@ startup mode is not the recommended default.
 Expose separate service-live, configuration-resolved, and per-capability states:
 `queued`, `downloading`, `installing`, `ready`, `failed`. Here `ready` means all
 dependencies are installed/verified; report loaded/warm status separately.
-The game may begin once its required capabilities are ready; optional visual work
-must not delay text/speech readiness. Surface bytes/progress, retryable errors,
+**No AI capability is required to be ready before the game starts.** The game
+does not wait for model downloads, installation, or warmup. An actual AI request
+may wait asynchronously for its dependencies; expose that wait without blocking
+the game loop. The game should display pending/error states or scripted fallback
+behavior rather than assume immediate AI availability. Surface bytes/progress, retryable errors,
 cancellation, and the capability blocking a request. Keep all I/O off Unity and
 service event-loop threads. Centralize ownership/cleanup across both entrypoints.
 
@@ -248,9 +271,9 @@ It must open before any model is installed and must not start inference hosts.
   Labels may say “3D” and “Speech recognition (STT)” while retaining canonical
   capability keys in configuration.
 - **Choice labels:** backend/model name, actual size/quantization variant, and
-  estimated peak VRAM in GiB; identify CPU-only choices. Show only real catalog
+  estimated peak VRAM in GiB. Agentic models are GPU-only. Show only real catalog
   alternatives—one available option is expected for many capabilities initially.
-  Include `Auto` and explicit `Disabled` where the capability contract permits.
+  Include an `Automatic` choice and concrete eligible pipeline choices only.
   Unsupported/no-eligible-choice rows explain why; do not invent size tiers or
   treat an unavailable pipeline as implemented. Catalog-provided exclusion reasons
   can be shown as disabled choices or contextual details.
@@ -264,6 +287,17 @@ It must open before any model is installed and must not start inference hosts.
   Display the target path, unsaved-change state, validation errors, and a clear
   success/failure result. Expose game reserve and residency in a compact settings
   area; preserve other valid settings when editing or saving.
+- **Cleanup button:** `Delete unused models` explicitly removes all safely
+  removable model assets not needed by the currently selected configuration,
+  rather than only freeing enough space for a download. Use the current GUI draft
+  (including unsaved choices), resolving any `Auto` entries through the orchestrator
+  before computing the protected dependency closure. Disable cleanup when the
+  selection is invalid or cannot be resolved. Preview the models and reclaimable
+  bytes, identify the configuration being protected, and require confirmation.
+  Shared required dependencies, active leases, live-process selections, and
+  explicitly pinned cache assets remain protected; show any skipped assets and
+  reasons. Never delete external models or generated game assets. Cleanup does
+  not save the draft, change a running configuration, or download missing models.
 
 ### Orchestrator-owned configuration operations
 
@@ -287,19 +321,30 @@ Proposed operations (names are illustrative):
    warnings/errors, and feasibility. An invalid draft remains editable.
 5. `auto_configure(draft, hardware_snapshot)`: explicitly recompute all enabled
    capability selections, replacing manual model pins in the draft while preserving
-   disabled capabilities, resource policy, and unrelated settings. Return concrete
+  selected capabilities, resource policy, and unrelated settings. Return concrete
    selected IDs and reasons; the UI makes this replacement behavior clear.
 6. `save_configuration(path, draft)`: revalidate and atomically write the canonical
    startup config. Save concrete selections from Auto configure as pins, or retain
    `Auto` for rows the user deliberately leaves automatic. Preserve the separate
    resolved-report contract; saving never starts provisioning or applies a live
    runtime configuration change.
+7. `preview_cleanup(draft, hardware_snapshot)`: resolve the current selection and
+  return an immutable deletion proposal with model IDs, owned asset paths, actual
+  reclaimable bytes, protected/skipped assets, and configuration/store revision
+  tokens. Reuse the store's dependency/lease protection rules, not GUI logic.
+8. `cleanup_unused_models(proposal)`: after explicit confirmation, acquire store
+  coordination locks, recheck configuration identity, ownership, dependencies, and
+  active leases, then delete all eligible unselected model assets. If the draft
+  changed, require a new preview/confirmation. Newly protected assets are skipped,
+  never forcibly deleted. Return actual reclaimed bytes and per-asset outcomes,
+  including locked-file errors; avoid inference startup and provisioning.
 
 Use structured responses, not UI parsing of log messages. Catalog/hardware revision
 tokens identify the preview inputs; refresh/revalidate before save if they change
 and show any changed result rather than silently replacing a user's choices.
-Syntactic/eligibility errors or an infeasible complete selection block normal save,
-with actionable diagnostics. A missing installed checkpoint alone is not an error:
+Syntactic/eligibility errors or a selection infeasible even with allowed staging
+block normal save, with actionable diagnostics. A combined resident-budget excess
+is a swapping warning, not a save error, under `auto`/`staged` residency. A missing installed checkpoint alone is not an error:
 valid uncached selections are saved for subsequent automatic provisioning.
 
 ### Interaction and lifecycle
@@ -309,6 +354,10 @@ valid uncached selections are saved for subsequent automatic provisioning.
   choices without modifying the file until Save is pressed.
 - Manual changes only update an in-memory draft and its preview. Auto configure
   also updates only that draft; neither action writes files, downloads, or evicts.
+- Cleanup is the explicit destructive exception: run only after its own preview
+  and confirmation, off the GUI thread. Coordinate with downloads and live jobs;
+  report partial completion/errors without relaxing protection rules. Repeated
+  cleanup is safe when no further eligible assets remain.
 - Keep probing/planning/file I/O off the GUI event thread. Ignore outdated preview
   responses if the draft has changed; show pending state and keep controls usable.
 - Save uses the orchestrator's validated atomic writer; surface permission/path
@@ -337,7 +386,8 @@ valid uncached selections are saved for subsequent automatic provisioning.
    owned-client startup configuration, expose progress to Unity without blocking.
 7. **Configuration facade and GUI:** expose side-effect-free options, probe,
   load/preview/auto-configure and explicit atomic save operations. Build the small
-  standalone utility as a thin client; verify packaging without Unity or models.
+  standalone utility as a thin client; add confirmed cleanup preview/execution
+  using shared store protections. Verify packaging without Unity or models.
 8. **Validation/documentation:** examples, failure diagnostics, mocked integration
    tests, then opt-in hardware verification using already cached eligible assets.
    No large downloads are needed to validate the configuration/planner/store work.
@@ -345,27 +395,36 @@ valid uncached selections are saved for subsequent automatic provisioning.
 ## 8. Tests and acceptance criteria
 
 - Extend `test_catalog.py`, `test_orchestrator_defaults.py`, and new config tests:
-  empty/missing/partial files, precedence, pins, disabled roles, invalid/non-finite
+  empty/missing/partial files, precedence, pins, automatic selection, invalid/non-finite
   values, unknown fields, complete-stack eligibility, and entrypoint parity.
 - Extend `test_probe.py` / `test_planner.py`: 5 GiB default and overrides, CPU-only,
   low-VRAM/no-solution machines, multi-GPU non-pooling, workload limits, shared
   dependencies, joint rather than greedy selection, deterministic ties, and
-  resident versus staged feasibility. Include game-already-running accounting.
+  resident-first selection, automatic staged fallback, manually oversized combined
+  selections, and individually impossible tasks. Include game-already-running
+  accounting, 10% safety margin, and the 4 GiB RAM/2 GiB disk defaults.
 - Extend `test_store.py`: fake disk capacities, staging overhead, LRU order,
   selected/shared/active protections, stale partial recovery, locked files,
   interrupted installs, out-of-store paths, and competing requests/processes.
 - Extend service provisioning/lifecycle tests: no download before complete
   validation, exact priority/dependency order, request promotion, deduplication,
-  partial readiness, cancellation, restart recovery, and store lock ownership.
+  partial readiness, game startup without any ready AI capability, cancellation,
+  restart recovery, and store lock ownership.
 - Extend visual/service/client contracts: requests use only resolved pipelines;
   status identifies pending/failed capability; no event-loop blocking; resource
   admission actually enforces the advertised plan.
 - Add configuration-facade and GUI tests: options mirror the catalog, single-choice
   and unsupported rows, manual budget updates, CPU/unknown-cost display, auto
-  replacement semantics, disabled-role preservation, invalid/over-budget saves,
+  replacement semantics, exact-choice persistence, automatic resolution,
+  invalid saves, staged over-budget warnings versus individually infeasible saves,
   load/save round trips, external file conflicts, stale preview rejection, and
   responsive error handling. Assert opening, previewing, auto-configuring, and
   saving never download/evict assets, start inference hosts, or alter a live plan.
+- Test explicit GUI cleanup: current unsaved selection protection, resolved `Auto`
+  dependencies, removal of all eligible unused models, confirmation/cancel,
+  invalid selection rejection, stale proposal rejection, new active leases,
+  shared/pinned/live-process protections, external-path rejection, locked-file
+  partial failures, accurate reclaimed bytes, and safe repeated cleanup.
 - New automated tests use fake probes, local fixtures, and fake downloaders; no
   network/GPU/model downloads. Hardware tests are separate and opt-in.
 
@@ -380,20 +439,30 @@ the utility displays system VRAM and catalog-provided choices, loads a config,
 previews manual/automatic selections against the same budget as runtime, and saves
 a valid configuration usable unchanged at the next ModelOrchestrator startup.
 No selection, budget, validation, or persistence rules are duplicated in the GUI.
+The cleanup button removes all safely removable models outside the selected
+configuration through orchestrator-owned preview/confirmation/execution, and
+clearly reports assets retained for shared dependencies or active use.
 
-## Decisions to confirm before implementation
+## Confirmed decisions — 2026-10-25
 
-1. Use **resident** fit by default, with explicit staged swapping as an option?
-   This is the largest quality/latency tradeoff and differs from current visuals.
-2. Accept **background startup prefetch**, with game readiness based on required
-   capabilities rather than waiting for every visual dependency?
-3. Which capabilities are required for game startup versus merely enabled for
-   later use? What are the minimum acceptable latency/quality/workload limits?
-4. What RAM reserve, GPU safety margin, and disk free-space floor should ship?
-   The requested game VRAM reserve is already defined as 5 GiB.
-5. On unsupported hardware, fail required capability resolution or permit a
-   deliberately configured reduced-capability game mode? Never silently disable.
+1. Auto configuration first chooses models that fit **together**. Use automatic
+  unloading/reloading only if no complete resident set fits. Warn about fallback.
+2. Manual selections may exceed the combined resident budget and use swapping.
+  Individual tasks must still fit; impossible tasks need configuration changes.
+3. Download missing selected assets **in the background**, in the planned order,
+  promoting dependencies when a request needs them.
+4. **No AI features block game startup.** Requests wait asynchronously as needed.
+5. Initial configurable reserves: **5 GiB game VRAM**, **10% of total selected-GPU
+  VRAM** extra safety headroom, **4 GiB system RAM**, **2 GiB free disk** after
+  installation. Calibrate these estimates through hardware tests.
+6. Auto configuration prioritizes **balanced quality across features** rather than
+  maximizing one large text model or prioritizing speed above everything else.
+7. GUI **Auto configure + Save stores the exact displayed model choices**. Startup
+  does not reselect these pins; explicitly automatic rows remain automatic.
+
+## Remaining engineering inputs
 
 The principal missing inputs are trustworthy full-pipeline resource profiles,
 quality ranks and acceptable latency limits, and verified distributable complete
 visual stacks. A single float per checkpoint cannot supply these by itself.
+These require measurement/eligibility work, not further user policy decisions.

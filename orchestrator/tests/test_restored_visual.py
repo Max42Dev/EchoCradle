@@ -1,0 +1,283 @@
+"""Cached visual startup/admission regressions; no native imports or downloads."""
+from dataclasses import replace
+import threading
+from unittest.mock import Mock
+
+import pytest
+
+from orchestrator.admission import AdmissionError
+from orchestrator.catalog import Catalog
+from orchestrator.orchestrator import ModelOrchestrator
+from orchestrator.pipelines import PipelineCatalog
+from orchestrator.provisioning import AssetAdapter
+from orchestrator.service import ServiceConfig, _Runtime
+from orchestrator.storage import ManagedStorage
+from orchestrator.store import InstalledModel, ModelStore
+from orchestrator.visual import VisualCancelled
+from orchestrator.visual_deployment import (
+    VISUAL_PIPELINES, VISUAL_STAGES, VisualDeploymentError, VisualHost,
+    visual_backend, visual_config_path,
+)
+from test_resolution import config, hardware, pipeline
+
+
+def visual_pipeline(role: str):
+    entry = pipeline(f"visual:{role}", role, vram=6, ram=4)
+    return replace(entry, id=VISUAL_PIPELINES[role], model_ids=(), resident_vram_gib=0,
+                   resident_ram_gib=0)
+
+
+@pytest.fixture
+def visual_factory(tmp_path, monkeypatch):
+    instances, stores = [], []
+
+    def create(*, roles=tuple(VISUAL_STAGES), available=True, text=False,
+               snapshot=None, assets=None, backend=None):
+        backend = backend or Mock(config_path=tmp_path / "visual.json")
+        backend.availability.return_value = {
+            stage: {"available": available, "reasons": [] if available else ["Missing cache"]}
+            for stage in VISUAL_STAGES.values()
+        }
+        monkeypatch.setattr("orchestrator.orchestrator.visual_backend", lambda path: backend)
+        entries = [visual_pipeline(role) for role in roles]
+        catalog = Catalog([])
+        hosts = None
+        if text:
+            entry = pipeline("text-fixture", vram=2)
+            entries.append(entry)
+            descriptor = replace(Catalog.default().get("granite-4.2-8b-q4km"),
+                                 id="text-fixture")
+            catalog = Catalog([descriptor])
+            host = Mock(loaded_model_id=None, base_url=None, _process=None)
+            host.load.side_effect = lambda m: setattr(host, "loaded_model_id", m.descriptor.id)
+            host.unload.side_effect = lambda: setattr(host, "loaded_model_id", None)
+            hosts = {"agentic": host}
+        directory = tmp_path / f"cache-{len(stores)}"
+        store = ModelStore(directory, storage=ManagedStorage(directory, min_free_gib=0))
+        stores.append(store)
+        store.ensure = Mock(side_effect=AssertionError("No model download permitted"))
+        store.is_installed = Mock(return_value=True)
+        store.installed = Mock(side_effect=lambda m: InstalledModel(m, directory / m.id))
+        settings = config(storage={"min_free_gib": 0},
+                          provisioning={"startup_prefetch": False})
+        instance = ModelOrchestrator(
+            config=settings, catalog=catalog, pipeline_catalog=PipelineCatalog(entries),
+            store=store, hosts=hosts, report=hardware(32), assets=assets,
+            hardware_probe=snapshot, resolved_path=tmp_path / f"resolved-{len(instances)}.json",
+        )
+        instances.append(instance)
+        return instance, backend
+
+    yield create
+    for instance in instances:
+        instance.stop()
+    for store in stores:
+        store.close()
+
+
+def test_visual_path_environment_and_explicit_precedence(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECHOCRADLE_VISUAL_CONFIG", str(tmp_path / "environment.json"))
+    assert visual_config_path() == tmp_path / "environment.json"
+    assert visual_config_path(tmp_path / "explicit.json") == tmp_path / "explicit.json"
+    assert not list(tmp_path.iterdir())
+
+
+def test_app_home_metadata_precedes_source_discovery(tmp_path, monkeypatch):
+    monkeypatch.delenv("ECHOCRADLE_VISUAL_CONFIG", raising=False)
+    monkeypatch.setenv("ECHOCRADLE_HOME", str(tmp_path))
+    target = tmp_path / "visual.json"
+    target.write_text("{}", encoding="utf-8")
+    assert visual_config_path() == target
+
+
+def test_metadata_can_relocate_worker_source(tmp_path):
+    target = tmp_path / "visual.json"
+    target.write_text('{"worker_source":"workers"}', encoding="utf-8")
+    assert visual_backend(target).source == tmp_path / "workers"
+
+
+def test_missing_deployment_is_unavailable_and_never_created(tmp_path):
+    target = tmp_path / "missing/visual.json"
+    backend = visual_backend(target)
+    assert all(not state["available"] for state in backend.availability().values())
+    assert not target.parent.exists()
+
+
+def test_virtual_host_tracks_selection_not_native_residency(tmp_path):
+    backend = Mock(config_path=tmp_path / "visual.json")
+    backend.availability.return_value = {"image": {"available": True, "reasons": []}}
+    host = VisualHost("dreamshaper-8:cuda", "image", backend)
+    assert host.loaded_model_id is None
+    host.load()
+    assert host.loaded_model_id == "dreamshaper-8:cuda"
+    host.unload()
+    assert host.loaded_model_id is None
+    backend.generate_image.assert_not_called()
+
+
+def test_cached_adapter_never_fakes_installation(tmp_path):
+    host = VisualHost("dreamshaper-8:cuda", "image", visual_backend(tmp_path / "absent.json"))
+    adapter = host.asset_adapter("visual:image")
+    assert not adapter.is_ready()
+    with pytest.raises(VisualDeploymentError, match="Cached visual deployment unavailable"):
+        adapter.ensure(threading.Event(), Mock())
+    assert not adapter.is_ready()
+
+
+@pytest.mark.parametrize("role,method", [
+    ("image", "generate_image"), ("image_to_3d", "generate_3d"), ("animation", "animate_3d"),
+])
+def test_all_visual_calls_own_admission_and_job_leases(visual_factory, tmp_path, role, method):
+    mo, backend = visual_factory()
+    output = tmp_path / "output"
+
+    def infer(*args, **kwargs):
+        assert mo._admission._active == {role: 1}
+        assert mo._hosts[role].loaded_model_id == VISUAL_PIPELINES[role]
+        assert any(item["kind"] == "job"
+               for item in mo.storage.snapshot()["leases"].values())
+        assert kwargs["seed"] == 123
+        return output
+
+    getattr(backend, method).side_effect = infer
+    assert getattr(mo, method)("input", output, seed=123) == output
+    assert not mo._admission._active
+    assert mo.capabilities()["capabilities"][role]["model_id"] is None
+    mo.store.ensure.assert_not_called()
+
+
+def test_resident_visual_unloads_text_then_text_lazily_reloads(visual_factory, tmp_path):
+    mo, backend = visual_factory(roles=("image",), text=True)
+    assert mo.resolved.effective_residency == "resident"
+    mo.ensure_model("agentic")
+
+    def infer(*args, **kwargs):
+        assert mo.text.loaded_model_id is None
+        assert "agentic" not in mo._admission._leases
+        return tmp_path / "output.png"
+
+    backend.generate_image.side_effect = infer
+    mo.generate_image("prompt", tmp_path / "output.png", seed=1)
+    mo.ensure_model("agentic")
+    assert mo.text.load.call_count == 2
+
+
+def test_missing_cache_fails_dependency_queue_without_inference(visual_factory, tmp_path):
+    mo, backend = visual_factory(available=False)
+    with pytest.raises(AdmissionError) as error:
+        mo.generate_image("prompt", tmp_path / "output", seed=1)
+    assert error.value.code == "VISUAL_DEPLOYMENT_UNAVAILABLE"
+    assert error.value.retryable is False
+    state = mo.capabilities()["capabilities"]["image"]
+    assert state["state"] == "failed" and state["available"] is False
+    backend.generate_image.assert_not_called()
+
+
+def test_visual_runtime_budget_is_rechecked(visual_factory, tmp_path):
+    mo, backend = visual_factory(snapshot=lambda: hardware(1))
+    with pytest.raises(AdmissionError) as error:
+        mo.generate_image("prompt", tmp_path / "output", seed=1)
+    assert error.value.resource == "vram"
+    backend.generate_image.assert_not_called()
+
+
+def test_cancellation_before_request_skips_dependency_checks(visual_factory, tmp_path):
+    mo, backend = visual_factory()
+    with pytest.raises(VisualCancelled):
+        mo.generate_image("prompt", tmp_path / "output", seed=1, should_stop=lambda: True)
+    backend.availability.assert_not_called()
+
+
+def test_worker_exception_releases_admission(visual_factory, tmp_path):
+    mo, backend = visual_factory()
+    backend.generate_image.side_effect = RuntimeError("worker failed")
+    with pytest.raises(RuntimeError, match="worker failed"):
+        mo.generate_image("prompt", tmp_path / "output", seed=1)
+    assert not mo._admission._active
+
+
+def test_visual_stages_share_the_gpu_lane(visual_factory, tmp_path):
+    mo, backend = visual_factory()
+    entered, attempted, release = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+
+    def image(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return tmp_path / "image.png"
+
+    def run(method):
+        try:
+            if method == "generate_3d":
+                attempted.set()
+            getattr(mo, method)("input", tmp_path / method, seed=1)
+        except BaseException as error:
+            errors.append(error)
+
+    backend.generate_image.side_effect = image
+    first = threading.Thread(target=run, args=("generate_image",))
+    second = threading.Thread(target=run, args=("generate_3d",))
+    first.start()
+    try:
+        assert entered.wait(3)
+        second.start()
+        assert attempted.wait(3)
+        backend.generate_3d.assert_not_called()
+    finally:
+        release.set()
+        first.join(5)
+        if second.ident is not None:
+            second.join(5)
+    assert not first.is_alive() and not second.is_alive()
+    assert not errors
+    backend.generate_3d.assert_called_once()
+
+
+def test_external_text_server_cannot_pretend_to_release_gpu(visual_factory, tmp_path):
+    mo, backend = visual_factory(text=True)
+    mo.text.base_url = "http://127.0.0.1:1234"
+    with pytest.raises(AdmissionError) as error:
+        mo.generate_image("prompt", tmp_path / "output", seed=1)
+    assert error.value.code == "UNLOAD_FAILED"
+    backend.generate_image.assert_not_called()
+
+
+def test_active_nested_text_cannot_be_unloaded_for_visual(visual_factory, tmp_path):
+    mo, backend = visual_factory(text=True)
+    with mo.request("agentic"):
+        with pytest.raises(AdmissionError) as error:
+            mo.generate_image("prompt", tmp_path / "output", seed=1)
+        assert error.value.code == "CONCURRENCY_NOT_SUPPORTED"
+        assert mo.text.loaded_model_id == "text-fixture"
+    backend.generate_image.assert_not_called()
+
+
+def test_injected_assets_merge_with_default_visual_dependencies(visual_factory, tmp_path):
+    ready = AssetAdapter("text-fixture", Mock(), lambda: True)
+    mo, backend = visual_factory(text=True, assets={"text-fixture": ready})
+    mo.generate_image("prompt", tmp_path / "output", seed=1)
+    backend.generate_image.assert_called_once()
+
+
+def test_service_visual_snapshot_never_probes_backend(visual_factory):
+    mo, backend = visual_factory()
+    runtime = _Runtime(ServiceConfig(), None, None)
+    runtime.facade = mo
+    runtime.state = "ready"
+    try:
+        states = runtime.visual_availability()
+        assert set(states) == {"image", "image_to_3d", "animate_3d"}
+        assert all(state["cached_only"] and not state["warm"] for state in states.values())
+        backend.availability.assert_not_called()
+    finally:
+        for executor in runtime.executors.values():
+            executor.shutdown()
+
+
+def test_disabled_visual_has_no_backend_or_host(visual_factory, tmp_path):
+    mo, backend = visual_factory(roles=())
+    assert mo.visual is None
+    with pytest.raises(AdmissionError) as error:
+        mo.generate_image("prompt", tmp_path / "output", seed=1)
+    assert error.value.code == "UNSUPPORTED_CAPABILITY"
+    backend.availability.assert_not_called()

@@ -1,15 +1,26 @@
 # Visual generation API
 
-Status: initial implementation, 2026-10-24. Experimental cached-only extraction of
-`experiments/three-d-generation/0110-text-to-animated-character`.
+Status: **unsupported/unavailable through unified public startup, 2026-10-25**.
+Protocol/helpers and research-worker code exist, not a complete automatic
+deployment. Cached experiments cannot be selected through startup configuration.
+All default text/speech stacks also remain ineligible; `{}` fails resolution.
+See [configuration](ORCHESTRATOR_CONFIGURATION.md) and [audit](PIPELINE_ELIGIBILITY.md).
 
-## Contract
+Final text/runtime integration now binds packaged text URLs to immutable revisions
+and enforces supplied publisher SHA-256s and exact published sizes during model/
+runtime downloads. That is not a visual installer or complete-stack clearance.
+The standalone configuration GUI also has operational lazy managed cleanup on a
+valid resolvable draft, with preview/confirmation; non-cleanup configuration
+operations do not open managed storage. Cleanup cannot enable visual capabilities
+or convert external experiment caches into owned product deployments.
 
-Use the existing asynchronous `POST /v1/jobs`, polling and cancellation routes.
+## Retained protocol contract (not an available deployment)
+
+The retained protocol uses `POST /v1/jobs`, polling and cancellation routes.
 Stages are independent; callers await success and pass the returned artifact ID
 to the next stage. No implicit dependency graph or automatic visual-stack downloads.
-Text/voice startup separately provisions missing selected text/speech weights and
-llama.cpp; its provisioning capability flag does not cover these visual stages.
+After eligible resolution, text/speech provisioning can run in the background;
+no default stack currently passes. Its feature flag does not enable visual stages.
 
 | Job kind | Input | Output |
 | --- | --- | --- |
@@ -33,14 +44,16 @@ each and share the existing aggregate artifact quota and expiry policy.
 
 ## Execution and ownership
 
-The service opts in through server-owned visual configuration. Missing workers
-or weights report unavailable capabilities without preventing text/voice startup.
+There is no public startup opt-in to the cached experimental backend. Visual roles
+are currently unsupported and omitted from automatic resolution; explicit visual
+pins fail as unsupported.
+The following describes the research worker boundary, not an available deployment.
 Use trusted configured worker paths, offline environment variables, argument lists
 and isolated temporary output directories. Never accept paths or commands from a
 job. Validate PNG/GLB container structure before running native importers. Generated
 GLBs must be self-contained (no external file/network references).
 
-One visual lane serializes all three stages. Serialize visual inference against
+The experimental backend's visual lane serializes all three stages. Serialize visual inference against
 text inference and unload the resident text host before GPU workers run; lazily
 reload text for the next text request. CPU speech remains independent. Cancellation
 terminates owned worker process trees; native completion still owns capacity and
@@ -50,21 +63,19 @@ cannot invalidate queued/running work. Publication occurs only after validation.
 
 ## Public Python surface
 
-`ModelOrchestrator.generate_image`, `generate_3d` and `animate_3d` expose the same
-stages in-process with path inputs/outputs and cancellation callbacks. A configured
-backend executes the proven experiment workers without importing GPU dependencies
-into the service interpreter. Python service-client helpers submit/poll/download
-the corresponding stages and return typed immutable artifact results.
+Python/Unity helpers and typed artifact contracts remain transport surfaces, not
+installers or backend selectors. Unified `ModelOrchestrator` has no selectable
+product visual adapter. Helper presence/fake-backed tests do not prove inference.
 
 ## Eligibility and initial limits
 
 No automatic visual-stack provisioning is implemented.
 The installed 0110 stack has completed unattended runs, but the full transitive
 license/anonymous-download audit is not complete (notably MoMask rights and
-SkinTokens dependencies). Reject visual work in `shippable_only` mode. Do not mark
+SkinTokens dependencies). The unified product gate rejects these stacks. Do not mark
 these models commercially cleared, substitute gated DINOv3/TRELLIS.2, or use the
-EU-blocked Hunyuan3D-2 route. These constraints do not prevent cached experimental
-execution explicitly configured by a developer.
+EU-blocked Hunyuan3D-2 route. Historical isolated experiments are not a public
+startup workaround or current product-clearance evidence.
 
 The initial backend depends on the existing experiment's pinned configuration
 and workers; extracting portable workers/provisioning into the package is follow-up.
@@ -105,40 +116,11 @@ this is not an offline-only product mode or a manual-cache workaround.
 
 ## Python usage
 
-The existing experiment's `automatic.local.json` configures the cached worker
-interpreter, Blender, checkouts and weights. The `src` directory must be beside
-that config. Do not copy the machine-local paths into shipping configuration.
-The normal text profile automatically provisions missing selected text weights and
-runtime at startup; Unity's `--text-only` uses this profile without speech/audio.
-Use service `--profile visual` for visual-only execution without text/speech loading;
-this still requires the cached visual deployment and is not automatic provisioning.
-Visual readiness is inspected off the event loop at startup and cached until
-restart; each stage rechecks its own deployment before executing.
-
-```python
-import asyncio
-from pathlib import Path
-
-from orchestrator.client import ServiceClient
-
-
-async def create_character() -> None:
-	config = Path(
-		"experiments/three-d-generation/0110-text-to-animated-character/automatic.local.json"
-	).resolve()
-	# Startup and close are blocking; run this coordinator off a UI thread.
-	with ServiceClient.start_owned(profile="text", visual_config=config) as client:
-		image = await client.generate_image(
-			"A full-body fantasy courier in a neutral pose, plain background", seed=42,
-			negative_prompt="cropped, text, watermark",
-		)
-		mesh = await client.generate_3d(image, seed=42)
-		animated = await client.animate_3d(mesh, seed=42, deadline_ms=1_800_000)
-		Path("SK_courier.glb").write_bytes(animated.payload)
-
-
-asyncio.run(create_character())
-```
+No runnable public visual startup example is provided: no eligible automatic
+deployment exists. Use the [unified configuration](ORCHESTRATOR_CONFIGURATION.md)
+for supported capabilities only. Experiment-local interpreter/Blender/weight paths
+are not config selections. Service/client startup no longer accepts a visual
+deployment file or profile, and Unity performs no experiment discovery.
 
 Passing a `VisualResult` to the next helper reuses its server artifact ID without
 uploading another copy. Alternatively pass PNG/GLB `bytes`; the helper uploads and
@@ -148,9 +130,9 @@ and expire after the service TTL (600 seconds); keep calls sequential or upload
 the saved bytes again after expiry. Explicit cancellation of an awaiting helper
 cancels the job; temporary native files are removed after the worker tree exits.
 
-For a separately launched service, configure `--visual-config` at service startup,
-then use `ServiceClient.attach(...)`. Attached clients cannot change deployment
-policy. A REST image request is:
+Attached clients cannot change deployment policy or enable unavailable roles.
+For protocol reference only (not currently executable via public startup), a REST
+image request body is:
 
 ```json
 {"kind":"image","text":"A full-body fantasy courier, plain background","seed":42,"deadline_ms":600000}
@@ -173,6 +155,6 @@ are not accepted in this slice. Artifacts and job-owned input copies share the
 
 Offline tests cover strict requests, wrong artifact types, malformed containers,
 reusable handoffs, idempotency, cancellation, output integrity, missing deployment,
-shippable rejection and worker argument construction. Existing text/voice suites
+eligibility rejection and worker argument construction. Existing text/voice suites
 must remain green. A real GPU end-to-end run is a separate explicit smoke check;
 mocked tests must never be reported as generated-model quality validation.

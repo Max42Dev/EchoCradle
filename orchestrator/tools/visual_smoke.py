@@ -1,4 +1,8 @@
-"""Run the cached 0110 pipeline through the real owned-service Python client."""
+"""Exercise selected visual pipelines through the owned-service Python client.
+
+--config is unified OrchestratorConfig JSON, not an experiment deployment file.
+Unaudited or unsupported visual selections are rejected before provisioning.
+"""
 from __future__ import annotations
 
 import argparse
@@ -31,7 +35,7 @@ async def execute(config: Path, spec_path: Path, output: Path) -> None:
     save()
     try:
         print(f"RESULTS {output}", flush=True)
-        with ServiceClient.start_owned(profile="visual", visual_config=config) as client:
+        with ServiceClient.start_owned(config_path=config) as client:
             (output / "capabilities.txt").write_text(
                 repr(client.capabilities()), encoding="utf-8"
             )

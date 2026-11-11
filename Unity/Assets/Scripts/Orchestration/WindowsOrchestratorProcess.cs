@@ -127,12 +127,12 @@ namespace EchoCradle.Orchestration
         }
 
         internal static WindowsOrchestratorProcess Launch(string python, string root, string token,
-            string profile = "voice", string visualConfig = null)
+            string configPath = null)
         {
             if (Environment.OSVersion.Platform != PlatformID.Win32NT)
                 throw new OrchestratorException("WINDOWS_REQUIRED");
             var owner = new WindowsOrchestratorProcess();
-            try { owner.Create(python, root, token, profile, visualConfig); return owner; }
+            try { owner.Create(python, root, token, configPath); return owner; }
             catch (Exception)
             {
                 owner.Dispose();
@@ -140,14 +140,12 @@ namespace EchoCradle.Orchestration
             }
         }
 
-        private void Create(string python, string root, string token, string profile, string visualConfig)
+        private void Create(string python, string root, string token, string configPath)
         {
             if (!Path.IsPathRooted(python) || !File.Exists(python) ||
                 !Path.IsPathRooted(root) || !File.Exists(Path.Combine(root, "orchestrator", "service.py")) ||
                 python.IndexOf('"') >= 0 ||
-                (profile != "voice" && profile != "text" && profile != "visual") ||
-                (profile == "visual" && visualConfig == null) ||
-                (visualConfig != null && (!Path.IsPathRooted(visualConfig) || !File.Exists(visualConfig))))
+                (configPath != null && (!Path.IsPathRooted(configPath) || !File.Exists(configPath))))
                 throw new OrchestratorException("INVALID_PROCESS_CONFIG");
             _job = CreateJobObject(IntPtr.Zero, null);
             var limits = new ExtendedLimits { Basic = new BasicLimits { Flags = 0x2000 } };
@@ -207,7 +205,7 @@ namespace EchoCradle.Orchestration
                     }
                 };
                 // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW.
-                var command = new StringBuilder(BuildCommand(python, profile, visualConfig));
+                var command = new StringBuilder(BuildCommand(python, configPath));
                 if (!CreateProcess(python, command, IntPtr.Zero, IntPtr.Zero, true,
                     0x08080404, environment, root, ref startup, out ProcessInfo info))
                     throw new OrchestratorException("OWNERSHIP_FAILED");
@@ -241,11 +239,10 @@ namespace EchoCradle.Orchestration
             }
         }
 
-        internal static string BuildCommand(string python, string profile, string visualConfig)
+        internal static string BuildCommand(string python, string configPath)
         {
-            string command = QuoteArgument(python) + " -m orchestrator.service --profile " +
-                QuoteArgument(profile) + " --port 0";
-            return visualConfig == null ? command : command + " --visual-config " + QuoteArgument(visualConfig);
+            string command = QuoteArgument(python) + " -m orchestrator.service --port 0";
+            return configPath == null ? command : command + " --config-path " + QuoteArgument(configPath);
         }
 
         private static string QuoteArgument(string value)

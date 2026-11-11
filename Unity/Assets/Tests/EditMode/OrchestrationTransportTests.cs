@@ -88,6 +88,23 @@ public sealed class OrchestrationTransportTests
     }
 
     [Test]
+    public void Error_StructuredDetailsAreDetachedAndRemoteProseIsNotRetained()
+    {
+        var details = new JObject { ["capability"] = "agentic", ["required_gib"] = 8.0 };
+        var wire = new JObject { ["code"] = "INSUFFICIENT_RESOURCES", ["message"] = "private path",
+            ["retryable"] = true, ["job_id"] = null, ["details"] = details };
+        var error = (OrchestratorException)Wire("Error", wire, 503, "inference", null);
+        details["required_gib"] = 0;
+        JObject copy = error.Details;
+        copy["required_gib"] = 1;
+        Assert.That((double)error.Details["required_gib"], Is.EqualTo(8.0));
+        Assert.That(error.Retryable, Is.True);
+        Assert.That(error.ToString(), Does.Not.Contain("private path"));
+        wire["details"] = new JArray();
+        Assert.Throws<OrchestratorException>(() => Wire("Error", wire, 503, "inference", null));
+    }
+
+    [Test]
     public async Task Connect_ErrorBody_NeverExposesToken()
     {
         using (var service = new FakeService())
@@ -640,8 +657,13 @@ public sealed class OrchestrationTransportTests
                         response.StatusCode = RejectJobs ? 429 : AmbiguousAdmission ? 500 : 403;
                         body = Error(RejectJobs ? "RESOURCE_BUSY" : "INTERNAL_ERROR", RejectJobs);
                     }
-                    else if (path == "/v1/health/ready") { body["ready"] = true; body["state"] = "ready"; }
-                    else if (path == "/v1/capabilities") { body["kinds"] = new JObject(); body["probe"] = new JObject(); }
+                    else if (path == "/v1/health/live") { body["live"] = true; body["state"] = "starting"; }
+                    else if (path == "/v1/capabilities")
+                    {
+                        body["state"] = "starting";
+                        body["kinds"] = new JObject();
+                        body["probe"] = JValue.CreateNull();
+                    }
                     else if (path == "/v1/sessions" && request.HttpMethod == "POST")
                     {
                         using (var reader = new StreamReader(request.InputStream))

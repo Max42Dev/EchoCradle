@@ -88,7 +88,7 @@ namespace EchoCradle.Orchestration
         internal static OrchestratorException Error(JObject error, int? status, string phase, string job = null)
         {
             if (error == null) throw new OrchestratorException("PROTOCOL_ERROR", status, phase: phase);
-            string code = Text(error["code"], 64);
+            string code = Text(error["code"], 80);
             if (code.Length == 0) throw new OrchestratorException("PROTOCOL_ERROR", status, phase: phase);
             foreach (char c in code)
                 if (!(c >= 'A' && c <= 'Z') && c != '_' && !(c >= '0' && c <= '9'))
@@ -97,7 +97,10 @@ namespace EchoCradle.Orchestration
             bool retryable = Boolean(error["retryable"]);
             string correlated = NullableId(error["job_id"]);
             if (job != null && correlated != job) throw new OrchestratorException("PROTOCOL_ERROR");
-            return new OrchestratorException(code, status, retryable, correlated, phase);
+            if (error["details"] != null && !(error["details"] is JObject))
+                throw new OrchestratorException("PROTOCOL_ERROR");
+            return new OrchestratorException(code, status, retryable, correlated, phase,
+                details: error["details"] as JObject);
         }
 
         private static void Validate(JToken value, int depth)

@@ -1,8 +1,7 @@
 {
   "service": {
     "pythonExecutable": "../.venv/Scripts/python.exe",
-    "packageRoot": "../orchestrator",
-    "visualConfig": "../experiments/three-d-generation/0110-text-to-animated-character/automatic.local.json"
+    "packageRoot": "../orchestrator"
   },
   "textOnly": false,
   "visual": {

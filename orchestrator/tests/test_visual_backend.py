@@ -7,7 +7,6 @@ import runpy
 import socket
 import struct
 import sys
-import threading
 import zlib
 from pathlib import Path
 from unittest.mock import Mock
@@ -16,7 +15,10 @@ import pytest
 
 import orchestrator.visual as visual
 from orchestrator import ModelOrchestrator
+from orchestrator.config import ConfigurationError, OrchestratorConfig
+from orchestrator.pipelines import PipelineCatalog
 from orchestrator.probe import ProbeReport
+from orchestrator.resolution import ResolutionError
 from orchestrator.visual import VisualBackend, VisualCancelled, VisualError, validate_visual
 
 
@@ -574,72 +576,55 @@ def test_motion_failure_cleans_scratch_and_never_publishes(backend, tmp_path, mo
     assert not list(tmp_path.glob(".visual-*"))
 
 
-@pytest.fixture
-def facade(monkeypatch, tmp_path):
+@pytest.mark.parametrize("capability", ["image", "image_to_3d", "animation"])
+@pytest.mark.parametrize("choice", ["auto", "experimental-0110"])
+def test_product_catalog_rejects_visual_before_side_effects(
+    monkeypatch, tmp_path: Path, capability: str, choice: str,
+) -> None:
     import orchestrator.orchestrator as module
 
-    for name in ("TextHost", "TtsHost", "SttHost"):
-        host = Mock(loaded_model_id=None, base_url=None, _process=None)
-        monkeypatch.setattr(module, name, Mock(return_value=host))
-    return ModelOrchestrator(store=Mock(), report=ProbeReport(ram_gb=16), cache=tmp_path)
+    inventory = PipelineCatalog.default()
+    assert not inventory.capabilities[capability]
+    assert inventory.candidates(capability) == ()
+    choices = {capability: choice}
+    constructors = {}
+    for name in ("ModelStore", "TextHost", "TtsHost", "SttHost",
+                 "ProvisioningCoordinator"):
+        constructors[name] = Mock(side_effect=AssertionError(f"Unexpected {name} construction"))
+        monkeypatch.setattr(module, name, constructors[name])
+    resolved = tmp_path / "resolved.json"
+
+    with pytest.raises(ResolutionError, match=f"Capability {capability} is unsupported") as error:
+        ModelOrchestrator(
+            config=OrchestratorConfig(pipelines=choices),
+            report=ProbeReport(ram_gb=16), pipeline_catalog=inventory,
+            resolved_path=resolved,
+        )
+
+    assert error.value.code == "UNSUPPORTED_CAPABILITY"
+    assert not resolved.exists()
+    for constructor in constructors.values():
+        constructor.assert_not_called()
 
 
-def test_facade_missing_optional_and_fail_closed(facade, tmp_path):
-    assert facade.visual is None
-    with pytest.raises(VisualError, match="not configured"):
-        facade.generate_image("test", tmp_path / "out", seed=0)
-    facade.visual = Mock()
-    facade.text.unload.side_effect = RuntimeError("unload failed")
-    with pytest.raises(VisualError, match="unload"):
-        facade.generate_image("test", tmp_path / "out", seed=0)
-    facade.visual.generate_image.assert_not_called()
-    facade.text.unload.side_effect = None
-    facade.text.base_url = "http://localhost:1234"
-    with pytest.raises(VisualError, match="external"):
-        facade.generate_image("test", tmp_path / "out", seed=0)
+@pytest.mark.parametrize("options", [
+    {"visual_config": "automatic.local.json"},
+    {"shippable_only": False},
+    {"visual_config": "automatic.local.json", "shippable_only": False},
+])
+def test_product_constructor_has_no_experimental_visual_bypass(options: dict) -> None:
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        ModelOrchestrator(**options)
 
 
-def test_facade_unloads_forwards_and_reloads_lazily(facade, tmp_path, monkeypatch):
-    facade.visual = Mock()
-    out = tmp_path / "out"
-    facade.visual.generate_image.return_value = out
-    facade.text.loaded_model_id = "resident"
-    facade.text.unload.side_effect = lambda: setattr(facade.text, "loaded_model_id", None)
-    assert facade.generate_image("hi", out, seed=2, negative_prompt="no") == out
-    facade.visual.generate_image.assert_called_once_with(
-        "hi", out, seed=2, negative_prompt="no", should_stop=None
-    )
-    ensure = Mock()
-    monkeypatch.setattr(facade, "ensure_model", ensure)
-    facade.chat([])
-    ensure.assert_called_once()
-    facade.shippable_only = True
-    with pytest.raises(VisualError, match="shippable_only"):
-        facade.animate_3d(out, out, seed=0)
-
-
-def test_generator_holds_gpu_lane_until_closed(facade, monkeypatch):
-    monkeypatch.setattr(facade, "_ensure_loaded", Mock())
-    facade.text.stream_chat.return_value = iter(["one", "two"])
-    stream = facade.stream_chat([])
-    assert next(stream) == "one"
-    acquired = []
-
-    def try_lock():
-        ok = facade.gpu_lock.acquire(blocking=False)
-        acquired.append(ok)
-        if ok:
-            facade.gpu_lock.release()
-
-    thread = threading.Thread(target=try_lock)
-    thread.start()
-    thread.join(timeout=2)
-    assert acquired == [False]
-    stream.close()
-    thread = threading.Thread(target=try_lock)
-    thread.start()
-    thread.join(timeout=2)
-    assert acquired == [False, True]
+@pytest.mark.parametrize("options", [
+    {"visual_config": "automatic.local.json"},
+    {"shippable_only": False},
+    {"allow_experimental_visual": True},
+])
+def test_product_configuration_has_no_experimental_visual_bypass(options: dict) -> None:
+    with pytest.raises(ConfigurationError, match="Unknown configuration fields"):
+        OrchestratorConfig.from_dict(options)
 
 
 @pytest.mark.parametrize("failure", ["cancel", "timeout", "exit", "assign"])

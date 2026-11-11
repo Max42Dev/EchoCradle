@@ -41,218 +41,14 @@ def model(**changes: object) -> ModelDescriptor:
     })
 
 
-@pytest.mark.parametrize("profile,vad_cache", [
-    ("text", "missing"), ("voice", "missing"), ("voice", "cached"), ("voice", "empty"),
-])
-def test_default_startup_provisions_under_lock_off_loop_and_reuses_cache(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: str, vad_cache: str,
-) -> None:
-    async def run() -> None:
-        main_thread = threading.get_ident()
-        events = []
-        downloads = []
-        entered = asyncio.Event()
-        proceed = threading.Event()
-        loop = asyncio.get_running_loop()
-        lock = StoreWriterLock(tmp_path)
-        acquire, release = lock.acquire, lock.release
-
-        def acquire_lock() -> None:
-            acquire()
-            events.append("acquire")
-
-        def release_lock() -> None:
-            events.append("release")
-            release()
-
-        monkeypatch.setattr(lock, "acquire", acquire_lock)
-        monkeypatch.setattr(lock, "release", release_lock)
-        descriptors = [model()]
-        vad = Catalog.default().get("silero-vad")
-        assert vad.single_file and vad.is_cpu_only and vad.shippable
-        assert vad.url == (
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-            "asr-models/silero_vad.onnx"
-        )
-        descriptors.append(vad)
-        vad_path = tmp_path / "silero-vad" / "silero_vad.onnx"
-        if vad_cache != "missing":
-            vad_path.parent.mkdir()
-            vad_path.write_bytes(b"cached-vad" if vad_cache == "cached" else b"")
-        for modality in (Modality.TTS, Modality.STT):
-            descriptors.append(model(
-                id=modality.value, modality=modality, single_file=False,
-                files=("model.onnx",), url=f"https://example.invalid/{modality.value}",
-            ))
-        monkeypatch.setattr(Catalog, "default", lambda *args: Catalog(descriptors))
-        monkeypatch.setattr("orchestrator.orchestrator.probe", lambda: ProbeReport(ram_gb=16))
-
-        class Speech:
-            loaded_model_id = None
-            num_speakers = 1
-            sample_rate = 16000
-            speaker_id = 0
-            is_streaming = True
-
-            def load(self, installed: object) -> None:
-                assert lock._file is not None
-                self.loaded_model_id = installed.descriptor.id
-
-            def unload(self) -> None:
-                assert lock._file is not None
-                events.append("unload-speech")
-                self.loaded_model_id = None
-
-            def transcribe_samples(self, blocks: object, rate: int) -> str:
-                return "test"
-
-        monkeypatch.setattr("orchestrator.orchestrator.TtsHost", Speech)
-        monkeypatch.setattr("orchestrator.orchestrator.SttHost", Speech)
-        monkeypatch.setattr("orchestrator.orchestrator.ModelOrchestrator.create_vad", Mock(
-            side_effect=AssertionError("provisioning must not load a native VAD detector"),
-        ))
-
-        def start_server(host: TextHost, installed: object) -> None:
-            assert lock._file is not None
-            assert host._ensure_binary().read_bytes() == b"executable"
-            events.append("load-text")
-
-        monkeypatch.setattr(TextHost, "_start_server", start_server)
-        native_runtime = RuntimeCatalog.default().get("llama.cpp")
-
-        def urlopen(url: str, **kwargs: object) -> Response:
-            assert isinstance(url, str)  # No credential-bearing Request or HF client.
-            assert threading.get_ident() != main_thread
-            assert lock._file is not None
-            downloads.append(url)
-            if len(downloads) == 1:
-                loop.call_soon_threadsafe(entered.set)
-                assert proceed.wait(3)
-            body = io.BytesIO()
-            if url in native_runtime.archives:
-                with zipfile.ZipFile(body, "w") as archive:
-                    archive.writestr(native_runtime.executable, b"executable")
-            elif url.endswith(("/tts", "/stt")):
-                with tarfile.open(fileobj=body, mode="w:gz") as archive:
-                    member = tarfile.TarInfo("top/model.onnx")
-                    member.size = 7
-                    archive.addfile(member, io.BytesIO(b"weights"))
-            else:
-                body.write(b"weights")
-            payload = body.getvalue()
-            return Response(payload, str(len(payload)))
-
-        monkeypatch.setenv("HF_TOKEN", "must-not-be-used")
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
-        runtime = _Runtime(ServiceConfig(profile=profile, store_root=tmp_path), None, lock)
-        await runtime.start()
-        try:
-            await asyncio.wait_for(entered.wait(), 2)
-            # A blocked download must not block health/capability reads on the loop.
-            capabilities = runtime.capabilities()
-            assert capabilities["state"] == "starting"
-            assert capabilities["cached_only"] is False
-            assert capabilities["features"]["provisioning"] is True
-            assert capabilities["kinds"]["image"]["state"] == "unavailable"
-            assert not runtime.startup_task.done()
-            proceed.set()
-            await asyncio.wait_for(runtime.startup_task, 3)
-            assert runtime.state == "ready", runtime.startup_error
-            assert type(runtime.facade.store) is ModelStore
-            assert type(runtime.facade.text) is TextHost
-            needs_vad = profile == "voice" and vad_cache != "cached"
-            assert len(downloads) == (5 if profile == "voice" else 3) + int(needs_vad)
-            assert downloads.count(vad.url) == int(needs_vad)
-            if profile == "voice":
-                assert vad_path.read_bytes() == (
-                    b"cached-vad" if vad_cache == "cached" else b"weights"
-                )
-                assert runtime.facade.catalog.get("silero-vad") is vad
-                assert runtime.facade.stt.loaded_model_id == "stt"
-            else:
-                assert not vad_path.exists()
-            original_downloads = list(downloads)
-            # Visual eviction followed by text use reloads the originally selected
-            # model under the same writer ownership, without downloading again.
-            runtime.facade.text.unload()
-            runtime._infer = lambda job: {"text": "ok", "calls": []}
-            job = runtime.submit(JobSpec.parse({"kind": "text", "text": "hello"}))
-            await asyncio.wait_for(runtime.queues["text"].join(), 2)
-            assert job.state == "succeeded"
-            assert runtime.facade.text.loaded_model_id == "tiny"
-            assert downloads == original_downloads
-            assert events[0] == "acquire" and "release" not in events
-        finally:
-            proceed.set()
-            await runtime.stop()
-        assert events[-1] == "release" and lock._file is None
-        if profile == "voice":
-            restarted = _Runtime(ServiceConfig(profile=profile, store_root=tmp_path), None, lock)
-            await restarted.start()
-            try:
-                await asyncio.wait_for(restarted.startup_task, 3)
-                assert restarted.state == "ready", restarted.startup_error
-                assert downloads == original_downloads
-            finally:
-                await restarted.stop()
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("shippable", [True, False])
-def test_voice_vad_failure_prevents_readiness_and_releases_writer_lock(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shippable: bool,
-) -> None:
-    async def run() -> None:
-        lock = StoreWriterLock(tmp_path)
-        events = []
-        vad = replace(Catalog.default().get("silero-vad"), shippable=shippable)
-        release = lock.release
-
-        def release_lock() -> None:
-            events.append("release")
-            release()
-
-        def stop() -> None:
-            assert lock._file is not None
-            events.append("stop")
-
-        def urlopen(url: str, **kwargs: object) -> Response:
-            assert lock._file is not None
-            assert url == vad.url
-            events.append("download-failed")
-            raise urllib.error.URLError("private URL details")
-
-        def factory(**kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(
-                catalog=Catalog([vad]), store=kwargs["store"], runtimes=kwargs["runtimes"],
-                _hosts={}, stop=stop, report=ProbeReport(ram_gb=16),
-            )
-
-        monkeypatch.setattr(lock, "release", release_lock)
-        fetch = Mock(side_effect=urlopen)
-        monkeypatch.setattr("urllib.request.urlopen", fetch)
-        monkeypatch.setattr("orchestrator.orchestrator.ModelOrchestrator", factory)
-        runtime = _Runtime(ServiceConfig(
-            profile="voice", store_root=tmp_path, shippable_only=True,
-        ), None, lock)
-        await runtime.start()
-        try:
-            await asyncio.wait_for(runtime.startup_task, 2)
-            assert runtime.state == "failed"
-            assert runtime.startup_error["code"] == (
-                "STARTUP_FAILED" if shippable else "NOT_SHIPPABLE"
-            )
-            assert "private" not in str(runtime.startup_error)
-            assert events == (["download-failed"] if shippable else []) + ["stop", "release"]
-            assert fetch.call_count == int(shippable)
-            assert lock._file is None and runtime.facade is None
-            assert not (tmp_path / "silero-vad" / "silero_vad.onnx").exists()
-            assert not list(tmp_path.rglob("*.part"))
-        finally:
-            await runtime.stop()
-
-    asyncio.run(run())
+def test_service_instance_lock_does_not_take_store_coordination_lock(tmp_path: Path) -> None:
+    lock = StoreWriterLock(tmp_path)
+    try:
+        lock.acquire()
+        assert (tmp_path / ".orchestrator-service.lock").exists()
+        assert not (tmp_path / ".orchestrator-store.lock").exists()
+    finally:
+        lock.release()
 
 
 def test_lock_failure_prevents_store_or_host_construction(
@@ -272,7 +68,7 @@ def test_lock_failure_prevents_store_or_host_construction(
             executor.shutdown(wait=True)
 
 
-def test_provision_failure_unloads_before_releasing_writer_lock(
+def test_resolution_failure_unloads_before_releasing_instance_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     async def run() -> None:
@@ -293,16 +89,12 @@ def test_provision_failure_unloads_before_releasing_writer_lock(
             events.append("download-failed")
             raise ModelDownloadError("private path or URL details")
 
-        def factory(**kwargs: object) -> SimpleNamespace:
+        def factory(config_path=None, **kwargs: object) -> SimpleNamespace:
             assert lock._file is not None
-            descriptor = model()
             return SimpleNamespace(
                 runtimes=kwargs["runtimes"], _hosts={}, stop=stop,
                 report=ProbeReport(ram_gb=16),
-                planner=SimpleNamespace(plan=lambda *a, **k: SimpleNamespace(
-                    model=descriptor, reason="test",
-                )),
-                ensure_model=lambda *a, **k: kwargs["store"].ensure(descriptor),
+                start=lambda: (_ for _ in ()).throw(RuntimeError("private resolution")),
             )
 
         monkeypatch.setattr(lock, "release", release_lock)
@@ -315,11 +107,54 @@ def test_provision_failure_unloads_before_releasing_writer_lock(
             assert runtime.state == "failed"
             assert runtime.startup_error["code"] == "STARTUP_FAILED"
             assert "private" not in str(runtime.startup_error)
-            assert events == ["download-failed", "stop", "release"]
+            assert events == ["stop", "release"]
             assert lock._file is None and runtime.facade is None
         finally:
             await runtime.stop()
-        assert events == ["download-failed", "stop", "release"]
+        assert events == ["stop", "release"]
+
+    asyncio.run(run())
+
+
+def test_shutdown_signals_coordinator_created_after_shutdown_begins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = threading.Event()
+        events: list[str] = []
+
+        def factory(config_path=None, **kwargs: object) -> SimpleNamespace:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            return SimpleNamespace(
+                start=lambda: events.append("start"), stop=lambda: events.append("stop"),
+                provisioning=SimpleNamespace(request_stop=lambda: events.append("cancel")),
+                report=ProbeReport(ram_gb=16), resolved=SimpleNamespace(selections={}),
+            )
+
+        monkeypatch.setattr("orchestrator.orchestrator.ModelOrchestrator", factory)
+        fetch = Mock(side_effect=AssertionError("must not use network"))
+        monkeypatch.setattr("urllib.request.urlopen", fetch)
+        runtime = _Runtime(ServiceConfig(store_root=tmp_path), None, None)
+        await runtime.start()
+        shutdown = None
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            assert runtime.facade is None
+            runtime.begin_shutdown()
+            shutdown = asyncio.create_task(runtime.stop())
+            release.set()
+            await asyncio.wait_for(shutdown, 2)
+            assert events == ["start", "cancel", "stop"]
+            assert runtime.state == "stopped"
+            assert runtime.facade is None and runtime.model_store is None
+            assert runtime.store_lock._file is None
+            fetch.assert_not_called()
+        finally:
+            release.set()
+            await runtime.stop()
 
     asyncio.run(run())
 
@@ -328,17 +163,20 @@ def test_shippable_policy_runs_before_any_download(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     async def run() -> None:
-        monkeypatch.setattr(Catalog, "default", lambda *a: Catalog([model(shippable=False)]))
-        monkeypatch.setattr("orchestrator.orchestrator.probe", lambda: ProbeReport(ram_gb=16))
+        from orchestrator.resolution import ResolutionError
+
+        def reject(config_path=None, **kwargs):
+            raise ResolutionError("Ineligible stack", code="NO_ELIGIBLE_PIPELINE")
+
+        monkeypatch.setattr("orchestrator.orchestrator.ModelOrchestrator", reject)
         fetch = Mock(side_effect=AssertionError("ineligible model must not download"))
         monkeypatch.setattr("urllib.request.urlopen", fetch)
-        runtime = _Runtime(ServiceConfig(
-            store_root=tmp_path, shippable_only=True, text_model="tiny",
-        ), None, None)
+        runtime = _Runtime(ServiceConfig(store_root=tmp_path), None, None)
         await runtime.start()
         try:
             await asyncio.wait_for(runtime.startup_task, 2)
             assert runtime.state == "failed"
+            assert runtime.startup_error["code"] == "NO_ELIGIBLE_PIPELINE"
             fetch.assert_not_called()
             assert runtime.store_lock._file is None
         finally:
@@ -356,8 +194,8 @@ def test_model_credentials_and_insecure_urls_are_rejected_before_network(
 ) -> None:
     fetch = Mock(side_effect=AssertionError("must not use network"))
     monkeypatch.setattr("urllib.request.urlopen", fetch)
-    with pytest.raises(ModelDownloadError, match="anonymous HTTPS"):
-        ModelStore(tmp_path).ensure(model(url=url))
+    with pytest.raises(ValueError, match="anonymous HTTPS"):
+        model(url=url)
     fetch.assert_not_called()
 
 

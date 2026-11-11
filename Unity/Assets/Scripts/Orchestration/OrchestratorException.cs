@@ -1,4 +1,5 @@
 using System;
+using Newtonsoft.Json.Linq;
 
 namespace EchoCradle.Orchestration
 {
@@ -11,9 +12,12 @@ namespace EchoCradle.Orchestration
         public string JobId { get; }
         public string Phase { get; }
         public OrchestratorJob Snapshot { get; }
+        private readonly JObject _details;
+        public JObject Details => (JObject)_details.DeepClone();
 
         internal OrchestratorException(string code, int? httpStatus = null, bool retryable = false,
-            string jobId = null, string phase = null, OrchestratorJob snapshot = null) : base("Local orchestrator: " + code)
+            string jobId = null, string phase = null, OrchestratorJob snapshot = null,
+            JObject details = null) : base("Local orchestrator: " + code)
         {
             Code = code;
             HttpStatus = httpStatus;
@@ -21,6 +25,7 @@ namespace EchoCradle.Orchestration
             JobId = jobId;
             Phase = phase;
             Snapshot = snapshot;
+            _details = (JObject)(details?.DeepClone() ?? new JObject());
         }
     }
 }

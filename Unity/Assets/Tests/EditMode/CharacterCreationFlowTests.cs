@@ -40,7 +40,7 @@ public sealed class CharacterCreationFlowTests
     {
         var failure = (OrchestratorException)Activator.CreateInstance(typeof(OrchestratorException),
             BindingFlags.Instance | BindingFlags.NonPublic, null,
-            new object[] { code, null, false, null, null, null }, null);
+            new object[] { code, null, false, null, null, null, null }, null);
         Assert.That(Assert.ThrowsAsync<OrchestratorException>(async () =>
             await AwaitTurn(Task.FromException<OrchestratorJob>(failure))), Is.SameAs(failure));
     }
@@ -188,19 +188,20 @@ public sealed class CharacterCreationFlowTests
     }
 
     [Test]
-    public void Launch_TextOnlyAndVisualConfigResolveWithoutMachinePaths()
+    public void Launch_TextOnlyAndConfigPathResolveWithoutMachinePaths()
     {
         JObject config = Read("Interview.json");
         string root = Path.Combine(Path.GetTempPath(), "EchoCradle", "Unity");
         var options = new InterviewLaunchOptions(config, root,
-            new[] { "game.exe", "--text-only", "--character-smoke", "--visual-config", "../visual.json" });
+            new[] { "game.exe", "--text-only", "--character-smoke", "--orchestrator-config", "../orchestrator.json" });
         Assert.That(options.TextOnly, Is.True);
         Assert.That(options.Smoke, Is.True);
-        Assert.That(options.VisualConfig, Is.EqualTo(Path.GetFullPath(Path.Combine(root, "../visual.json"))));
+        Assert.That(options.ConfigPath, Is.EqualTo(Path.GetFullPath(Path.Combine(root, "../orchestrator.json"))));
         Assert.That(options.PackageRoot, Is.EqualTo(Path.GetFullPath(Path.Combine(root, "../orchestrator"))));
         config["textOnly"] = true;
         Assert.That(new InterviewLaunchOptions(config, root, Array.Empty<string>()).TextOnly, Is.True);
-        Assert.Throws<ArgumentException>(() => new InterviewLaunchOptions(config, root, new[] { "--visual-config" }));
+        Assert.That(new InterviewLaunchOptions(config, root, Array.Empty<string>()).ConfigPath, Is.Null);
+        Assert.Throws<ArgumentException>(() => new InterviewLaunchOptions(config, root, new[] { "--orchestrator-config" }));
     }
 
     [Test]

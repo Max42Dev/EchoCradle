@@ -1,0 +1,397 @@
+"""Operational pipeline inventory with separate, fail-closed distribution audits.
+
+Constructing a catalog performs no network requests or inference imports. The
+model catalog is an inventory, NOT a licensing/deployment audit. Incomplete
+audits warn local users without pretending to approve product distribution.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+from urllib.parse import urlsplit
+
+from .catalog import Catalog, ModelDescriptor
+from .config import CAPABILITIES, ConfigurationError, finite_nonnegative
+from .runtimes import RuntimeCatalog
+
+
+def _deployment_fingerprint(model: ModelDescriptor) -> str:
+    """Bind findings to download/layout/adapter inputs, never just a model ID."""
+    data = model.to_dict()
+    deployment = {key: data[key] for key in ("id", "url", "single_file", "files", "params")}
+    return hashlib.sha256(json.dumps(
+        deployment, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
+
+
+def _load_evidence() -> dict[str, Any]:
+    """Read the offline audit only. Missing packaged evidence fails closed."""
+    try:
+        data = json.loads(Path(__file__).with_name("pipeline_evidence.json").read_text(
+            encoding="utf-8",
+        ))
+        if (not isinstance(data, dict) or data.get("schema_version") != 1
+                or not isinstance(data.get("models"), dict)
+                or not isinstance(data.get("checked_at"), str)):
+            return {}
+        for record in data["models"].values():
+            if (not isinstance(record, dict)
+                    or any(not isinstance(record.get(key), str) for key in (
+                        "descriptor_sha256", "revision", "license_expression", "license_source",
+                        "download_source", "notes",
+                    ))
+                    or any(type(record.get(key)) is not bool for key in (
+                        "eu_commercial", "anonymous_download",
+                    ))
+                    or not isinstance(record.get("blockers"), list)
+                    or any(not isinstance(reason, str) or not reason
+                           for reason in record["blockers"])):
+                return {}
+        return data
+    except (OSError, ValueError):
+        return {}
+
+
+@dataclass(frozen=True)
+class EligibilityEvidence:
+    """Evidence for ONE exact component, not a blanket approval flag.
+
+    Sources must identify reviewed license text and anonymous artifact access;
+    the caller/auditor owns the veracity of these records. No URL is fetched here.
+    Fixture evidence can therefore exercise the same gate entirely offline.
+    """
+
+    asset_id: str
+    revision: str
+    license_expression: str
+    license_source: str
+    download_source: str
+    checked_at: str
+    eu_commercial: bool = False
+    anonymous_download: bool = False
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("asset_id", "revision", "license_expression", "license_source",
+                     "download_source", "checked_at", "notes"):
+            if not isinstance(getattr(self, name), str):
+                raise ConfigurationError(f"Evidence {name} must be a string")
+        if type(self.eu_commercial) is not bool or type(self.anonymous_download) is not bool:
+            raise ConfigurationError("Evidence approval fields must be booleans")
+
+    @property
+    def verified(self) -> bool:
+        def source(value: str) -> bool:
+            parsed = urlsplit(value)
+            return (parsed.scheme == "https" and bool(parsed.hostname)
+                    and not parsed.username and not parsed.password
+                    and not parsed.query and not parsed.fragment)
+        return bool(
+            self.asset_id and self.revision and self.revision.lower() not in ("main", "latest")
+            and self.license_expression and self.checked_at
+            and source(self.license_source) and source(self.download_source)
+            and self.eu_commercial and self.anonymous_download
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(vars(self))
+
+
+@dataclass(frozen=True)
+class SharedResource:
+    """Verified resident allocation included in each parent's peak, dedupable by ID.
+
+    Shared files alone do NOT imply shared memory. Declare only an allocation the
+    adapter actually shares; workspaces remain in the parent's unshared peak.
+    """
+
+    asset_id: str
+    vram_gib: float = 0.0
+    ram_gib: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.asset_id, str) or not self.asset_id:
+            raise ConfigurationError("Shared resource needs an asset ID")
+        for name in ("vram_gib", "ram_gib"):
+            object.__setattr__(self, name, finite_nonnegative(getattr(self, name), name))
+
+
+@dataclass(frozen=True)
+class PipelineDescriptor:
+    id: str
+    capability: str
+    model_ids: tuple[str, ...]
+    asset_ids: tuple[str, ...]
+    peak_vram_gib: float | None
+    resident_vram_gib: float | None
+    peak_ram_gib: float | None
+    quality: float
+    devices: tuple[str, ...] = ("cuda",)
+    eligibility_evidence: tuple[EligibilityEvidence, ...] = ()
+    adapter: str = ""
+    adapter_available: bool = True
+    stack_complete: bool = False
+    exclusion_reasons: tuple[str, ...] = ()
+    shared_resources: tuple[SharedResource, ...] = ()
+    workload_limits: Mapping[str, Any] = field(default_factory=dict)
+    adapter_options: Mapping[str, Any] = field(default_factory=dict)
+    label: str = ""
+    # Unknown is not zero: admission cannot infer resident RAM from a full peak.
+    resident_ram_gib: float | None = None
+    audit_warnings: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.id, str) or not self.id or self.id == "auto"
+                or self.capability not in CAPABILITIES):
+            raise ConfigurationError("Pipeline requires an ID and a known capability")
+        if not isinstance(self.adapter, str) or not isinstance(self.label, str):
+            raise ConfigurationError("Adapter and label must be strings")
+        for name in ("model_ids", "asset_ids", "devices", "exclusion_reasons", "audit_warnings"):
+            value = getattr(self, name)
+            if (not isinstance(value, (tuple, list))
+                    or any(not isinstance(v, str) or not v for v in value)
+                    or len(set(value)) != len(value)):
+                raise ConfigurationError(f"{name} must contain unique nonempty strings")
+            object.__setattr__(self, name, tuple(value))
+        if not self.devices or set(self.devices) - {"cpu", "cuda"}:
+            raise ConfigurationError("Supported devices are cpu and cuda")
+        for name in ("peak_vram_gib", "resident_vram_gib", "peak_ram_gib",
+                 "resident_ram_gib", "quality"):
+            value = getattr(self, name)
+            if value is not None or name == "quality":
+                object.__setattr__(self, name, finite_nonnegative(value, name))
+        if (self.peak_vram_gib is not None and self.resident_vram_gib is not None
+                and self.resident_vram_gib > self.peak_vram_gib):
+            raise ConfigurationError("Resident VRAM exceeds peak VRAM")
+        if (self.peak_ram_gib is not None and self.resident_ram_gib is not None
+                and self.resident_ram_gib > self.peak_ram_gib):
+            raise ConfigurationError("Resident RAM exceeds peak RAM")
+        if "cpu" in self.devices and self.peak_vram_gib != 0:
+            raise ConfigurationError("CPU variants must explicitly declare zero VRAM")
+        for name in ("adapter_available", "stack_complete"):
+            if type(getattr(self, name)) is not bool:
+                raise ConfigurationError(f"{name} must be a boolean")
+        for name, kind in (("eligibility_evidence", EligibilityEvidence),
+                           ("shared_resources", SharedResource)):
+            value = getattr(self, name)
+            if not isinstance(value, (list, tuple)) or any(not isinstance(v, kind) for v in value):
+                raise ConfigurationError(f"Invalid {name}")
+            object.__setattr__(self, name, tuple(value))
+        if len({e.asset_id for e in self.eligibility_evidence}) != len(self.eligibility_evidence):
+            raise ConfigurationError("Duplicate eligibility evidence")
+        if len({r.asset_id for r in self.shared_resources}) != len(self.shared_resources):
+            raise ConfigurationError("Duplicate shared allocation")
+        if any(r.asset_id not in self.asset_ids for r in self.shared_resources):
+            raise ConfigurationError("Shared allocations must belong to the asset manifest")
+        for cost, attribute in ((self.peak_vram_gib, "vram_gib"), (self.peak_ram_gib, "ram_gib")):
+            if cost is not None and sum(getattr(r, attribute) for r in self.shared_resources) > cost:
+                raise ConfigurationError("Shared allocations exceed parent peak")
+        for name in ("workload_limits", "adapter_options"):
+            value = getattr(self, name)
+            if not isinstance(value, Mapping):
+                raise ConfigurationError(f"{name} must be an object")
+            # Scalar metadata avoids mutable nested state and unserializable diagnostics.
+            for key, item in value.items():
+                if (not isinstance(key, str) or not key or type(item) not in (str, int, float, bool)
+                        or (type(item) in (int, float) and
+                            finite_nonnegative(item, key) < 0)):
+                    raise ConfigurationError(f"Invalid {name} entry: {key}")
+            object.__setattr__(self, name, MappingProxyType(dict(value)))
+
+    @property
+    def eligibility_reasons(self) -> tuple[str, ...]:
+        """Hard operational blockers only; unknown residency is not a zero cost."""
+        reasons = list(self.exclusion_reasons)
+        if not self.adapter or not self.adapter_available:
+            reasons.append("Adapter is unavailable")
+        if self.peak_vram_gib is None or self.peak_ram_gib is None:
+            reasons.append("Unknown resource cost")
+        return tuple(reasons)
+
+    @property
+    def audit_reasons(self) -> tuple[str, ...]:
+        """Distribution findings never double as operational exclusions."""
+        reasons = list(self.audit_warnings)
+        if not self.stack_complete:
+            reasons.append("Complete transitive stack has not been audited")
+        evidence = {e.asset_id: e for e in self.eligibility_evidence}
+        if not self.asset_ids:
+            reasons.append("No audited runtime/asset manifest")
+        for asset_id in self.asset_ids:
+            if asset_id not in evidence or not evidence[asset_id].verified:
+                reasons.append(f"Missing exact EU/commercial/anonymous evidence: {asset_id}")
+        return tuple(reasons)
+
+    @property
+    def eligible(self) -> bool:
+        return not self.eligibility_reasons
+
+    @property
+    def distribution_eligible(self) -> bool:
+        return self.eligible and not self.audit_reasons
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "label": self.label or self.id, "capability": self.capability,
+            "model_ids": list(self.model_ids), "asset_ids": list(self.asset_ids),
+            "peak_vram_gib": self.peak_vram_gib, "resident_vram_gib": self.resident_vram_gib,
+            "peak_ram_gib": self.peak_ram_gib, "resident_ram_gib": self.resident_ram_gib,
+            "quality": self.quality,
+            "devices": list(self.devices), "adapter": self.adapter,
+            "adapter_available": self.adapter_available, "stack_complete": self.stack_complete,
+            "eligible": self.eligible, "eligibility_reasons": list(self.eligibility_reasons),
+            "distribution_eligible": self.distribution_eligible,
+            "audit_warnings": list(self.audit_warnings), "audit_reasons": list(self.audit_reasons),
+            "eligibility_evidence": [e.to_dict() for e in self.eligibility_evidence],
+            "shared_resources": [dict(vars(r)) for r in self.shared_resources],
+            "workload_limits": dict(self.workload_limits),
+            "adapter_options": dict(self.adapter_options),
+        }
+
+
+class PipelineCatalog:
+    """Immutable inventory. Candidates include excluded rows for GUI diagnostics."""
+
+    def __init__(self, pipelines: Iterable[PipelineDescriptor], *,
+                 capabilities: Mapping[str, bool] | None = None) -> None:
+        entries = tuple(pipelines)
+        if any(not isinstance(p, PipelineDescriptor) for p in entries):
+            raise ConfigurationError("Catalog entries must be pipeline descriptors")
+        self._pipelines = MappingProxyType({p.id: p for p in entries})
+        if len(self._pipelines) != len(entries):
+            raise ConfigurationError("Duplicate pipeline IDs")
+        supported = {key: any(p.capability == key for p in entries) for key in CAPABILITIES}
+        if capabilities is not None:
+            if (set(capabilities) - set(CAPABILITIES)
+                    or any(type(v) is not bool for v in capabilities.values())):
+                raise ConfigurationError("Invalid capability support map")
+            supported.update(capabilities)
+        if any(not supported[p.capability] for p in entries):
+            raise ConfigurationError("Unsupported capabilities cannot contain implemented pipelines")
+        self.capabilities = MappingProxyType(supported)
+        shared: dict[str, SharedResource] = {}
+        for pipeline in entries:
+            for resource in pipeline.shared_resources:
+                if resource.asset_id in shared and shared[resource.asset_id] != resource:
+                    raise ConfigurationError("Conflicting shared allocation estimates")
+                shared[resource.asset_id] = resource
+        self.revision = hashlib.sha256(json.dumps({
+            "capabilities": supported,
+            "pipelines": [p.to_dict() for p in sorted(entries, key=lambda p: p.id)],
+        }, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+    def __iter__(self):
+        return iter(self._pipelines.values())
+
+    def get(self, pipeline_id: str) -> PipelineDescriptor:
+        return self._pipelines[pipeline_id]
+
+    def candidates(self, capability: str) -> tuple[PipelineDescriptor, ...]:
+        if capability not in self.capabilities:
+            raise ConfigurationError(f"Unknown capability: {capability}")
+        return tuple(sorted((p for p in self if p.capability == capability), key=lambda p: p.id))
+
+    @classmethod
+    def default(cls, catalog: Catalog | None = None) -> PipelineCatalog:
+        """Restore working adapters while retaining all distribution findings.
+
+        No shippable flag or provisional estimate constitutes audit approval.
+        Visual cache readiness is checked by provisioning, not catalog discovery.
+        """
+        audit = _load_evidence()
+        runtime = RuntimeCatalog.default().get("llama.cpp")
+        entries = []
+        for model in catalog if catalog is not None else Catalog.default():
+            modality = model.modality.value
+            if modality not in ("text", "tts", "stt") or model.id == "silero-vad":
+                continue
+            capability = "agentic" if modality == "text" else modality
+            text = modality == "text"
+            runtime_id = (f"runtime:{runtime.id}:{runtime.version}:{runtime.variant}"
+                          if text else "runtime:sherpa-onnx")
+            assets = (model.id, runtime_id)
+            if modality == "stt":
+                assets += ("silero-vad",)
+            record = audit.get("models", {}).get(model.id)
+            evidence = ()
+            warnings = [
+                "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+            ]
+            if (not isinstance(record, dict)
+                    or record.get("descriptor_sha256") != _deployment_fingerprint(model)):
+                warnings.append("No matching exact deployment audit evidence for this descriptor")
+            else:
+                evidence = (EligibilityEvidence(
+                    asset_id=model.id, revision=record["revision"],
+                    license_expression=record["license_expression"],
+                    license_source=record["license_source"],
+                    download_source=record["download_source"], checked_at=audit["checked_at"],
+                    eu_commercial=record["eu_commercial"],
+                    anonymous_download=record["anonymous_download"], notes=record["notes"],
+                ),)
+                warnings.extend(record["blockers"])
+                if text and model.url != record["download_source"]:
+                    warnings.append(
+                        "Provisioner still uses floating /resolve/main/ URL, not audited revision"
+                    )
+            if text:
+                warnings.append(
+                    "Native binary closure/notice delivery not fully audited: llama.cpp, "
+                    "LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies"
+                )
+            else:
+                warnings.extend((
+                    "Speech extra is unpinned and not automatically provisioned: "
+                    "sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
+                    "Published sherpa Windows build enables TTS and statically links "
+                    "GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source "
+                    "and distribution boundary obligations unresolved (also affects STT)",
+                ))
+            for device in (("cuda",) if text else ("cpu",)):
+                entries.append(PipelineDescriptor(
+                    id=f"{model.id}:{device}", capability=capability,
+                    model_ids=(model.id,), asset_ids=assets,
+                    peak_vram_gib=model.vram_gb if device == "cuda" else 0.0,
+                    resident_vram_gib=None, peak_ram_gib=model.ram_gb,
+                    quality=model.quality, devices=(device,),
+                    adapter="llama.cpp" if text else "sherpa-onnx",
+                    stack_complete=False, audit_warnings=tuple(dict.fromkeys(warnings)),
+                    eligibility_evidence=evidence,
+                    workload_limits={
+                        "resource_profile": "provisional, unmeasured",
+                        **({"context": model.params.get("context", 4096)} if text else {}),
+                    },
+                    adapter_options={"n_gpu_layers": 0 if device == "cpu" else 99} if text else {},
+                    label=f"{model.family} / {model.id} ({device})",
+                ))
+        # Discover trusted local metadata only. Never construct a backend/host or
+        # claim that these cached-only stacks can be automatically installed.
+        from .visual_deployment import VISUAL_PIPELINES, visual_config_path
+
+        deployment = visual_config_path()
+        for capability, peak_vram, peak_ram in (
+            ("image", 6.0, 4.0), ("image_to_3d", 6.0, 4.0), ("animation", 10.0, 6.0),
+        ):
+            warnings = [
+                "Visual full-stack distribution audit is incomplete; no approval is recorded",
+                "Resource profiles are provisional; full-pipeline peak costs unmeasured",
+                "Cached-only visual workers; automatic visual provisioning is unavailable",
+            ]
+            if not deployment.is_file():
+                warnings.append("Cached visual deployment configuration is missing")
+            entries.append(PipelineDescriptor(
+                id=VISUAL_PIPELINES[capability], capability=capability,
+                model_ids=(), asset_ids=(f"visual:{capability}",),
+                peak_vram_gib=peak_vram, resident_vram_gib=0.0, peak_ram_gib=peak_ram,
+                quality=1.0, adapter="visual-worker", audit_warnings=tuple(warnings),
+                workload_limits={"resource_profile": "provisional, unmeasured"},
+                adapter_options={"deployment_config": str(deployment)},
+                label=f"{VISUAL_PIPELINES[capability]} (cached visual worker)",
+            ))
+        return cls(entries, capabilities=dict.fromkeys(CAPABILITIES, True))

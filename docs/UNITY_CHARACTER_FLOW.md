@@ -1,5 +1,19 @@
 # Unity character creation flow
 
+**Current availability (2026-10-25): controller/review implementation, not working
+default inference.** All current default stacks are ineligible under
+[the audit](PIPELINE_ELIGIBILITY.md); `{}` fails resolution. Visual roles are
+unsupported/unavailable through unified startup. Cached experiment workers cannot
+be selected there; no complete automatic visual installer exists. The full
+character smoke path cannot currently complete through public startup.
+
+Final integration pins packaged text URLs and enforces supplied model/runtime
+SHA-256s and exact published download sizes; it does not clear complete-stack
+eligibility or enable visuals. The standalone configuration GUI's lazy managed
+cleanup works on a valid resolvable draft with preview/confirmation; non-cleanup
+configuration operations do not open managed storage. Neither feature requires
+Unity, nor makes this character flow currently runnable.
+
 The existing interview scene/settings asset is the entry point. No scene edits are
 required: `InterviewController` adds `PlayerCharacterPreview` when absent. Use the
 Built-in Render Pipeline required by that preview component.
@@ -30,21 +44,30 @@ overlay over the model.
 
 ## Startup options
 
-- `--text-only`, or `textOnly: true` in `Interview.json`: owned profile **text**,
+- `--text-only`, or `textOnly: true` in `Interview.json`: text interaction,
   with no microphone, VAD construction, STT or TTS calls. Text is submitted through
   the same controller/conversation/tool path as voice transcripts.
-- `--visual-config <file>`: owned service visual configuration. Otherwise use
-  `service.visualConfig` from the JSON, or discover the project-relative 0110
-  `automatic.local.json` when the setting is absent. It must already exist and be
-  provisioned; this flow downloads/installs nothing.
+- `--orchestrator-config <file>` overrides JSON `service.configPath` for owned
+  startup. If absent, service uses `ECHOCRADLE_CONFIG`, then application-home
+  `orchestrator.json` (`%LOCALAPPDATA%\EchoCradle`, or `ECHOCRADLE_HOME`). Explicit
+  paths must exist. See [configuration](ORCHESTRATOR_CONFIGURATION.md).
+  Text-only interaction does **not** disable speech selection/prefetch; disable
+  unwanted roles explicitly. No cached-worker override or experiment discovery remains.
 - `--orchestrator-python <exe>` and `--orchestrator-root <directory>` override
   developer startup defaults. The root contains the Python `orchestrator` package.
 - Relative option/settings paths resolve against the Unity project directory
   (`Application.dataPath/..`). For a standalone build, supply explicit paths when
   it is not beside the repository. No machine-specific drive/user path is embedded.
-- Existing service URL/token environment attachment remains supported. An attached
-  service must have visuals enabled and be appropriate for the selected profile;
-  the client does not reconfigure an already-running external service.
+- `ECHOCRADLE_SERVICE_URL` / `ECHOCRADLE_SERVICE_TOKEN` attachment remains supported.
+  Do not pass an explicit startup config while attaching; the external service
+  owns policy. Attachment cannot enable unavailable visual roles.
+
+Clients connect at liveness, not installation/warmup. `/v1/health/ready` means
+configuration resolved; inspect per-capability provisioning and loaded/warm flags.
+No AI download, installation or warmup may gate game entry or block the main
+thread. Use pending/error UI or scripted fallbacks; this inference-dependent
+prototype is not proof of a completed fallback game experience. Restart to apply
+config changes.
 
 `InterviewSettings.asset` serializes both the initial configuration and the new
 appearance TextAsset, so the default scene does not depend on runtime asset lookup.
@@ -60,16 +83,18 @@ are flushed before the appearance manifest is replaced. Before publishing ready,
 the save verifies every referenced output hash; `session.status=ready` is the last
 atomic commit marker. Runtime save/state classes contain no Unity objects.
 
-## Parent-owned real smoke run
+## Real smoke procedure (currently blocked)
 
-No Unity instance or editor was started by this implementation. Build/run the
-existing interview scene with graphics enabled. Do **not** use `-nographics` (the
+Once eligible deployments exist, build/run the existing interview scene with
+graphics enabled. Do **not** use `-nographics` (the
 test intentionally renders models and captures screenshots), `-quit`, or an editor
 test runner as a replacement for running the scene.
 
-Pass these player arguments: `--text-only --character-smoke`, with
-`--visual-config <absolute path to provisioned automatic.local.json>` and, for a
-build outside the repository, the Python/root overrides above.
+The driver uses `--text-only --character-smoke`, plus Python/root overrides for
+builds outside the repository. This is **not a successful runnable inference
+smoke today**: eligible automatic visual deployments are missing. A cached
+experiment path cannot enable it. A future audited deployment must be selected
+through `--orchestrator-config`, not worker paths.
 
 Optional arguments:
 
@@ -91,13 +116,13 @@ The driver uses `BeginNewGame`, `SubmitText`, `ApproveImage`/`RejectImage`,
 and shows every clip before advancing. Monitor `CHARACTER_SMOKE_STAGE`,
 `CHARACTER_READY`, and `CHARACTER_SMOKE_PASSED`/`CHARACTER_SMOKE_FAILED` in the player
 log. Success requires `result.json.success=true`, final ready session, and every
-clip's screenshot/review. The application remains open; **the parent owns teardown**.
+clip's screenshot/review. The application remains open; close it explicitly after review.
 These are real model calls, not a deterministic fixed-seed runtime test.
 
 ## Tests and current validation
 
-Run EditMode filter `CharacterCreationFlowTests` using Unity Test Runner, or the
-parent's existing command-line test runner with `-runTests -testPlatform EditMode
+Run EditMode filter `CharacterCreationFlowTests` using Unity Test Runner, or a
+command-line test runner with `-runTests -testPlatform EditMode
 -testFilter CharacterCreationFlowTests -testResults <file>` against `Unity/`.
 
 New tests cover review gates, rejection/new description sessions, unique seeds,
@@ -109,5 +134,5 @@ file succeeded using the installed Unity assemblies. Since glTF dependencies had
 not been imported by Unity yet, that diagnostic compile used an explicitly stubbed
 preview **API surface only**; it does not validate preview rendering/import.
 The real NUnit pure-state gate/rejection tests and an independent pure C#
-schema/options/persistence harness passed. Unity EditMode execution and real full
-GPU/player smoke are left to the parent; no claim of rendered-flow success is made.
+schema/options/persistence harness passed. These historical diagnostic results do
+not establish current Unity rendered-flow or full GPU/player smoke success.

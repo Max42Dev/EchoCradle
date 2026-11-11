@@ -8,29 +8,8 @@ import pytest
 
 from orchestrator import ModelOrchestrator, Modality
 from orchestrator.catalog import Catalog
-from orchestrator.errors import ModelNotAvailableError
-from orchestrator.probe import ProbeReport
-from orchestrator.store import InstalledModel
-
-
-@pytest.fixture
-def mo(monkeypatch, tmp_path) -> ModelOrchestrator:
-    import orchestrator.orchestrator as module
-
-    for name in ("TextHost", "TtsHost", "SttHost"):
-        host = Mock(loaded_model_id=None, speaker_id=0, num_speakers=11)
-
-        def load(installed: InstalledModel, host=host) -> None:
-            host.loaded_model_id = installed.descriptor.id
-            host.num_speakers = installed.descriptor.params.get("num_speakers", 1)
-
-        host.load.side_effect = load
-        monkeypatch.setattr(module, name, Mock(return_value=host))
-    store = Mock()
-    store.ensure.side_effect = lambda model, **kwargs: InstalledModel(model, tmp_path / model.id)
-    return ModelOrchestrator(
-        store=store, report=ProbeReport(ram_gb=16.0), cache=tmp_path
-    )
+from orchestrator.config import ConfigurationError
+from test_startup_orchestrator import factory, mo
 
 
 def test_public_chat_speech_and_transcription_need_no_ids(mo, tmp_path) -> None:
@@ -41,10 +20,10 @@ def test_public_chat_speech_and_transcription_need_no_ids(mo, tmp_path) -> None:
         assert mo.chat(messages) == "Hello there."
         mo.speak("Hello there.", tmp_path / "reply.wav")
         assert mo.transcribe(tmp_path / "reply.wav") == "Hello there."
-        assert mo.text.loaded_model_id == "granite-4.2-8b-q4km"
-        assert mo.tts.loaded_model_id == "kokoro-en-v0_19"
+        assert mo.text.loaded_model_id == "text-fixture"
+        assert mo.tts.loaded_model_id == "voice-fixture"
         assert mo.tts.speaker_id == 7
-        assert mo.stt.loaded_model_id == "sensevoice-small"
+        assert mo.stt.loaded_model_id == "ears-fixture"
         mo.tts.synthesize.assert_called_once_with("Hello there.", tmp_path / "reply.wav")
     for host in mo._hosts.values():
         host.unload.assert_called_once()
@@ -71,47 +50,28 @@ def test_public_streaming_and_listening_need_no_ids(mo, tmp_path) -> None:
         host.load.assert_called_once()
 
 
-def test_horizon_uses_existing_selection_and_reuses_loaded_model(mo) -> None:
-    model_id = "k2-horizon-7b-q4km"
+def test_fixed_selection_is_reused_and_overrides_rejected(mo) -> None:
     messages = [{"role": "user", "content": "Hello"}]
     mo.text.chat.return_value = "Hello there."
     mo.text.stream_chat.return_value = iter(["Hello there."])
-    assert mo.chat(messages, model_id=model_id) == "Hello there."
-    assert list(mo.stream_chat(messages, model_id=model_id)) == ["Hello there."]
-    assert mo.text.loaded_model_id == model_id
-    mo.store.ensure.assert_called_once()
+    assert mo.chat(messages) == "Hello there."
+    assert list(mo.stream_chat(messages)) == ["Hello there."]
+    assert mo.text.loaded_model_id == "text-fixture"
     mo.text.load.assert_called_once()
-    # No override reuses the selected model, just as for every other catalog entry.
-    mo.chat(messages)
-    assert mo.text.loaded_model_id == model_id
+    with pytest.raises(ConfigurationError, match="Per-call"):
+        mo.chat(messages, model_id="other")
     mo.ensure_model(Modality.TEXT)
-    assert mo.text.loaded_model_id == "granite-4.2-8b-q4km"
+    assert mo.text.loaded_model_id == "text-fixture"
 
 
-def test_voice_override_persists_until_model_switch_then_resets(mo, tmp_path) -> None:
+def test_voice_override_persists_without_reselection(mo, tmp_path) -> None:
     mo.speak("Hello.", tmp_path / "one.wav", speaker_id=9)
     mo.speak("Again.", tmp_path / "two.wav")
     assert mo.tts.speaker_id == 9
-    mo.ensure_model(Modality.TTS, model_id="piper-en-amy-low")
-    assert mo.tts.speaker_id == 0
+    with pytest.raises(TypeError):
+        mo.ensure_model(Modality.TTS, model_id="other")
     mo.ensure_model(Modality.TTS)
-    assert mo.tts.speaker_id == 7
-
-
-def test_small_hardware_speech_fallback_uses_safe_voice(mo, tmp_path) -> None:
-    mo.report.ram_gb = 0.3
-    mo.speak("Hello.", tmp_path / "reply.wav")
-    assert mo.tts.loaded_model_id == "piper-en-lessac-medium"
-    assert mo.tts.speaker_id == 0
-
-
-def test_shippable_flow_cannot_bypass_filter_with_loaded_explicit_id(mo, tmp_path) -> None:
-    mo.ensure_model(Modality.STT)
-    mo.shippable_only = True
-    with pytest.raises(ModelNotAvailableError, match="shippable"):
-        mo.transcribe(tmp_path / "reply.wav", model_id="sensevoice-small")
-    mo.transcribe(tmp_path / "reply.wav")
-    assert mo.stt.loaded_model_id == "whisper-base-en"
+    assert mo.tts.speaker_id == 9
 
 
 def test_empty_custom_catalog_is_not_replaced_by_shipped_catalog(monkeypatch, tmp_path) -> None:
@@ -119,13 +79,20 @@ def test_empty_custom_catalog_is_not_replaced_by_shipped_catalog(monkeypatch, tm
 
     monkeypatch.setattr(module, "ModelStore", Mock())
     catalog = Catalog([])
-    mo = ModelOrchestrator(catalog=catalog, report=ProbeReport(ram_gb=16), cache=tmp_path)
+    from orchestrator.pipelines import PipelineCatalog
+    from orchestrator.resolution import HardwareSnapshot
+
+    mo = ModelOrchestrator(catalog=catalog, report=HardwareSnapshot(available_ram_gib=16),
+                           pipeline_catalog=PipelineCatalog([]), store=Mock(), hosts={},
+                           resolved_path=tmp_path / "resolved.json")
     assert mo.catalog is catalog
-    with pytest.raises(ModelNotAvailableError):
+    from orchestrator.admission import AdmissionError
+    with pytest.raises(AdmissionError):
         mo.ensure_model(Modality.TEXT)
+    mo.stop()
 
 
 def test_invalid_catalog_voice_falls_back_to_zero(mo, tmp_path) -> None:
-    mo.catalog.get("kokoro-en-v0_19").params["speaker_id"] = 100
+    mo.catalog.get("voice-fixture").params["speaker_id"] = 100
     mo.speak("Hello.", tmp_path / "reply.wav")
     assert mo.tts.speaker_id == 0

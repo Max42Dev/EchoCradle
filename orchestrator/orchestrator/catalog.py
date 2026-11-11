@@ -11,10 +11,34 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+
+def validate_asset_url(url: str) -> None:
+    """Accept only anonymous, unambiguous HTTPS artifact URLs."""
+    if (not isinstance(url, str) or not url or "\\" in url
+            or any(character.isspace() or ord(character) < 32 for character in url)):
+        raise ValueError("Asset URL must be an anonymous HTTPS URL")
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.query or parsed.fragment):
+        raise ValueError("Asset URL must be an anonymous HTTPS URL")
+    parsed.port  # Reject malformed ports as well as malformed authorities.
+
+
+def validate_asset_metadata(sha256: str | None, **sizes: int | None) -> None:
+    """No coercion: exact byte counts and published SHA-256 digests only."""
+    if sha256 is not None and (not isinstance(sha256, str)
+                              or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+        raise ValueError("sha256 must be a lowercase hexadecimal SHA-256 digest")
+    for name, value in sizes.items():
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError(f"{name} must be a nonnegative integer byte count")
 
 
 class Modality(str, Enum):
@@ -53,6 +77,23 @@ class ModelDescriptor:
     #: Extra host-specific parameters (voice id, sample rate, ...).
     params: dict[str, Any] = field(default_factory=dict)
     notes: str = ""
+    revision: str | None = None
+    sha256: str | None = None
+    size_bytes: int | None = None
+    installed_size_bytes: int | None = None
+    temporary_bytes: int | None = None
+
+    def __post_init__(self) -> None:
+        validate_asset_url(self.url)
+        validate_asset_metadata(self.sha256, size_bytes=self.size_bytes,
+                                installed_size_bytes=self.installed_size_bytes,
+                                temporary_bytes=self.temporary_bytes)
+        if self.revision is not None and (
+            not isinstance(self.revision, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", self.revision)
+            or self.revision.lower() in ("main", "master", "latest")
+        ):
+            raise ValueError("revision must identify a pinned artifact")
 
     @property
     def is_cpu_only(self) -> bool:
@@ -76,6 +117,9 @@ class ModelDescriptor:
             "single_file": self.single_file,
             "params": self.params,
             "notes": self.notes,
+            **{name: getattr(self, name) for name in (
+                "revision", "sha256", "size_bytes", "installed_size_bytes", "temporary_bytes",
+            ) if getattr(self, name) is not None},
         }
 
     @classmethod
@@ -96,6 +140,11 @@ class ModelDescriptor:
             single_file=bool(data.get("single_file", False)),
             params=dict(data.get("params", {})),
             notes=data.get("notes", ""),
+            revision=data.get("revision"),
+            sha256=data.get("sha256"),
+            size_bytes=data.get("size_bytes"),
+            installed_size_bytes=data.get("installed_size_bytes"),
+            temporary_bytes=data.get("temporary_bytes"),
         )
 
 

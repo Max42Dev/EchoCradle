@@ -71,6 +71,27 @@ def test_duplicate_runtime_ids_are_rejected() -> None:
         RuntimeCatalog([runtime, runtime])
 
 
+def test_runtime_optional_exact_metadata_loads(tmp_path: Path) -> None:
+    runtime = RuntimeCatalog.from_json(write_runtime(
+        tmp_path / "exact.json", archive_sha256=["a" * 64], archive_size_bytes=[123],
+        installed_size_bytes=456, temporary_bytes=78,
+    )).get("llama.cpp")
+    assert runtime.archive_sha256 == ("a" * 64,)
+    assert runtime.archive_size_bytes == (123,)
+    assert runtime.installed_size_bytes == 456
+    assert runtime.temporary_bytes == 78
+
+
+@pytest.mark.parametrize("changes", [
+    {"archive_sha256": "a" * 64}, {"archive_sha256": ["bad"]},
+    {"archive_size_bytes": [True]}, {"archive_size_bytes": [1, 2]},
+    {"temporary_bytes": "1"}, {"installed_size_bytes": -1},
+])
+def test_runtime_invalid_exact_metadata_rejected(tmp_path: Path, changes: dict) -> None:
+    with pytest.raises(ValueError):
+        RuntimeCatalog.from_json(write_runtime(tmp_path / "invalid.json", **changes))
+
+
 def test_cache_isolated_by_version_and_variant(tmp_path: Path) -> None:
     runtime = RuntimeCatalog.default().get("llama.cpp")
     assert runtime.cache_dir(tmp_path) != replace(runtime, version="b12345").cache_dir(tmp_path)
@@ -122,14 +143,14 @@ def test_model_catalog_override_precedence(monkeypatch, tmp_path: Path) -> None:
     assert Catalog.default(explicit).preferred_model_id(Modality.TEXT) == "explicit-model"
 
 
-def test_service_profile_uses_external_configs_and_store_root(monkeypatch, tmp_path: Path) -> None:
+def test_service_startup_uses_external_configs_and_store_root(monkeypatch, tmp_path: Path) -> None:
     runtime_path = write_runtime(tmp_path / "runtime.json")
     model_path = tmp_path / "models.json"
     model_path.write_text('{"models": []}', encoding="utf-8")
     facade = Mock()
     facade.runtimes = RuntimeCatalog.from_json(runtime_path)
     facade._hosts = {}
-    facade.planner.plan.side_effect = RuntimeError("stop before model loading")
+    facade.start.side_effect = RuntimeError("stop before model loading")
     factory = Mock(return_value=facade)
     monkeypatch.setattr("orchestrator.orchestrator.ModelOrchestrator", factory)
     root = tmp_path / "store"
@@ -142,8 +163,10 @@ def test_service_profile_uses_external_configs_and_store_root(monkeypatch, tmp_p
             runtime._load_profile()
         assert len(factory.call_args.kwargs["catalog"]) == 0
         assert factory.call_args.kwargs["runtimes"].get("llama.cpp").version == "b12345"
-        assert facade.text.binary_dir == root / "llama.cpp" / "b12345" / "win-cpu-x64"
-        assert facade._hosts[Modality.TEXT] is facade.text
+        assert factory.call_args.kwargs["store"].root == root
+        facade.start.assert_called_once_with()
     finally:
+        if runtime.model_store is not None:
+            runtime.model_store.close()
         for executor in runtime.executors.values():
             executor.shutdown(wait=True)

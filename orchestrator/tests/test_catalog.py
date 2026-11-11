@@ -35,7 +35,8 @@ def test_horizon_is_an_optional_official_single_file_model() -> None:
     assert model.license == "Apache-2.0"
     assert model.shippable and model.single_file
     assert model.url == (
-        "https://huggingface.co/IFM/K2-Horizon-7B-GGUF/resolve/main/"
+        "https://huggingface.co/IFM/K2-Horizon-7B-GGUF/resolve/"
+        "7a75dbda05e3d440351543131ff3f7fa5687e879/"
         "K2-Horizon-7B-Q4_K_M.gguf"
     )
     assert model.params["enable_thinking"] is False

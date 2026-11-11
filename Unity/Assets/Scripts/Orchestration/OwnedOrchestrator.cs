@@ -19,10 +19,10 @@ namespace EchoCradle.Orchestration
         /// <summary>
         /// Attach when ECHOCRADLE_SERVICE_URL and ECHOCRADLE_SERVICE_TOKEN are set;
         /// otherwise launch the configured absolute Python executable from the package root
-        /// (the directory containing orchestrator/service.py). Never downloads or installs models.
+        /// (the directory containing orchestrator/service.py). Model provisioning is background work.
         /// </summary>
         public static Task<OwnedOrchestrator> StartAsync(string pythonExecutable, string packageRoot,
-            CancellationToken cancellationToken = default, string profile = "voice", string visualConfig = null)
+            CancellationToken cancellationToken = default, string configPath = null)
         {
             return Task.Run(async () =>
             {
@@ -34,6 +34,7 @@ namespace EchoCradle.Orchestration
                     string token = Environment.GetEnvironmentVariable("ECHOCRADLE_SERVICE_TOKEN");
                     if (!string.IsNullOrEmpty(attachedUrl))
                     {
+                        if (configPath != null) throw new OrchestratorException("INVALID_CONFIG");
                         owner.Client = await OrchestratorClient.ConnectAsync(attachedUrl, token,
                             cancellationToken).ConfigureAwait(false);
                     }
@@ -45,7 +46,7 @@ namespace EchoCradle.Orchestration
                         token = Convert.ToBase64String(random);
                         Array.Clear(random, 0, random.Length);
                         owner._process = WindowsOrchestratorProcess.Launch(pythonExecutable, packageRoot, token,
-                            profile, visualConfig);
+                            configPath);
                         JObject bootstrap = await owner._process.BootstrapAsync(cancellationToken).ConfigureAwait(false);
                         OrchestratorWire.Integer(bootstrap["protocol_version"], 1, 1);
                         int port = OrchestratorWire.Integer(bootstrap["port"], 1, 65535);
@@ -54,7 +55,7 @@ namespace EchoCradle.Orchestration
                         {
                             Task<OrchestratorClient> connect = OrchestratorClient.ConnectAsync(
                                 "http://127.0.0.1:" + port, token, startup.Token);
-                            // Fail early if the contained process exits during profile loading.
+                            // Fail early if the contained process exits during startup.
                             while (!connect.IsCompleted)
                             {
                                 if (owner._process.Exited) startup.Cancel();

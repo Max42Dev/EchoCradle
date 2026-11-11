@@ -60,8 +60,8 @@ def test_server_constrains_and_validates_output(output: str, valid: bool) -> Non
         should_stop=lambda: False,
     )
     if valid:
-        assert runtime.infer(job) == {"text": output, "calls": []}
+        assert runtime._infer(job) == {"text": output, "calls": []}
     else:
         with pytest.raises(ServiceError):
-            runtime.infer(job)
+            runtime._infer(job)
     assert captured[0]["json_schema"] == SCHEMA

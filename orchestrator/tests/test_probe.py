@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import importlib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
 from orchestrator.probe import (
     FRAGMENTATION_SLACK,
     GpuInfo,
     ProbeReport,
     _clamp01,
+    _free_disk_gb,
     _norm,
     _tier_from_score,
 )
@@ -70,3 +77,35 @@ def test_to_dict_is_json_safe():
 
     report = ProbeReport(gpus=[GpuInfo("g", 24.0, 2.0)], ram_gb=16.0, free_disk_gb=50.0)
     json.dumps(report.to_dict())
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_disk_probe_uses_nearest_existing_store_ancestor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool,
+) -> None:
+    probe_module = importlib.import_module("orchestrator.probe")
+    store_parent = tmp_path / "store-volume"
+    store_parent.mkdir()
+    target = store_parent / "absent" / "models" if missing else store_parent
+    queried = []
+
+    def disk_usage(path: Path) -> SimpleNamespace:
+        queried.append(path)
+        return SimpleNamespace(free=75 * 1024 ** 3)
+
+    monkeypatch.setattr(probe_module.shutil, "disk_usage", disk_usage)
+    assert _free_disk_gb(target) == 75.0
+    assert queried == [store_parent]
+    assert not (store_parent / "absent").exists()
+
+
+def test_disk_probe_returns_zero_when_volume_query_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe_module = importlib.import_module("orchestrator.probe")
+
+    def disk_usage(path: Path) -> None:
+        raise OSError("Volume unavailable")
+
+    monkeypatch.setattr(probe_module.shutil, "disk_usage", disk_usage)
+    assert _free_disk_gb(tmp_path / "absent" / "models") == 0.0

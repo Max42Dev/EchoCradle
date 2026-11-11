@@ -79,6 +79,7 @@ class Conversation:
 
     def say(self, text: str, **kwargs: Any) -> str:
         """Send a user turn, record the reply, and return it."""
+        self._validate_options(kwargs)
         self.add_user(text)
         reply = self.orchestrator.chat(
             self._outgoing(),
@@ -93,6 +94,7 @@ class Conversation:
         self, text: str, registry: ToolRegistry, **kwargs: Any
     ) -> tuple[str, list[Any]]:
         """Send a user turn with tools, record the reply, and return it."""
+        self._validate_options(kwargs)
         self.add_user(text)
         reply, calls = self.orchestrator.chat_with_tools(
             self._outgoing(),
@@ -103,6 +105,14 @@ class Conversation:
         self._clear_notes()
         self.add_assistant(reply)
         return reply, calls
+
+    @staticmethod
+    def _validate_options(options: dict[str, Any]) -> None:
+        unknown = set(options) - {"max_tokens", "temperature"}
+        if unknown:
+            from orchestrator.config import ConfigurationError
+
+            raise ConfigurationError(f"Unsupported conversation options: {sorted(unknown)}")
 
     def opening(self, prompt: str, **kwargs: Any) -> str:
         """Produce the first assistant turn without a user message.

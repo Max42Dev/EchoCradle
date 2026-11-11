@@ -27,8 +27,8 @@ APP_DIR_NAME = "EchoCradle"
 ENV_ROOT = "ECHOCRADLE_HOME"
 
 
-def app_dir() -> Path:
-    """Return the per-user application directory, creating it if needed."""
+def app_dir(*, create: bool = True) -> Path:
+    """Return application home; pass ``create=False`` for read-only resolution."""
     override = os.environ.get(ENV_ROOT)
     if override:
         root = Path(override)
@@ -38,14 +38,16 @@ def app_dir() -> Path:
     else:
         base = os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
         root = Path(base) / APP_DIR_NAME
-    root.mkdir(parents=True, exist_ok=True)
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
     return root
 
 
-def model_store_dir() -> Path:
-    """Return the shared model store directory (constant across experiments)."""
-    path = app_dir() / "models"
-    path.mkdir(parents=True, exist_ok=True)
+def model_store_dir(*, create: bool = True) -> Path:
+    """Return the shared store; pass ``create=False`` to avoid all mkdir calls."""
+    path = app_dir(create=create) / "models"
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
     return path
 
 

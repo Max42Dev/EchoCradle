@@ -1,13 +1,50 @@
 # ModelOrchestrator service for Unity
 
-**Status: DESIGN REFERENCE — bounded first slice implemented; full design not implemented.**  
-**Baseline updated:** 2026-10-10 (proposal retained from 2026-10-06)
+**Status: current unified-config baseline plus explicitly historical future design.**
+**Baseline updated:** 2026-10-25 (proposal retained below)
 **Scope:** target architecture for a separate local Python process and future
 full Unity voice transport. The bounded Unity client already exists. The
-implementation status below is current as of **2026-10-10**;
+implementation status below is current as of **2026-10-25**;
 sections 2–10 describe the broader proposed contract, not the shipped API.
 For actual commands, wire fields and limitations, use
 [`SERVICE_USAGE.md`](SERVICE_USAGE.md).
+
+**Release gate:** all current default pipelines remain ineligible under
+[PIPELINE_ELIGIBILITY.md](PIPELINE_ELIGIBILITY.md). Missing/default config and `{}`
+fail resolution before downloads. Cached assets do not bypass the audit. Visual
+roles are unsupported/unavailable through public startup; cached experiments cannot
+be selected there. No working game inference or complete automatic visual path is claimed.
+
+See [ORCHESTRATOR_CONFIGURATION.md](ORCHESTRATOR_CONFIGURATION.md) for the current
+schema, path precedence, reserves, standalone GUI and managed cleanup. It supersedes
+all startup/resource/provisioning proposals in sections 2–11 below. Explicit
+`config_path` / `--config-path` wins over `ECHOCRADLE_CONFIG`, then application-home
+`orchestrator.json` (`ECHOCRADLE_HOME` overrides home). Exact pins are fixed;
+auto resolution is resident-first with staged fallback. Default reserves are
+5 GiB game VRAM, separate 10% selected-device total VRAM safety, 4 GiB RAM and
+2 GiB post-install disk floor. Runtime admission rechecks memory and holds leases
+through native completion. These are estimates, not allocations.
+
+Startup queues installation in the background after complete resolution. Liveness,
+configuration readiness, installed dependencies and loaded/warm models are distinct.
+Both clients connect at liveness; **no AI capability gates entering the game**.
+Show pending/error UI or scripted fallbacks and keep dependency waits off the main
+thread. The inference-dependent prototype is not a completed fallback game.
+
+Cleanup only considers owned/unselected/unleased assets. Existing caches are not
+automatically adopted for deletion. Standalone `python -m orchestrator.configuration_gui`
+or `echocradle-config` needs no game/service/inference. Its lazy default managed
+cleanup backend enables **Delete unused models** on a valid resolvable draft,
+with owned-asset preview, explicit confirmation and revalidation. Non-cleanup
+configuration operations do not instantiate a model store or open managed storage.
+Today's defaults do not resolve; cleanup requires a resolvable portfolio of
+supported capabilities and is unavailable until the eligibility gate is cleared.
+
+Packaged text models now use immutable revision URLs, publisher SHA-256s and exact
+published sizes. Model/runtime downloads enforce supplied hashes and sizes before
+publication, including both b11471 archives. Artifact binding is implemented, but
+native license/notice closure, speech provenance/runtime provisioning and measured
+resource profiles remain incomplete; no default stack is cleared for inference.
 
 ## 1. Decision and current baseline
 
@@ -16,7 +53,8 @@ Unity consumes one long-lived ModelOrchestrator service bound to
 **FastAPI + uvicorn**, with **one process and `workers=1`**, no development reload.
 These dependencies are declared in the package's `service` and `all` extras.
 The intended full service owns catalog, provisioning, scheduling and hosts;
-provisioning and joint resource scheduling are not implemented. Unity is intended
+background provisioning and joint selection/admission are implemented, but default
+stacks fail eligibility. Unity is intended
 to own devices, gameplay, saves and delivery evidence; the shipped Unity
 interview prototype does so using the bounded REST/JSON transport.
 
@@ -27,12 +65,13 @@ tool calls, delivery feedback and cancellation. Polling remains sufficient for
 non-streaming jobs; SSE is not the voice transport because voice needs traffic
 in both directions. No cloud inference or cloud fallback.
 
-### Implemented bounded slice (2026-10-10)
+### Implemented bounded slice (2026-10-25)
 
 - `service.py`, `service_protocol.py` and `client.py` provide authenticated
   loopback REST, bounded jobs, JSON WebSocket text/tool events, readiness,
-  cancellation, instance checks and a cached-only startup profile (`text`/`voice`).
-  Supported job kinds are **text, tts, stt**; `dialogue` and session
+  cancellation, instance checks and unified startup configuration (no profiles or
+  per-model startup flags). Supported product adapter kinds are **text, tts, stt**;
+  visual protocol surfaces remain unavailable. `dialogue` and session
   `delivery_mode` were removed outright. Actual `JobSpec` fields
   differ from section 4's proposed request; see the usage document.
 - Three serialized worker lanes (text, TTS, STT) keep blocking host work off the
@@ -43,13 +82,13 @@ in both directions. No cloud inference or cloud fallback.
   **no binary WebSocket audio or sample-credit protocol**. STT takes a complete
   utterance and returns final text; offline SenseVoice produces no partials.
 - The synchronous Python application entry is `orchestrator.client.ServiceClient`:
-  use `start_owned(...)` for a contained cached service or `attach(...)` for an
+  use `start_owned(config_path=...)` for a contained service or `attach(...)` for an
   existing loopback service. Importing the package root does not load optional
   client dependencies. Tokens travel via
   environment/header, not arguments. Attached clients never shut the service down.
   The current service token itself authorizes shutdown when `spawned_owner=True`
   (the CLI default); there is no separate owner-only credential.
-- The voice experiment's `main.py` now uses this client. Capture, local Silero
+- Capture, local Silero
   VAD, playback, DAC delivery ledger and history trimming remain **client-side**.
   The server has **no history mirror or delivery reconciliation**.
 - Remote tools accept arbitrary bounded, reference-free validated function
@@ -67,10 +106,11 @@ in both directions. No cloud inference or cloud fallback.
   checked before success. Errors preserve sanitized status/retryability/correlation;
   artifact cleanup does not discard verified audio. See usage for deadline and
   ambiguous-upload ownership limitations.
-- Models and the llama.cpp runtime must already be cached. Startup does not
-  download either; missing selected assets fail. Selection still uses individual
-  eligibility/fit checks, not joint portfolio admission. There is no provisioning
-  endpoint or Unity resource telemetry. The Unity client returns typed canonical
+- Successful audited resolution starts a prioritized background asset queue;
+  demand promotes dependencies. All current defaults fail before that point.
+  Joint resident/staged resolution and runtime admission enforce fixed selections,
+  resource checks and leases. There is no provisioning endpoint or Unity resource
+  telemetry. The Unity client returns typed canonical
   jobs/tool attempts, validates local authority and dispatches callbacks on
   workers. The interview only completes a ready save after successful turns.
   Its offline loopback HTTP/WebSocket EditMode boundary tests pass; see
@@ -95,11 +135,10 @@ is a historical bridge spike, not the status of today's
 real-model smoke evidence and both clients have offline boundary coverage;
 that does not establish the full proposed Unity voice transport.
 
-For this service, replace the earlier raw-file-path handoff with opaque artifact
-IDs, automatic gameplay-triggered downloads with explicit provisioning, and
-independent/free-VRAM-only selection with the total-budget policy below. No
-compatibility shim for old proposed endpoints is required. Image, mesh, music
-and SFX remain future capabilities, not implied by the transport design.
+Current handoff uses opaque artifact IDs. Startup prefetch and demand share one
+background queue; selections come from unified joint resolution, not the older
+policy proposals below. Image/mesh/animation are unavailable, music/SFX unimplemented.
+The remaining sections preserve future transport ideas only, not current API examples.
 
 ## 2. Proposed full-design boundaries and execution
 
@@ -152,20 +191,17 @@ ownership lock; a second writer fails rather than racing downloads/cache state.
 Health distinctions:
 
 - **Live:** the HTTP control plane responds; not proof that a model can run.
-- **Ready:** startup probe, configuration and scheduler are valid, and the
-  configured minimum provisioned profile is loaded/warmed within its limits.
-  `/health/ready` returns 503 while starting, provisioning, failed or draining.
-- **Capability readiness:** each kind reports `unsupported`, `unprovisioned`,
-  `cold`, `warming`, `ready` or `unavailable`, plus STT partial support and limits.
-  A ready text-only service need not have voice ready. Unity checks its required
-  capabilities before capture, not merely process liveness.
+- **Ready (current):** configuration resolved/coordinator started, not installed
+  or warm. `/v1/health/ready` is 503 while starting/failed/draining, not merely
+  because dependencies are downloading.
+- **Capability readiness (current):** provisioning reports queued/downloading/
+  installing/ready/failed, byte progress and errors. `loaded`/`warm` are separate.
+  Dependency-ready does not prove successful inference.
 
-Models are not fetched on health checks, socket connection, mic callbacks or
-gameplay submissions. Provision explicitly in a loading/setup screen; warm
-already-installed models in admitted jobs. If weights are missing, fail with
-`MODEL_NOT_PROVISIONED`. Report setup progress separately from gameplay latency.
-All inference stays local; downloading approved weights is explicit setup-time
-network access, which an offline deployment can disable entirely.
+Health/capability reads are snapshots, not download triggers. After eligible
+resolution, startup prefetch and demand share a queue; requests may wait on workers
+within their deadlines. Never block the game loop or require AI installation
+before entering play. All inference remains local.
 
 ## 4. REST contract
 
@@ -177,9 +213,9 @@ validation/admission, with no download/inference in the request handler.
 | Method and path | Contract |
 | --- | --- |
 | `GET /v1/health/live` | 200 if control plane live; instance/protocol IDs only. |
-| `GET /v1/health/ready` | 200 or 503; startup/drain state and required-profile readiness. |
+| `GET /v1/health/ready` | Current: 200 or 503 for configuration readiness, not installed/warm models. |
 | `GET /v1/capabilities` | Supported/ready kinds, limits, formats, licence mode, selected-model diagnostics and portfolio revision. No downloads. |
-| `POST /v1/provisioning` | Authenticated setup request for a server-defined `profile_id`; explicit download permission and byte ceiling; returns operation ID. Not a gameplay model selector. |
+| `POST /v1/provisioning` | Historical proposal only; not implemented. Current startup/demand share a background queue. |
 | `GET /v1/provisioning/{id}` | Progress, verification, bytes and typed failure. |
 | `POST /v1/sessions` | Create session from bounded persona/context, permitted tool names, delivery mode and current game telemetry. Returns IDs, limits and WebSocket path. |
 | `GET /v1/sessions/{id}` | Session state, history revision, active turn, negotiated formats; no secret. |
@@ -552,7 +588,8 @@ fit, advertise that capability unavailable.
 
 Profiles are estimates, **not OOM guarantees**. Monitor measured peaks, surface
 allocation failures, update profiles conservatively and preserve game fallback.
-Neither today's per-model planner nor a probe tier proves simultaneous fit.
+The current joint resolver/admission replaces the former per-model-only policy;
+provisional resource profiles still do not prove measured simultaneous fit.
 Disk remains scarce: provision only approved catalog files, estimate temporary
 and final disk needs, evict only unpinned idle entries under byte quotas, clean
 intermediates, and return `DISK_BUDGET_EXCEEDED` if safe provisioning cannot fit.
@@ -641,7 +678,7 @@ reference, not the identity of an NPC or save slot.
   Artifact IDs resolve inside the configured cache; authorize session ownership
   and validate normalized paths/symlinks before reading internally. Future uploads
   use size-limited managed IDs, not filenames supplied as paths.
-- Only server-side catalog/profile policy authorizes downloads. Verify declared
+- Only audited server-side pipeline/config policy authorizes downloads. Verify declared
   hashes/sizes and licences; do not accept model URLs or executable plugins from
   gameplay/model output. Use shared `orchestrator.paths` store locations rather
   than duplicating weights for the service.
@@ -654,7 +691,9 @@ reference, not the identity of an NPC or save slot.
 The bounded Python slice overlaps parts of control/text, PCM via REST, remote
 `config_set` and owned lifecycle. It does **not** complete any full milestone
 below: Unity transport, binary framing/credits, server delivery/history,
-general gameplay actions and joint admission/provisioning remain future work.
+general gameplay actions and full voice transport remain future work. Joint
+resolution/admission and background provisioning now exist; their current contract
+is in the configuration reference, not these historical acceptance proposals.
 Use [`SERVICE_USAGE.md`](SERVICE_USAGE.md) for implemented behavior, not these
 target acceptance gates as claims of validation.
 

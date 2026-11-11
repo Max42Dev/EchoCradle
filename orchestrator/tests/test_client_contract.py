@@ -131,10 +131,25 @@ def test_failed_job_has_typed_partial_and_sanitized_metadata() -> None:
 
 @pytest.mark.parametrize("changes", [
     {"retryable": "yes"}, {"code": "secret\ntext"}, {"job_id": "bad"},
+    {"details": []}, {"details": None},
 ])
 def test_error_metadata_is_validated(changes: dict) -> None:
     with pytest.raises(ServiceClientError, match="PROTOCOL_ERROR"):
         _wire_error({"code": "RESOURCE_BUSY", "retryable": True, "job_id": None, **changes})
+
+
+def test_failed_startup_retains_structured_error() -> None:
+    client = bare_client()
+    client._process = None
+    client._request = lambda *a, **kw: {"state": "failed", "error": {
+        "code": "NO_ELIGIBLE_PIPELINE", "message": "private", "retryable": False,
+        "job_id": None, "details": {"reasons": {"agentic": ["unaudited"]}}}}
+    with pytest.raises(ServiceClientError) as error:
+        client._wait_ready()
+    assert error.value.code == "NO_ELIGIBLE_PIPELINE"
+    assert error.value.phase == "startup"
+    assert error.value.details["reasons"]["agentic"] == ("unaudited",)
+    assert "private" not in str(error.value)
 
 
 def bare_client() -> ServiceClient:
@@ -228,7 +243,7 @@ def test_tool_callback_exception_retains_possible_side_effect() -> None:
 def test_factory_ownership_is_explicit_and_spawn_has_no_download_flag(monkeypatch) -> None:
     captured = []
     monkeypatch.setattr(ServiceClient, "__init__", lambda self, **kw: captured.append(kw))
-    ServiceClient.start_owned(profile="text")
+    ServiceClient.start_owned()
     ServiceClient.attach("http://127.0.0.1:1234", token="token")
     assert "url" not in captured[0]
     assert captured[1]["url"] == "http://127.0.0.1:1234"

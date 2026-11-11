@@ -2,27 +2,27 @@
 
 Every experiment and the game resolve to the **same** directory (see
 :mod:`orchestrator.paths`), so a model is downloaded once and reused. The store
-never deletes anything on its own; eviction is a separate, explicit policy.
+only evicts manifest-owned, unprotected assets through managed storage.
 
 Downloads use temporary files and atomic publication, not resumable transfers.
-Nonempty content and the HTTP Content-Length (when supplied) are checked; the
-catalog's rounded size_gb estimates are not integrity metadata or checksums.
+Published exact byte counts and SHA-256 digests are enforced when supplied;
+the catalog's rounded size_gb estimates are not integrity metadata.
 """
 
 from __future__ import annotations
 
-import shutil
+import math
+import hashlib
 import tarfile
-import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
 
-from orchestrator.catalog import ModelDescriptor
+from orchestrator.catalog import ModelDescriptor, validate_asset_metadata, validate_asset_url
 from orchestrator.errors import ModelDownloadError
 from orchestrator.paths import model_store_dir
+from orchestrator.storage import InstallEstimate, ManagedStorage, StorageError, _safe_tree
 
 ProgressFn = Callable[[str, int, int], None]
 
@@ -42,18 +42,49 @@ class InstalledModel:
 class ModelStore:
     """Manages the shared on-disk model directory."""
 
-    def __init__(self, root: Path | None = None) -> None:
+    def __init__(self, root: Path | None = None, *,
+                 storage: ManagedStorage | None = None) -> None:
         self.root = Path(root) if root else model_store_dir()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.storage = storage or ManagedStorage(self.root)
+        if self.storage.root != self.root.absolute():
+            raise ValueError("ModelStore and ManagedStorage roots differ")
+
+    def close(self) -> None:
+        """Release this store's process handle after all jobs/loads have stopped."""
+        self.storage.close()
+
+    def __enter__(self) -> ModelStore:
+        return self
+
+    def __exit__(self, *args) -> None:
+        self.close()
 
     def path_for(self, model: ModelDescriptor) -> Path:
-        return self.root / model.id
+        return self.storage._path(model.id)
 
     def is_installed(self, model: ModelDescriptor) -> bool:
         """True when the model's required files are all present."""
         target = self.path_for(model)
+        actual_size = 0
+        if target.exists():
+            actual_size = _safe_tree(target)
+            if (model.installed_size_bytes is not None
+                    and actual_size != model.installed_size_bytes):
+                return False
+        for name in model.files:
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                raise ModelDownloadError(f"{model.id}: unsafe required file path")
         if model.single_file:
-            return target.is_file() and target.stat().st_size > 0
+            if not target.is_file() or target.stat().st_size <= 0:
+                return False
+            if model.size_bytes is not None and target.stat().st_size != model.size_bytes:
+                return False
+            if model.sha256 is not None:
+                with target.open("rb") as handle:
+                    if hashlib.file_digest(handle, "sha256").hexdigest() != model.sha256:
+                        return False
+            return True
         if not target.is_dir():
             return False
         return bool(model.files) and all(
@@ -64,6 +95,7 @@ class ModelStore:
     def installed(self, model: ModelDescriptor) -> InstalledModel | None:
         if not self.is_installed(model):
             return None
+        self.storage.touch(model.id)
         return InstalledModel(model, self.path_for(model))
 
     def ensure(
@@ -71,12 +103,13 @@ class ModelStore:
         model: ModelDescriptor,
         *,
         progress: ProgressFn | None = None,
+        dependencies: tuple[str, ...] = (),
     ) -> InstalledModel:
         """Return the installed model, downloading it first if necessary."""
         existing = self.installed(model)
         if existing is not None:
             return existing
-        self._download(model, progress=progress)
+        self._download(model, progress=progress, dependencies=dependencies)
         result = self.installed(model)
         if result is None:
             raise ModelDownloadError(
@@ -86,19 +119,30 @@ class ModelStore:
 
     # -- internals ---------------------------------------------------------
 
-    def _download(self, model: ModelDescriptor, *, progress: ProgressFn | None) -> None:
-        target = self.path_for(model)
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        if model.single_file:
-            self._fetch_file(model.url, target, model.id, progress)
-            return
-
-        archive = self.root / f"{model.id}.download"
-        self._fetch_file(model.url, archive, model.id, progress)
-        try:
-            with tempfile.TemporaryDirectory(prefix=".model-", dir=self.root) as temporary:
-                staged = Path(temporary) / "payload"
+    def _download(self, model: ModelDescriptor, *, progress: ProgressFn | None,
+                  dependencies: tuple[str, ...] = ()) -> None:
+        self.path_for(model)  # Validate the destination before any I/O.
+        if not math.isfinite(model.size_gb) or model.size_gb < 0:
+            raise ModelDownloadError(f"{model.id}: invalid download estimate")
+        size = (model.size_bytes if model.size_bytes is not None
+            else math.ceil(model.size_gb * 1024 ** 3))
+        # Rounded sizes remain estimates when no measured byte count is supplied.
+        extracted = (model.installed_size_bytes if model.installed_size_bytes is not None
+                     else size * 4)
+        estimate = InstallEstimate(size, extracted_bytes=0 if model.single_file else extracted,
+                                   temporary_bytes=model.temporary_bytes or 0)
+        expected = {}
+        if model.sha256 is not None:
+            expected["expected_sha256"] = model.sha256
+        if model.size_bytes is not None:
+            expected["expected_size_bytes"] = model.size_bytes
+        with self.storage.installation(model.id, estimate, dependencies=dependencies) as install:
+            staged = install.staging / "payload"
+            if model.single_file:
+                self._fetch_file(model.url, staged, model.id, progress, **expected)
+            else:
+                archive = install.staging / "archive"
+                self._fetch_file(model.url, archive, model.id, progress, **expected)
                 self._extract(archive, staged)
                 if not model.files or not all(
                     (staged / f).is_dir()
@@ -106,11 +150,14 @@ class ModelStore:
                     for f in model.files
                 ):
                     raise ModelDownloadError(f"{model.id}: required files are missing or empty")
-                if target.is_dir():
-                    shutil.rmtree(target)
-                staged.replace(target)
-        finally:
-            archive.unlink(missing_ok=True)
+                archive.unlink()
+            actual_size = _safe_tree(staged)
+            if actual_size <= 0:
+                raise ModelDownloadError(f"{model.id}: empty payload")
+            if (model.installed_size_bytes is not None
+                    and actual_size != model.installed_size_bytes):
+                raise ModelDownloadError(f"{model.id}: installed size mismatch")
+            install.publish(staged, model.id)
 
     def _fetch_file(
         self,
@@ -118,28 +165,46 @@ class ModelStore:
         dest: Path,
         label: str,
         progress: ProgressFn | None,
+        *,
+        expected_sha256: str | None = None,
+        expected_size_bytes: int | None = None,
     ) -> None:
-        parsed = urlsplit(url)
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username
-                or parsed.password or parsed.query or parsed.fragment):
-            raise ModelDownloadError(f"{label}: download requires an anonymous HTTPS URL")
+        try:
+            validate_asset_url(url)
+            validate_asset_metadata(expected_sha256, expected_size_bytes=expected_size_bytes)
+        except ValueError as exc:
+            raise ModelDownloadError(f"{label}: invalid download metadata: {exc}") from exc
         part = dest.with_suffix(dest.suffix + ".part")
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 length = response.headers.get("Content-Length")
-                total = int(length) if length is not None else 0
+                content_length = int(length) if length is not None else None
+                if content_length is not None and (content_length < 0 or (
+                    expected_size_bytes is not None and content_length != expected_size_bytes
+                )):
+                    raise ModelDownloadError(f"{label}: download size mismatch")
+                total = expected_size_bytes if expected_size_bytes is not None else (
+                    content_length or 0)
                 done = 0
+                digest = hashlib.sha256()
                 with part.open("wb") as handle:
                     while True:
                         chunk = response.read(1 << 20)
                         if not chunk:
                             break
                         handle.write(chunk)
+                        digest.update(chunk)
                         done += len(chunk)
+                        if expected_size_bytes is not None and done > expected_size_bytes:
+                            raise ModelDownloadError(f"{label}: download size mismatch")
                         if progress:
                             progress(label, done, total)
-                if done == 0 or (length is not None and done != total):
+                if done == 0 or (content_length is not None and done != content_length):
                     raise ModelDownloadError(f"{label}: empty or incomplete download")
+                if expected_size_bytes is not None and done != expected_size_bytes:
+                    raise ModelDownloadError(f"{label}: download size mismatch")
+                if expected_sha256 is not None and digest.hexdigest() != expected_sha256:
+                    raise ModelDownloadError(f"{label}: SHA-256 mismatch")
             part.replace(dest)
         except (OSError, ValueError, urllib.error.URLError) as exc:
             raise ModelDownloadError(f"{label}: download failed: {exc}") from exc
@@ -156,6 +221,8 @@ class ModelStore:
                 roots = {m.name.split("/", 1)[0] for m in members if m.name}
                 strip = roots.pop() if len(roots) == 1 else None
                 for member in members:
+                    if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+                        raise ModelDownloadError("Archive links and special files are forbidden")
                     name = member.name
                     if strip and name.startswith(strip):
                         name = name[len(strip) :].lstrip("/")
@@ -168,16 +235,19 @@ class ModelStore:
 
     def disk_usage_gb(self) -> float:
         """Total bytes held by the store, in GB."""
-        total = 0
-        for path in self.root.rglob("*"):
-            if path.is_file():
-                total += path.stat().st_size
+        total = _safe_tree(self.root)
         return total / (1024**3)
 
     def remove(self, model: ModelDescriptor) -> None:
-        """Delete a model's files (explicit eviction)."""
-        target = self.path_for(model)
-        if target.is_dir():
-            shutil.rmtree(target, ignore_errors=True)
-        elif target.is_file():
-            target.unlink(missing_ok=True)
+        """Explicit removal still requires tracked ownership and lease checks."""
+        snapshot = self.storage.snapshot()
+        if model.id not in snapshot["assets"]:
+            raise StorageError("Refusing to remove an unowned model")
+        protected = set(snapshot["assets"]) - {model.id}
+        proposal = self.storage.preview_cleanup(protected, draft_id=f"remove:{model.id}")
+        result = self.storage.execute_cleanup(proposal, draft_id=f"remove:{model.id}")
+        if not any(item.asset_id == model.id for item in result.outcomes):
+            raise StorageError("Model is protected or unsafe to remove")
+        for outcome in result.outcomes:
+            if outcome.status != "deleted":
+                raise StorageError(outcome.error or "Model removal failed")

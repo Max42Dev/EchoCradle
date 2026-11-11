@@ -90,7 +90,7 @@ namespace EchoCradle.Interview
             try
             {
                 OwnedOrchestrator owner = await OwnedOrchestrator.StartAsync(_options.Python, _options.PackageRoot,
-                    _application.Token, _options.TextOnly ? "text" : "voice", _options.VisualConfig);
+                    _application.Token, _options.ConfigPath);
                 if (_application.IsCancellationRequested)
                 {
                     await owner.CloseAsync();

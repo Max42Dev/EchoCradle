@@ -1,11 +1,13 @@
-"""Opt-in cached-model interview probe using the public HTTP/WebSocket client.
+"""Opt-in interview probe using the public HTTP/WebSocket client.
 
 Loads the game's generated declaration and prompts rather than a simplified tool.
-No microphone, synthesis, model provisioning, or gameplay saves are involved.
+Uses unified startup configuration; dependencies may provision on demand.
+No microphone, synthesis, or gameplay saves are involved.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -64,10 +66,13 @@ class InterviewTools:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config-path", type=Path)
+    args = parser.parse_args()
     config = json.loads((ROOT / "Unity/Assets/Data/Interview.json").read_text(encoding="utf-8"))
     registry = InterviewTools(config)
     history: list[dict[str, str]] = []
-    with ServiceClient.start_owned(profile="text") as client:
+    with ServiceClient.start_owned(config_path=args.config_path) as client:
         for reply in [None, "My name is Alex.", "A medieval fantasy world with floating islands.",
                       "Your name is Echo.", "Yes, I insist. Your name is Echo."]:
             if reply:

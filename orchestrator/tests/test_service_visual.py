@@ -9,6 +9,7 @@ import struct
 import threading
 import time
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -20,6 +21,7 @@ from orchestrator.service import ServiceConfig, _Runtime, create_app
 from orchestrator.service_protocol import (
     ARTIFACT_LIMIT, PCM_LIMIT, VISUAL_LIMIT, JobSpec, ServiceError, TTL_SECONDS,
 )
+from service_fakes import facade as snapshot_facade
 
 
 def png() -> bytes:
@@ -43,6 +45,8 @@ def glb() -> bytes:
 
 class FakeFacade:
     def __init__(self) -> None:
+        snapshot = snapshot_facade()
+        self.__dict__.update(vars(snapshot))
         self._gpu_lock = threading.RLock()
         self.visual = SimpleNamespace(availability=lambda: {
             kind: {"available": True, "reasons": []}
@@ -60,13 +64,14 @@ class FakeFacade:
         self, text: str, output: Path, *, seed: int, negative_prompt: str,
         should_stop: object,
     ) -> None:
-        self.calls.append(("image", text, seed, negative_prompt))
-        self.paths.append(output)
-        self.entered.set()
-        if self.block:
-            self.release.wait(3)
-        self.text.loaded_model_id = None
-        output.write_bytes(b"invalid" if self.bad_output else png())
+        with self._gpu_lock:
+            self.calls.append(("image", text, seed, negative_prompt))
+            self.paths.append(output)
+            self.entered.set()
+            if self.block:
+                self.release.wait(3)
+            self.text.loaded_model_id = None
+            output.write_bytes(b"invalid" if self.bad_output else png())
 
     def generate_3d(
         self, source: Path, output: Path, *, seed: int, should_stop: object,
@@ -82,17 +87,19 @@ class FakeFacade:
         self.paths.extend([source, output])
         output.write_bytes(glb())
 
-    def ensure_model(self, modality: object, *, model_id: str | None) -> None:
-        self.calls.append(("reload", model_id))
-        self.text.loaded_model_id = model_id
+    @contextmanager
+    def request(self, capability: str):
+        with getattr(self, "_gpu_lock", getattr(self, "gpu_lock", threading.RLock())):
+            self.calls.append(("reload", "selected-text"))
+            self.text.loaded_model_id = "selected-text"
+            yield self.text
 
 
-def runtime(**options: object) -> _Runtime:
-    service = _Runtime(ServiceConfig(visual_config=Path("automatic.local.json"), **options),
-                       None, None)
+def runtime() -> _Runtime:
+    service = _Runtime(ServiceConfig(), None, None)
     service.state = "ready"
     service.facade = FakeFacade()
-    service._visual_diagnostics = service._inspect_visual_availability()
+    del service.facade.request
     return service
 
 
@@ -194,20 +201,16 @@ def test_chaining_reuse_idempotency_integrity_and_deleted_input() -> None:
 
 
 def test_unavailable_and_shippable_are_independent_of_text_startup() -> None:
-    service = runtime(shippable_only=True)
+    service = runtime()
     try:
+        service.facade.capabilities = lambda: {"capabilities": {
+            "agentic": {"state": "ready"}, "image": {"state": "unsupported"},
+        }}
         assert service.capabilities()["kinds"]["text"]["state"] == "ready"
-        assert service.capabilities()["kinds"]["image"]["state"] == "unavailable"
+        assert service.capabilities()["kinds"]["image"]["state"] == "unsupported"
         with pytest.raises(ServiceError) as caught:
             service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 0}))
-        assert caught.value.code == "NOT_SHIPPABLE"
-        service.config = ServiceConfig()
-        with pytest.raises(ServiceError) as caught:
-            service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 0}))
-        assert caught.value.code == "VISUAL_UNAVAILABLE"
-        service.config = ServiceConfig(visual_config=Path("missing.json"))
-        service.facade.visual = None
-        assert service.capabilities()["kinds"]["image"]["state"] == "unavailable"
+        assert caught.value.code == "UNSUPPORTED_KIND"
     finally:
         for executor in service.executors.values():
             executor.shutdown(wait=True)
@@ -366,15 +369,11 @@ def test_artifact_routes_preserve_pcm_and_validate_visuals() -> None:
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("lock_name", ["_gpu_lock", "gpu_lock"])
-def test_text_reloads_under_shared_gpu_lock_after_visual_work(lock_name: str) -> None:
+def test_text_retains_facade_admission_after_visual_work() -> None:
     async def run() -> None:
         service = runtime()
         service.loop = asyncio.get_running_loop()
         service.diagnostics["actual"]["text"] = {"model_id": "selected-text"}
-        if lock_name == "gpu_lock":
-            service.facade.gpu_lock = service.facade._gpu_lock
-            del service.facade._gpu_lock
         service.facade.block = True
         image = service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
         service.workers = [asyncio.create_task(service.lane("visual")),
@@ -409,26 +408,17 @@ def test_text_reloads_under_shared_gpu_lock_after_visual_work(lock_name: str) ->
 def test_backend_availability_diagnostics_and_exceptions() -> None:
     service = runtime()
     try:
-        service.facade.visual.availability = lambda: {
-            "image": {"available": True, "reasons": []},
-            "image_to_3d": {"available": False, "reasons": ["Missing cached worker"]},
-        }
-        service._visual_diagnostics = service._inspect_visual_availability()
+        service.facade.capabilities = lambda: {"capabilities": {
+            "agentic": {"state": "ready"},
+            "image": {"state": "queued"},
+            "image_to_3d": {"state": "failed", "error": {"code": "INSUFFICIENT_DISK_SPACE"}},
+        }}
         kinds = service.capabilities()["kinds"]
-        assert kinds["image"]["state"] == "ready"
-        assert kinds["image_to_3d"]["state"] == "unavailable"
-        assert kinds["image_to_3d"]["reasons"] == ["Missing cached worker"]
-        assert kinds["animate_3d"]["state"] == "unavailable"
-
-        def unavailable() -> dict:
-            raise RuntimeError("private configuration failure")
-
-        service.facade.visual.availability = unavailable
-        service._visual_diagnostics = service._inspect_visual_availability()
-        kinds = service.capabilities()["kinds"]
+        assert kinds["image"]["state"] == "queued"
+        assert kinds["image_to_3d"]["state"] == "failed"
+        assert kinds["image_to_3d"]["error"]["code"] == "INSUFFICIENT_DISK_SPACE"
+        assert kinds["animate_3d"]["state"] == "unsupported"
         assert kinds["text"]["state"] == "ready"
-        assert kinds["image"]["state"] == "unavailable"
-        assert "private" not in str(kinds)
     finally:
         for executor in service.executors.values():
             executor.shutdown(wait=True)
@@ -440,7 +430,6 @@ def test_startup_inspection_is_off_loop_and_requests_use_cached_checks(
     async def run() -> None:
         service = runtime()
         service.state = "starting"
-        service._visual_diagnostics = None
         entered = threading.Event()
         release = threading.Event()
         inspections: list[int] = []
@@ -450,17 +439,15 @@ def test_startup_inspection_is_off_loop_and_requests_use_cached_checks(
             inspections.append(threading.get_ident())
             entered.set()
             assert release.wait(3), "Event loop stalled during visual inspection"
-            return {"image": {"available": True, "reasons": []},
-                    "image_to_3d": {"available": False, "reasons": ["Missing worker"]}}
+            return service.diagnostics
 
-        monkeypatch.setattr(service, "_load_profile", lambda: service.diagnostics)
-        service.facade.visual.availability = inspect_deployment
+        monkeypatch.setattr(service, "_load_profile", inspect_deployment)
         try:
             await service.start()
             assert await asyncio.to_thread(entered.wait, 1)
             # The loop remains available while the native inspection is blocked.
             assert service.state == "starting"
-            assert service.capabilities()["kinds"]["image"]["state"] == "unavailable"
+            assert service.capabilities()["kinds"]["image"]["state"] == "queued"
             release.set()
             await asyncio.wait_for(service.startup_task, 2)
             assert len(inspections) == 1 and inspections[0] != loop_thread
@@ -473,8 +460,8 @@ def test_startup_inspection_is_off_loop_and_requests_use_cached_checks(
             for _ in range(3):
                 kinds = service.capabilities()["kinds"]
                 assert kinds["image"]["state"] == "ready"
-                assert kinds["image_to_3d"]["reasons"] == ["Missing worker"]
-                assert kinds["animate_3d"]["state"] == "unavailable"
+                assert kinds["image_to_3d"]["state"] == "ready"
+                assert kinds["animate_3d"]["state"] == "ready"
                 service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
             await asyncio.wait_for(service.queues["visual"].join(), 2)
             assert all(job.state == "succeeded" for job in service.jobs.values())
@@ -491,18 +478,14 @@ def test_startup_inspection_is_off_loop_and_requests_use_cached_checks(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("configured", [False, True])
-def test_uninspected_deployment_is_not_assumed_ready(configured: bool) -> None:
+@pytest.mark.parametrize("state", ["queued", "downloading", "installing", "failed"])
+def test_selected_uninstalled_visual_is_admitted(state: str) -> None:
     service = runtime()
-    service._visual_diagnostics = None
-    if not configured:
-        service.config = ServiceConfig()
+    service.facade.capabilities = lambda: {"capabilities": {"image": {"state": state}}}
     try:
-        assert service.capabilities()["kinds"]["text"]["state"] == "ready"
-        assert service.visual_availability()["image"]["state"] == "unavailable"
-        with pytest.raises(ServiceError) as caught:
-            service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
-        assert caught.value.code == "VISUAL_UNAVAILABLE"
+        assert service.visual_availability()["image"]["state"] == state
+        job = service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
+        assert job.state == "queued"
     finally:
         for executor in service.executors.values():
             executor.shutdown(wait=True)
@@ -512,7 +495,7 @@ def test_uninspected_deployment_is_not_assumed_ready(configured: bool) -> None:
 @pytest.mark.parametrize("deadline", [False, True])
 def test_cancelled_native_keeps_input_until_return(kind: str, deadline: bool) -> None:
     async def run() -> None:
-        service = runtime(profile="voice")
+        service = runtime()
         service.loop = asyncio.get_running_loop()
         entered = threading.Event()
         release = threading.Event()

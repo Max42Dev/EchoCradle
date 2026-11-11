@@ -1,14 +1,14 @@
 """EchoCradle's synchronous local model hosts and application contracts.
 
 Applications use ``orchestrator.client.ServiceClient.start_owned()`` or
-``ServiceClient.attach()`` for the cached-only local service. Import that module
+``ServiceClient.attach()`` for the local service. Import that module
 explicitly with the optional ``service`` dependencies installed; importing this
 package does not import the client or require its transport/audio dependencies.
 
-``ModelOrchestrator`` is the low-level synchronous in-process host facade for
-experiments. Its host calls can block and provision missing assets. The package
-provides catalog, probe, store and planner utilities, not a priority/dependency
-scheduler. Broader proposals live in ``ideas/model-orchestrator/``.
+``ModelOrchestrator`` resolves fixed startup pipelines, provisions through a
+background dependency queue, and admits synchronous requests under resource
+and storage leases. ``ConfigurationFacade`` provides host-free configuration
+operations for the standalone utility. Complete-stack eligibility is mandatory.
 """
 
 from orchestrator.catalog import Catalog, ModelDescriptor, Modality
@@ -22,6 +22,8 @@ from orchestrator.client_types import (
         VisualResult,
 )
 from orchestrator.conversation import Conversation
+from orchestrator.config import OrchestratorConfig
+from orchestrator.configuration import ConfigurationFacade
 from orchestrator.errors import (
     ModelNotAvailableError,
     OrchestratorError,
@@ -47,6 +49,7 @@ __all__ = [
     "Catalog",
     "ContinuousRecorder",
     "Conversation",
+    "ConfigurationFacade",
     "JsonConfigTool",
     "KindCapability",
     "Message",
@@ -56,6 +59,7 @@ __all__ = [
     "ModelStore",
     "Modality",
     "OrchestratorError",
+    "OrchestratorConfig",
     "PcmCapability",
     "ProbeReport",
     "TaskFailedError",

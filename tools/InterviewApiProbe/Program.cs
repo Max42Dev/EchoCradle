@@ -3,14 +3,21 @@ using EchoCradle.Orchestration;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
-// Opt-in cached-model probe: compile and exercise the game's actual transport and authority.
+// Opt-in probe: exercise the game's transport with the unified startup configuration.
 string root = Path.GetFullPath(args.Length > 0 ? args[0] : ".");
+string unityRoot = Path.Combine(root, "Unity");
 JObject config = JObject.Parse(await File.ReadAllTextAsync(
     Path.Combine(root, "Unity/Assets/Data/Interview.json")));
+string configPath = args.Length > 1 ? Path.GetFullPath(args[1])
+    : (string)config["service"]["configPath"];
+if (!string.IsNullOrWhiteSpace(configPath))
+    configPath = Path.GetFullPath(Path.Combine(unityRoot, configPath));
+else configPath = null;
 using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(8));
 OwnedOrchestrator owner = await OwnedOrchestrator.StartAsync(
-    (string)config["service"]["pythonExecutable"],
-    (string)config["service"]["packageRoot"], budget.Token);
+    Path.GetFullPath(Path.Combine(unityRoot, (string)config["service"]["pythonExecutable"])),
+    Path.GetFullPath(Path.Combine(unityRoot, (string)config["service"]["packageRoot"])),
+    budget.Token, configPath);
 try
 {
     var state = new InterviewState((JObject)config["schema"]);

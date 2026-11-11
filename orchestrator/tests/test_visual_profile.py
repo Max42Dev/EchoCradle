@@ -1,214 +1,85 @@
-"""Visual-only startup and client contracts without native hosts or model files.
+"""Unified startup replaces visual profiles, not visual worker/transport coverage.
 
-The profile requires visual_config. Missing visual deployments remain diagnostic:
-the service is ready, but their jobs fail VISUAL_UNAVAILABLE.
+Synthetic worker/container tests stay in test_visual_backend and service/client
+visual suites. Product startup cannot bypass the complete-stack eligibility gate.
 """
 
-from __future__ import annotations
-
 import asyncio
-import importlib
+import inspect
 import io
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from orchestrator.client import ServiceClient, ServiceClientError
-from orchestrator.service import ServiceConfig, _Runtime, create_app
-from orchestrator.store import ModelStore
-from orchestrator.service_protocol import PROTOCOL_VERSION, VISUAL_KINDS, JobSpec, ServiceError
-from test_service_visual import glb, png
+from orchestrator.client import ServiceClient
+from orchestrator.config import OrchestratorConfig
+from orchestrator.pipelines import PipelineCatalog
+from orchestrator.resolution import HardwareSnapshot, ResolutionError, resolve_configuration
+from orchestrator.service import ServiceConfig, create_app
+from service_fakes import facade
 
 
-@pytest.fixture
-def isolated_visual(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Fail immediately on any unrelated runtime lookup, host creation or load."""
-    forbidden = Mock(side_effect=AssertionError("Text/speech dependency used"))
-    for target in (
-        "orchestrator.orchestrator.ModelOrchestrator.__init__",
-        "orchestrator.orchestrator.ModelOrchestrator.ensure_model",
-        "orchestrator.orchestrator.TextHost",
-        "orchestrator.orchestrator.TtsHost",
-        "orchestrator.orchestrator.SttHost",
-        "orchestrator.service.TextHost",
-        "orchestrator.service.RuntimeCatalog.default",
-        "orchestrator.runtimes.RuntimeCatalog.get",
-        "orchestrator.service.Catalog.default",
-        "orchestrator.service.ModelStore.ensure",
-    ):
-        monkeypatch.setattr(target, forbidden)
-    monkeypatch.setattr(importlib.import_module("orchestrator.probe"), "probe", lambda: SimpleNamespace(
-        to_dict=lambda: {"gpus": [], "tier": 0},
-    ))
-    calls = []
-    available = {"value": True}
+def test_experimental_selection_bypass_removed() -> None:
+    import orchestrator.service as service
 
-    class Backend:
-        def __init__(self, config: Path, *, shippable_only: bool) -> None:
-            calls.append(("init", config, shippable_only))
-
-        def availability(self) -> dict:
-            calls.append(("inspect",))
-            return {kind: {"available": available["value"]} for kind in VISUAL_KINDS}
-
-        def generate_image(self, text: str, output: Path, **kwargs: object) -> Path:
-            calls.append(("image", text))
-            output.write_bytes(png())
-            return output
-
-        def generate_3d(self, source: Path, output: Path, **kwargs: object) -> Path:
-            assert source.read_bytes() == png()
-            calls.append(("image_to_3d",))
-            output.write_bytes(glb())
-            return output
-
-        def animate_3d(self, source: Path, output: Path, **kwargs: object) -> Path:
-            assert source.read_bytes() == glb()
-            calls.append(("animate_3d",))
-            output.write_bytes(glb())
-            return output
-
-    monkeypatch.setattr("orchestrator.visual.VisualBackend", Backend)
-    return SimpleNamespace(forbidden=forbidden, calls=calls, available=available)
+    assert not hasattr(service, "_VisualFacade")
+    for api in (ServiceConfig, ServiceClient, ServiceClient.start_owned):
+        parameters = inspect.signature(api).parameters
+        assert "profile" not in parameters
+        assert "visual_config" not in parameters
+        assert "config_path" in parameters
 
 
-def test_visual_requires_config() -> None:
-    with pytest.raises(ServiceError) as error:
-        ServiceConfig(profile="visual")
-    assert error.value.code == "INVALID_CONFIG"
-    for factory in (ServiceClient, ServiceClient.start_owned):
-        with pytest.raises(ServiceClientError) as error:
-            factory(profile="visual")
-        assert error.value.code == "INVALID_CONFIG"
-
-
-@pytest.mark.parametrize("available", [True, False])
-def test_visual_startup_routes_and_shutdown(
-    isolated_visual: SimpleNamespace, tmp_path: Path, available: bool,
-) -> None:
-    async def run() -> None:
-        isolated_visual.available["value"] = available
-        config = ServiceConfig(
-            profile="visual", visual_config=tmp_path / "visual.json", port=80,
-            store_root=tmp_path / "models", runtime_config=tmp_path / "missing-runtime.json",
-            model_catalog=tmp_path / "missing-catalog.json",
-            text_model="not-cached", tts_model="not-cached", stt_model="not-cached",
-        )
-        app = create_app(config, token="test-token")
-        runtime = app.state.service
-        async with app.router.lifespan_context(app):
-            await asyncio.wait_for(runtime.startup_task, 2)
-            assert runtime.state == "ready" and runtime.startup_error is None
-            facade = runtime.facade
-            assert type(facade.store) is ModelStore
-            assert facade._hosts == {} and not hasattr(facade, "text")
-            assert runtime.store_lock._file is not None
-            assert runtime.diagnostics["planned"] == runtime.diagnostics["actual"] == {}
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1",
-                headers={"Authorization": "Bearer test-token"},
-            ) as client:
-                assert (await client.get("/v1/health/ready")).status_code == 200
-                capabilities = (await client.get("/v1/capabilities")).json()
-                assert capabilities["profile"] == "visual"
-                for kind in ("text", "tts", "stt"):
-                    assert capabilities["kinds"][kind]["state"] == "unsupported"
-                    spec = {"kind": kind, "text": "hello"} if kind != "stt" else {
-                        "kind": kind, "input_artifact_id": str(uuid4()),
-                    }
-                    response = await client.post("/v1/jobs", json=spec)
-                    assert response.json()["error"]["code"] == "UNSUPPORTED_KIND"
-                assert not runtime.jobs and not runtime.artifacts
-                for kind in VISUAL_KINDS:
-                    assert capabilities["kinds"][kind]["state"] == (
-                        "ready" if available else "unavailable"
-                    )
-                if not available:
-                    response = await client.post("/v1/jobs", json={
-                        "kind": "image", "text": "portrait", "seed": 0,
-                    })
-                    assert response.json()["error"]["code"] == "VISUAL_UNAVAILABLE"
-                else:
-                    artifact = None
-                    for kind in ("image", "image_to_3d", "animate_3d"):
-                        spec = {"kind": kind, "seed": 3}
-                        spec.update({"text": "portrait"} if kind == "image" else {
-                            "input_artifact_id": artifact,
-                        })
-                        response = await client.post("/v1/jobs", json=spec)
-                        assert response.status_code == 202, response.text
-                        job = runtime.jobs[response.json()["job_id"]]
-                        await asyncio.wait_for(runtime.queues["visual"].join(), 2)
-                        assert job.state == "succeeded", job.error
-                        artifact = job.result["artifact_id"]
-        assert runtime.facade is None and runtime.store_lock._file is None
-        isolated_visual.forbidden.assert_not_called()
-
-    asyncio.run(run())
-
-
-def test_visual_shippable_policy(isolated_visual: SimpleNamespace, tmp_path: Path) -> None:
-    async def run() -> None:
-        runtime = _Runtime(ServiceConfig(
-            profile="visual", visual_config=tmp_path / "visual.json",
-            store_root=tmp_path / "models", shippable_only=True,
-        ), None, None)
-        await runtime.start()
-        try:
-            await asyncio.wait_for(runtime.startup_task, 2)
-            assert runtime.state == "ready"
-            assert runtime.capabilities()["kinds"]["image"]["state"] == "unavailable"
-            with pytest.raises(ServiceError) as error:
-                runtime.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 0}))
-            assert error.value.code == "NOT_SHIPPABLE"
-            isolated_visual.forbidden.assert_not_called()
-        finally:
-            await runtime.stop()
-
-    asyncio.run(run())
+@pytest.mark.parametrize("capability", ["agentic", "tts", "stt", "image", "image_to_3d",
+                                        "animation"])
+def test_default_inventory_cannot_clear_unverified_stack(capability: str) -> None:
+    catalog = PipelineCatalog.default()
+    assert not any(p.eligible for p in catalog)
+    config = OrchestratorConfig()
+    with pytest.raises(ResolutionError):
+            resolve_configuration(config, HardwareSnapshot(available_ram_gib=128), catalog)
 
 
 @pytest.mark.parametrize("owned_factory", [ServiceClient, ServiceClient.start_owned])
-def test_owned_visual_client_accepts_unsupported_text_capabilities(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owned_factory: object,
+def test_owned_client_accepts_starting_without_probe_or_installed_models(
+    monkeypatch, tmp_path: Path, owned_factory,
 ) -> None:
     instance = str(uuid4())
-    config = tmp_path / "visual.json"
+    path = tmp_path / "orchestrator.json"
     captured = []
+    requests = []
 
-    def spawn(self: ServiceClient, *args: object) -> dict:
+    def spawn(self, *args):
         captured.append(args)
-        return {"protocol_version": PROTOCOL_VERSION, "service_instance_id": instance,
-                "port": 12345}
+        return {"protocol_version": 1, "service_instance_id": instance, "port": 12345}
 
-    def request(self: ServiceClient, method: str, path: str, **kwargs: object) -> dict:
-        if path == "/v1/control/shutdown":
-            return {}
-        assert path == "/v1/capabilities"
-        return {"profile": "visual", "probe": {"gpus": []}, "kinds": {
-            **{kind: {"state": "unsupported"} for kind in ("text", "tts", "stt")},
-            **{kind: {"state": "ready"} for kind in VISUAL_KINDS},
-        }}
+    def request(self, method, route, **kwargs):
+        requests.append(route)
+        if route == "/v1/health/live":
+            return {"state": "starting"}
+        if route == "/v1/capabilities":
+            return {"state": "starting", "probe": None, "kinds": {
+                kind: {"state": "queued", "loaded": False, "warm": False}
+                for kind in ("text", "tts", "stt", "image", "image_to_3d", "animate_3d")}}
+        return {}
 
     monkeypatch.setattr(ServiceClient, "_spawn", spawn)
-    monkeypatch.setattr(ServiceClient, "_wait_ready", lambda self: None)
     monkeypatch.setattr(ServiceClient, "_request", request)
-    with owned_factory(profile="visual", visual_config=config) as client:
-        assert captured[0][0] == "visual" and captured[0][-1] == config
+    with owned_factory(config_path=path) as client:
+        assert captured == [(path, None)]
         assert not client.report.has_gpu
-        assert client.tts.sample_rate == 0 and not client.stt.is_streaming
+        assert client.tts.sample_rate == 0
+        assert not client.stt.is_streaming
+        assert requests == ["/v1/health/live", "/v1/capabilities"]
 
 
-def test_spawn_passes_visual_profile_and_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
+def test_spawn_passes_only_unified_policy(monkeypatch, tmp_path: Path) -> None:
     captured = []
 
-    def popen(command: list[str], **kwargs: object) -> None:
+    def popen(command, **kwargs):
         captured.append(command)
         raise OSError("fake launch")
 
@@ -216,30 +87,56 @@ def test_spawn_passes_visual_profile_and_config(
     monkeypatch.setattr("orchestrator.client._WindowsJob", lambda: None)
     client = object.__new__(ServiceClient)
     client._token = "test-token"
-    client._windows_job = None
-    config = tmp_path / "visual.json"
-    with pytest.raises(ServiceClientError) as error:
-        client._spawn("visual", None, None, None, None, False, config)
-    assert error.value.code == "STARTUP_FAILED"
-    assert captured[0][2:] == ["orchestrator.service", "--profile", "visual",
-                               "--visual-config", str(config.resolve())]
+    path = tmp_path / "policy with spaces.json"
+    with pytest.raises(Exception, match="STARTUP_FAILED"):
+        client._spawn(path, None)
+    assert captured[0][2:] == ["orchestrator.service", "--config-path", str(path.resolve())]
 
 
-def test_cli_accepts_visual_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_cli_passes_unified_policy_before_serving(monkeypatch, tmp_path: Path) -> None:
     from orchestrator import service
 
     captured = []
     monkeypatch.setenv("ECHOCRADLE_SERVICE_TOKEN", "test-token")
     monkeypatch.setattr(service, "StoreWriterLock", lambda root: SimpleNamespace(acquire=lambda: None))
 
-    def create(config: ServiceConfig, **kwargs: object) -> None:
+    def create(config, **kwargs):
         captured.append(config)
         raise OSError("stop before serving")
 
     monkeypatch.setattr(service, "create_app", create)
     monkeypatch.setattr(service.sys, "stdout", io.StringIO())
-    assert service.main(["--profile", "visual", "--visual-config",
-                         str(tmp_path / "visual.json")]) == 1
-    assert captured[0].profile == "visual"
-    assert service.main(["--profile", "visual"]) == 1
-    assert len(captured) == 1
+    path = tmp_path / "orchestrator.json"
+    assert service.main(["--config-path", str(path)]) == 1
+    assert captured[0].config_path == path
+
+
+def test_resolved_disabled_visual_routes_do_not_consume_inputs(monkeypatch, tmp_path: Path) -> None:
+    async def run() -> None:
+        app = create_app(ServiceConfig(store_root=tmp_path, port=80), token="test-token")
+        runtime = app.state.service
+        instance = facade(stop=lambda: None, capabilities=lambda: {"capabilities": {
+            name: {"state": "disabled"} for name in
+            ("agentic", "tts", "stt", "image", "image_to_3d", "animation")}})
+
+        def load():
+            runtime.facade = instance
+            return {"probe": {"gpus": []}, "planned": {}, "actual": {}}
+
+        monkeypatch.setattr(runtime, "_load_profile", load)
+        async with app.router.lifespan_context(app):
+            await runtime.startup_task
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://127.0.0.1",
+                                         headers={"Authorization": "Bearer test-token"}) as client:
+                assert (await client.get("/v1/health/ready")).status_code == 200
+                for kind in ("image", "image_to_3d", "animate_3d"):
+                    spec = {"kind": kind, "seed": 0}
+                    spec.update({"text": "portrait"} if kind == "image" else {
+                        "input_artifact_id": str(uuid4())})
+                    response = await client.post("/v1/jobs", json=spec)
+                    assert response.json()["error"]["code"] == "UNSUPPORTED_KIND"
+                assert not runtime.jobs and not runtime.artifacts
+        assert runtime.facade is None
+
+    asyncio.run(run())

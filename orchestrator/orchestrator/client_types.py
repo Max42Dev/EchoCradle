@@ -31,7 +31,17 @@ class ToolRegistry(Protocol):
 
 
 class KindCapability(TypedDict, total=False):
-    state: Literal["ready", "warming", "unsupported", "unprovisioned", "unavailable"]
+    state: Literal["queued", "downloading", "installing", "ready", "failed",
+                   "disabled", "unsupported", "unavailable"]
+    pipeline_id: str
+    loaded: bool
+    warm: bool
+    completed_bytes: int
+    total_bytes: int
+    blocking_asset: str | None
+    ready_assets: int
+    total_assets: int
+    error: dict[str, Any] | None
     model_id: str
     sample_rate: int
     speaker_id: int
@@ -47,18 +57,19 @@ class PcmCapability(TypedDict):
 class Capabilities(TypedDict):
     service_instance_id: str
     protocol_version: int
-    profile: Literal["text", "voice"]
     state: str
     cached_only: bool
-    shippable_only: bool
+    config: dict[str, Any] | None
+    resolved: dict[str, Any] | None
+    provisioning: dict[str, Any]
     portfolio_revision: int
     kinds: dict[str, KindCapability]
-    probe: dict[str, Any]
+    probe: dict[str, Any] | None
     limits: dict[str, int]
     pcm: PcmCapability
     features: dict[str, bool]
     startup_error: dict[str, Any] | None
-    requested: dict[str, Any]
+    planned: dict[str, Any]
     actual: dict[str, Any]
 
 

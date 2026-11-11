@@ -1,0 +1,395 @@
+{
+    "schema_version": 1,
+    "checked_at": "2026-10-25",
+    "method": "Anonymous HTTPS HEAD following redirects for artifacts; GET JSON APIs and raw license/build metadata only. No new weights, wheels, archives, installations or inference. Published hashes are metadata, not locally verified payload hashes.",
+    "complete_stack_approvals": [],
+    "models": {
+        "qwen2.5-1.5b-instruct-q4km": {
+            "descriptor_sha256": "2756df3e3f58ab9b94cc8ca8ca1c4def21a756a88199c59d29cade4a834a5c96",
+            "revision": "9eadc66189c7641e1ddd226b8267a9119b2ce2d4",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/raw/989aa7980e4cf806f80c7fef2b1adb7bc71aa306/LICENSE",
+            "download_source": "https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/9eadc66189c7641e1ddd226b8267a9119b2ce2d4/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/bartowski/Qwen2.5-1.5B-Instruct-GGUF/tree/9eadc66189c7641e1ddd226b8267a9119b2ce2d4",
+            "sha256": "1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370",
+            "size_bytes": 986048768,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "notes": "Primary Q4_K_M weights only; Apache license text and quantizer card reviewed. Not a runtime or complete-stack approval.",
+            "blockers": []
+        },
+        "qwen2.5-3b-instruct-q4km": {
+            "descriptor_sha256": "293ee2bfb8b56efe215392d5c95ac154c250a98553bafabc9fdf79047fcf98bf",
+            "revision": "f302c64a2269a69fb27b2f9473b362f5bb8e78d8",
+            "license_expression": "LicenseRef-Qwen-Research",
+            "license_source": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/raw/aa8e72537993ba99e69dfaafa59ed015b17504d1/LICENSE",
+            "download_source": "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/f302c64a2269a69fb27b2f9473b362f5bb8e78d8/Qwen2.5-3B-Instruct-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/bartowski/Qwen2.5-3B-Instruct-GGUF/tree/f302c64a2269a69fb27b2f9473b362f5bb8e78d8",
+            "sha256": "9c9f56a391a3abbd5b89d0245bf6106081bcc3173119d4229235dd9d23253f94",
+            "size_bytes": 1929903264,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Catalog Apache-2.0 label is incorrect for this exact 3B model. Grant 2(a) is NON-COMMERCIAL ONLY; 2(b) requires requesting a commercial license.",
+            "blockers": [
+                "Qwen2.5-3B Research License requires separate commercial permission; NOT Apache-2.0"
+            ]
+        },
+        "qwen2.5-7b-instruct-q4km": {
+            "descriptor_sha256": "2a1bc0bde99a4eebe1c83a50ff47908ad75e02398f178662ef8bf869e2f35566",
+            "revision": "8911e8a47f92bac19d6f5c64a2e2095bd2f7d031",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/a09a35458c702b33eeacc393d103063234e8bc28/LICENSE",
+            "download_source": "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/8911e8a47f92bac19d6f5c64a2e2095bd2f7d031/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/bartowski/Qwen2.5-7B-Instruct-GGUF/tree/8911e8a47f92bac19d6f5c64a2e2095bd2f7d031",
+            "sha256": "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+            "size_bytes": 4683074240,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "notes": "Primary Q4_K_M weights only; Apache license text and quantizer card reviewed. Retain license/attribution notices.",
+            "blockers": []
+        },
+        "qwen2.5-14b-instruct-q4km": {
+            "descriptor_sha256": "91e6234e9138e2b0c40c53ead2365bba92f329dcc2a6665d6cc2faea8bfa025c",
+            "revision": "05244aa5d871c661c80082a15d3bce44714d068d",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct/raw/cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8/LICENSE",
+            "download_source": "https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/05244aa5d871c661c80082a15d3bce44714d068d/Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/bartowski/Qwen2.5-14B-Instruct-GGUF/tree/05244aa5d871c661c80082a15d3bce44714d068d",
+            "sha256": "e47ad95dad6ff848b431053b375adb5d39321290ea2c638682577dafca87c008",
+            "size_bytes": 8988110976,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "notes": "Primary Q4_K_M weights only; Apache license text and quantizer card reviewed. Not measured resource evidence.",
+            "blockers": []
+        },
+        "granite-4.2-3b-q4km": {
+            "descriptor_sha256": "45d50f443bd48ae4f1d62aa386d9c1bd1f325f53f908324d4bff8954e50d2422",
+            "revision": "c40945d71cd90f249a56985e8155551a9188dc30",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/ibm-granite/granite-4.2-3b/raw/4e9c275e232f10211ec88644d106a1f6a1b60e06/README.md",
+            "download_source": "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/c40945d71cd90f249a56985e8155551a9188dc30/granite-4.2-3b-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/ibm-granite/granite-4.2-3b-GGUF/tree/c40945d71cd90f249a56985e8155551a9188dc30",
+            "sha256": "e0406663965846ae22a403456eb826ccce5f450840491f71952f18a7cb78e7d5",
+            "size_bytes": 2244011552,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "notes": "Official original and GGUF cards declare Apache-2.0; original explicitly permits unrestricted commercial use and links Apache license text. No separate LICENSE file in model repo.",
+            "blockers": []
+        },
+        "granite-4.2-8b-q4km": {
+            "descriptor_sha256": "ffb9289bfbb455aebfe431681e881f86ff3434c4e29e11c21c87cb08ceb96285",
+            "revision": "93f3f6a8938ee922b784cf4e5b4203cd3428df8f",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/ibm-granite/granite-4.2-8b/raw/a7042144125ce5ae64f89610e8289647fc000b9a/README.md",
+            "download_source": "https://huggingface.co/ibm-granite/granite-4.2-8b-GGUF/resolve/93f3f6a8938ee922b784cf4e5b4203cd3428df8f/granite-4.2-8b-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/ibm-granite/granite-4.2-8b-GGUF/tree/93f3f6a8938ee922b784cf4e5b4203cd3428df8f",
+            "sha256": "16a9369d0805f80b7377d25d87f937a90c05dc04ad79173a52001e42c9aab311",
+            "size_bytes": 5347917952,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "notes": "Official original and GGUF cards declare Apache-2.0; original explicitly permits unrestricted commercial use and links Apache license text. No separate LICENSE file in model repo.",
+            "blockers": []
+        },
+        "k2-horizon-7b-q4km": {
+            "descriptor_sha256": "8224e414c023b475df1fba9de4e4e809e46c58d8c65d4fbd2266f39e085828c3",
+            "revision": "7a75dbda05e3d440351543131ff3f7fa5687e879",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/IFM/K2-Horizon-7B/raw/4622f94a6632384784471fd674d5b78f8d527798/README.md",
+            "download_source": "https://huggingface.co/IFM/K2-Horizon-7B-GGUF/resolve/7a75dbda05e3d440351543131ff3f7fa5687e879/K2-Horizon-7B-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/IFM/K2-Horizon-7B-GGUF/tree/7a75dbda05e3d440351543131ff3f7fa5687e879",
+            "sha256": "eb89c15a0ae9712be2ee462bf43802de14200f20f93b73da6eb68c2ebdd28e4e",
+            "size_bytes": 5592217984,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Original and official GGUF cards declare Apache-2.0, but this audit has not completed base-model/transitive provenance or full license-text attribution review. False means uncleared, not a demonstrated EU ban.",
+            "blockers": [
+                "K2 Horizon declared Apache-2.0; base/provenance and attribution audit incomplete"
+            ]
+        },
+        "qwen3-8b-q4km": {
+            "descriptor_sha256": "e22dd40812fe96c6b9d4500f88c177f6ce37a13a6f22f02c74566a51a5e20342",
+            "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/Qwen/Qwen3-8B/raw/b968826d9c46dd6066d109eabc6255188de91218/LICENSE",
+            "download_source": "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/unsloth/Qwen3-8B-GGUF/tree/a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+            "sha256": "120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4",
+            "size_bytes": 5027784512,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "notes": "Primary Q4_K_M weights only. Original Apache license text and quantizer metadata reviewed; retain notices.",
+            "blockers": []
+        },
+        "kokoro-en-v0_19": {
+            "descriptor_sha256": "0d04d2b86d1018f8686096fde1649f57c886c3e3b3f09d60753f3a41457ccec1",
+            "revision": "github-release-asset:281054203",
+            "license_expression": "Apache-2.0 AND GPL-3.0-or-later",
+            "license_source": "https://huggingface.co/hexgrad/Kokoro-82M/raw/f3ff3571791e39611d31c381e3a41a3af07b4987/README.md",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/281054203",
+            "sha256": "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7",
+            "size_bytes": 319625534,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Current upstream card declares Apache weights; cached archive LICENSE is Apache. Exact v0.19 voices.bin/tokens/espeak data provenance and GPL delivery are not fully cleared. GPL is commercially usable, not an automatic prohibition.",
+            "blockers": [
+                "Exact Kokoro v0.19 voice bank, tokens and espeak-ng-data provenance/notice/source obligations incomplete"
+            ]
+        },
+        "piper-en-amy-low": {
+            "descriptor_sha256": "3b93eb55dfcdafa79da36fbc7093240a9649cd35bfc14f5fa8606cc73b19d999",
+            "revision": "github-release-asset:268505763",
+            "license_expression": "LicenseRef-Voice-Unreviewed AND GPL-3.0-or-later",
+            "license_source": "https://huggingface.co/rhasspy/piper-voices/raw/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/en/en_US/amy/low/MODEL_CARD",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low.tar.bz2",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/268505763",
+            "sha256": "c70f5284a09a7fd4ed203b39b2ff51cac1432b422b852eb647b481dade3cf639",
+            "size_bytes": 67095344,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Voice card says dataset license See URL (mimic3-voices), finetuned from Ryan. Engine MIT label cannot clear voice/training provenance or bundled GPL data.",
+            "blockers": [
+                "Amy voice card lacks a direct commercial license grant; mimic3 and Ryan fine-tune provenance unresolved"
+            ]
+        },
+        "piper-en-lessac-medium": {
+            "descriptor_sha256": "f22ff142f2c2f7703d8ed0c88c299c8079ff53a93180be914b515fcec217ab68",
+            "revision": "github-release-asset:323261600",
+            "license_expression": "LicenseRef-Lessac-Unreviewed AND GPL-3.0-or-later",
+            "license_source": "https://huggingface.co/rhasspy/piper-voices/raw/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/en/en_US/lessac/medium/MODEL_CARD",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/323261600",
+            "sha256": "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e",
+            "size_bytes": 67230653,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Voice card links Lessac Blizzard research data license with manual approval/password. Public ONNX access does not establish derived voice commercial rights. This does not assert training data must be downloaded at runtime.",
+            "blockers": [
+                "Lessac voice rights not established by MIT engine label; linked dataset license is a research agreement with manual approval"
+            ]
+        },
+        "whisper-base-en": {
+            "descriptor_sha256": "ca55c56938c28288fc797efe72336576b9f785e6c87986a75df69742e31bb3e9",
+            "revision": "github-release-asset:196350763",
+            "license_expression": "MIT",
+            "license_source": "https://raw.githubusercontent.com/openai/whisper/86098128c0b4f24f0e2aa2994de830614b474227/LICENSE",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.en.tar.bz2",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/196350763",
+            "sha256": null,
+            "size_bytes": 208576005,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "notes": "Upstream explicitly licenses code and weights MIT; sherpa export path is documented. Exact published asset ID/size known but GitHub digest is null; no checksum invented. Runtime and VAD are separate dependencies.",
+            "blockers": [
+                "Whisper release asset has no published digest; exact immutable payload binding not implemented"
+            ]
+        },
+        "sensevoice-small": {
+            "descriptor_sha256": "985a31232eaa8234754fa6cd4d5ba3a5b1ad5db07385aac2e3c9387cf15f6e5b",
+            "revision": "github-release-asset:180359379",
+            "license_expression": "LicenseRef-FunASR-Model",
+            "license_source": "https://raw.githubusercontent.com/modelscope/FunASR/fbbfe01800a8c4c9103cb2150fb1a5d06cc64758/MODEL_LICENSE",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/180359379",
+            "sha256": null,
+            "size_bytes": 1047870769,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Upstream model card at 3847d57b6bdf2dd8875cb1508d2af43d80a16bf7 points to custom FunASR model license. Current grant permits use/copy/modify/share but includes conduct-based termination; exact exported checkpoint license applicability remains uncleared. Not called Apache or categorically noncommercial.",
+            "blockers": [
+                "Custom FunASR weight terms and exact export provenance not commercially cleared; observed archive is 1047870769 bytes, not catalog 0.229 GiB"
+            ]
+        },
+        "zipformer-en-streaming": {
+            "descriptor_sha256": "bcfad608df5009ed53e095b7760f0e0e96ebab8996bba2a6ad413177cc14ab8e",
+            "revision": "github-release-asset:191971614",
+            "license_expression": "LicenseRef-Checkpoint-Unreviewed",
+            "license_source": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/LICENSE",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/191971614",
+            "sha256": null,
+            "size_bytes": 310414022,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Engine Apache license retrieved, not proof for this exact checkpoint/training provenance. Full audit incomplete, not a known EU/commercial ban.",
+            "blockers": [
+                "Zipformer exact checkpoint license/provenance and immutable payload binding not audited"
+            ]
+        },
+        "zipformer-en-20m-streaming": {
+            "descriptor_sha256": "cc192d3ddea1c20b3650cde498fea37820cafd245adf792e634f3bf0114160be",
+            "revision": "github-release-asset:143510207",
+            "license_expression": "LicenseRef-Checkpoint-Unreviewed",
+            "license_source": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/LICENSE",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/143510207",
+            "sha256": null,
+            "size_bytes": 127887156,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Engine Apache license retrieved, not proof for this exact checkpoint/training provenance. Full audit incomplete.",
+            "blockers": [
+                "Zipformer 20M exact checkpoint license/provenance and immutable payload binding not audited"
+            ]
+        },
+        "silero-vad": {
+            "descriptor_sha256": "586d0035ffeee1bf61ef53d24b9956e227172d931e8b6dfa9e0cb6d3f1048d81",
+            "revision": "github-release-asset:271935959",
+            "license_expression": "MIT",
+            "license_source": "https://raw.githubusercontent.com/snakers4/silero-vad/066409f3d9db45a30d21dfcbf9147826ffdd7052/LICENSE",
+            "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+            "metadata_source": "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/assets/271935959",
+            "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+            "size_bytes": 643854,
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": false,
+            "notes": "Upstream license MIT and public release digest known. Exact upstream version of the renamed sherpa artifact not established in this audit; do not equate current master to these bytes.",
+            "blockers": [
+                "Exact upstream Silero revision for renamed release artifact not established; installer does not enforce published digest"
+            ]
+        }
+    },
+    "runtimes": {
+        "runtime:llama.cpp:b11471:win-cuda-12.4-x64": {
+            "revision": "42b021b4dc42be573f1e1463528532fc8294c650",
+            "license_source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/LICENSE",
+            "metadata_source": "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b11471",
+            "archives": [
+                {
+                    "asset_id": 618709307,
+                    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11471/llama-b11471-bin-win-cuda-12.4-x64.zip",
+                    "head_status": 200,
+                    "size_bytes": 264520331,
+                    "sha256": "82a28a063dd6d99dd148e25323bdefb3f029a003de9e614b8a0931173f3c60af"
+                },
+                {
+                    "asset_id": 618706186,
+                    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11471/cudart-llama-bin-win-cuda-12.4-x64.zip",
+                    "head_status": 200,
+                    "size_bytes": 391443627,
+                    "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+                }
+            ],
+            "stack_complete": false,
+            "components": [
+                {
+                    "id": "llama.cpp/ggml",
+                    "license": "MIT",
+                    "source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/LICENSE"
+                },
+                {
+                    "id": "llvm-openmp",
+                    "version": "20.1.8",
+                    "license": "Apache-2.0 WITH LLVM-exception",
+                    "source": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-20.1.8/LICENSE.TXT",
+                    "build_source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/ggml/src/CMakeLists.txt"
+                },
+                {
+                    "id": "cuda-cudart",
+                    "version": "12.4.127",
+                    "license": "LicenseRef-NVIDIA-CUDA-EULA",
+                    "source": "https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html"
+                },
+                {
+                    "id": "cuda-cublas",
+                    "version": "12.4.5.8",
+                    "license": "LicenseRef-NVIDIA-CUDA-EULA",
+                    "source": "https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html"
+                }
+            ],
+            "build_sources": [
+                "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/.github/actions/windows-setup-cuda/action.yml",
+                "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/.github/workflows/release.yml",
+                "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/tools/ui/CMakeLists.txt"
+            ],
+            "blockers": [
+                "NVIDIA EULA allows listed runtime/BLAS redistribution subject to distribution requirements, not an MIT grant or unconditional redistribution clearance",
+                "Complete bundled vendor/UI and Windows runtime import closure, notice packaging and published archive hash enforcement not established",
+                "CPU variant provisions these SAME CUDA archives; n_gpu_layers=0 changes placement, not deployment licensing"
+            ]
+        },
+        "runtime:sherpa-onnx": {
+            "reviewed_version": "1.13.8",
+            "revision": "11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf",
+            "stack_complete": false,
+            "metadata_source": "https://pypi.org/pypi/sherpa-onnx/1.13.8/json",
+            "core_metadata_source": "https://pypi.org/pypi/sherpa-onnx-core/1.13.8/json",
+            "wheels": [
+                {
+                    "filename": "sherpa_onnx-1.13.8-cp313-cp313-win_amd64.whl",
+                    "head_status": 200,
+                    "size_bytes": 2288187,
+                    "sha256": "195455d8d6cc49f616e9d459b7d08f10a32daf2ddcbe90d4d479a8ba9aab28bf",
+                    "url": "https://files.pythonhosted.org/packages/52/1f/a96759b33dab99647e57f94040d678c332e0d7eb595127d1e0b4e0b9af27/sherpa_onnx-1.13.8-cp313-cp313-win_amd64.whl"
+                },
+                {
+                    "filename": "sherpa_onnx_core-1.13.8-py3-none-win_amd64.whl",
+                    "head_status": 200,
+                    "size_bytes": 16903581,
+                    "sha256": "5579e80196d516e6dae23c8f629292ce3142ab8869925d32b94612fd86f93733",
+                    "url": "https://files.pythonhosted.org/packages/94/38/64356ad97f68fffcf01fe7545407ad18a2ea86c1ffae5b0950f7fac73638/sherpa_onnx_core-1.13.8-py3-none-win_amd64.whl"
+                }
+            ],
+            "build_sources": [
+                "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/.github/workflows/build-wheels-win-x64.yaml",
+                "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/cmake/espeak-ng-for-piper.cmake",
+                "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/cmake/piper-phonemize.cmake",
+                "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/sherpa-onnx/csrc/CMakeLists.txt",
+                "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/cmake/onnxruntime-win-x64.cmake"
+            ],
+            "components": [
+                {
+                    "id": "sherpa-onnx",
+                    "license": "Apache-2.0",
+                    "source": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/LICENSE"
+                },
+                {
+                    "id": "espeak-ng",
+                    "revision": "ed530aa113046142eb5115cf2fc9157854d0ffe1",
+                    "license": "GPL-3.0-or-later",
+                    "source": "https://raw.githubusercontent.com/csukuangfj/espeak-ng/ed530aa113046142eb5115cf2fc9157854d0ffe1/COPYING",
+                    "notes": "README confirms GPL v3 or later. Build forces BUILD_SHARED_LIBS OFF for espeak; no external espeak executable boundary in current Python host."
+                },
+                {
+                    "id": "piper-phonemize",
+                    "revision": "f3ff95afc03640bc1399e113e83361192a2fafb4",
+                    "license": "LicenseRef-Unreviewed",
+                    "notes": "Exact cmake-pinned fork; requested root LICENSE returned 404. Do not infer permission from other versions or engine MIT label."
+                },
+                {
+                    "id": "onnxruntime",
+                    "build_declared_version": "1.28.2",
+                    "license": "LicenseRef-Binary-Closure-Unreviewed",
+                    "notes": "Windows shared build recipe references csukuangfj/onnxruntime-libs v1.28.2. Exact wheel binary build provenance and its vendored notices not established."
+                },
+                {
+                    "id": "speech-python-and-audio",
+                    "license": "LicenseRef-Closure-Unreviewed",
+                    "notes": "NumPy/BLAS, sounddevice/PortAudio, CFFI/libffi/pycparser, pybind11, kaldi-native-fbank, kaldi-decoder/OpenFST, simple-sentencepiece and related native build dependencies not fully audited or pinned."
+                }
+            ],
+            "blockers": [
+                "pyproject speech extra uses lower bounds, not an audited artifact lock or automatic runtime installer",
+                "GPL is EU/commercial usable WITH obligations; source delivery and linked-library distribution boundary need implementation/review before approval",
+                "STT uses same TTS-enabled binary; selecting Whisper does not remove linked GPL code",
+                "No complete exact native/Python/voice-data license closure established"
+            ]
+        }
+    }
+}

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .catalog import validate_asset_metadata, validate_asset_url
+
 
 @dataclass(frozen=True)
 class RuntimeDescriptor:
@@ -19,6 +21,10 @@ class RuntimeDescriptor:
     variant: str
     executable: str
     archives: tuple[str, ...]
+    archive_sha256: tuple[str | None, ...] = ()
+    archive_size_bytes: tuple[int | None, ...] = ()
+    installed_size_bytes: int | None = None
+    temporary_bytes: int | None = None
 
     def __post_init__(self) -> None:
         for value in (self.id, self.version, self.variant):
@@ -31,8 +37,19 @@ class RuntimeDescriptor:
             raise ValueError("Runtime executable must be a filename")
         if not self.archives:
             raise ValueError("Runtime must declare at least one archive")
+        for values in (self.archive_sha256, self.archive_size_bytes):
+            if not isinstance(values, tuple) or (values and len(values) != len(self.archives)):
+                raise ValueError("Runtime archive metadata must align with archive URLs")
+        validate_asset_metadata(None, installed_size_bytes=self.installed_size_bytes,
+                                temporary_bytes=self.temporary_bytes)
+        for index in range(len(self.archives)):
+            validate_asset_metadata(
+                self.archive_sha256[index] if self.archive_sha256 else None,
+                size_bytes=self.archive_size_bytes[index] if self.archive_size_bytes else None,
+            )
         filenames = set()
         for url in self.archives:
+            validate_asset_url(url)
             if not isinstance(url, str):
                 raise ValueError("Runtime archive URLs must be strings")
             parsed = urlsplit(url)
@@ -70,11 +87,20 @@ class RuntimeCatalog:
             raise ValueError("runtimes must be a list")
         runtimes = []
         for entry in data["runtimes"]:
+            required = {"id", "version", "variant", "executable", "archives"}
+            optional = {"archive_sha256", "archive_size_bytes", "installed_size_bytes",
+                        "temporary_bytes"}
             if (not isinstance(entry, dict)
-                    or set(entry) != {"id", "version", "variant", "executable", "archives"}
-                    or not isinstance(entry["archives"], list)):
+                    or not required <= set(entry) or set(entry) - required - optional
+                    or not isinstance(entry["archives"], list)
+                    or any(not isinstance(entry[key], list)
+                           for key in ("archive_sha256", "archive_size_bytes") if key in entry)):
                 raise ValueError("Invalid runtime descriptor fields")
-            runtimes.append(RuntimeDescriptor(**{**entry, "archives": tuple(entry["archives"])}))
+            converted = dict(entry)
+            for key in ("archives", "archive_sha256", "archive_size_bytes"):
+                if key in converted:
+                    converted[key] = tuple(converted[key])
+            runtimes.append(RuntimeDescriptor(**converted))
         return cls(runtimes)
 
     @classmethod

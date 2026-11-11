@@ -56,7 +56,7 @@ namespace EchoCradle.Orchestration
                             JObject ready;
                             try
                             {
-                                ready = await client.JsonAsync(HttpMethod.Get, "/v1/health/ready", null,
+                                ready = await client.JsonAsync(HttpMethod.Get, "/v1/health/live", null,
                                     startup.Token, true, true).ConfigureAwait(false);
                             }
                             catch (OrchestratorException error) when (error.Code == "TRANSPORT_ERROR")
@@ -65,10 +65,13 @@ namespace EchoCradle.Orchestration
                                 continue;
                             }
                             string state = OrchestratorWire.Text(ready["state"], 32);
-                            if (state == "failed" || state == "draining" || state == "stopped")
+                            if (state == "failed")
+                                throw OrchestratorWire.Error(ready["error"] as JObject, 503, "startup");
+                            if (state == "draining" || state == "stopped")
                                 throw new OrchestratorException("NOT_READY");
-                            if (state == "ready" && ready["ready"]?.Type == JTokenType.Boolean &&
-                                (bool)ready["ready"]) break;
+                            // A live service is enough. No downloads, configuration resolution
+                            // or model warmup can gate entering the game.
+                            if (state == "starting" || state == "ready") break;
                             await Task.Delay(100, startup.Token).ConfigureAwait(false);
                         }
                         await client.CapabilitiesAsync(startup.Token).ConfigureAwait(false);
@@ -247,7 +250,8 @@ namespace EchoCradle.Orchestration
             {
                 JObject data = await JsonAsync(HttpMethod.Get, "/v1/capabilities", null,
                     linked.Token, true).ConfigureAwait(false);
-                if (!(data["kinds"] is JObject) || !(data["probe"] is JObject))
+                if (!(data["kinds"] is JObject) ||
+                    !(data["probe"] is JObject) && (string)data["state"] != "starting")
                     throw new OrchestratorException("PROTOCOL_ERROR");
                 return data;
             }

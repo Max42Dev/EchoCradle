@@ -10,7 +10,7 @@ namespace EchoCradle.Interview
         public bool TextOnly { get; }
         public string Python { get; }
         public string PackageRoot { get; }
-        public string VisualConfig { get; }
+        public string ConfigPath { get; }
         public bool Smoke { get; }
         public string SmokeTranscript { get; }
         public string SmokeOutput { get; }
@@ -22,14 +22,8 @@ namespace EchoCradle.Interview
             if (Smoke && !TextOnly) throw new ArgumentException("Character smoke requires --text-only.");
             Python = Resolve(projectRoot, Option(arguments, "--orchestrator-python") ?? (string)config["service"]["pythonExecutable"]);
             PackageRoot = Resolve(projectRoot, Option(arguments, "--orchestrator-root") ?? (string)config["service"]["packageRoot"]);
-            string visual = Option(arguments, "--visual-config") ?? (string)config["service"]["visualConfig"];
-            VisualConfig = string.IsNullOrWhiteSpace(visual) ? null : Resolve(projectRoot, visual);
-            if (VisualConfig == null)
-            {
-                string candidate = Resolve(projectRoot,
-                    "../experiments/three-d-generation/0110-text-to-animated-character/automatic.local.json");
-                if (File.Exists(candidate)) VisualConfig = candidate;
-            }
+            string path = Option(arguments, "--orchestrator-config") ?? (string)config["service"]["configPath"];
+            ConfigPath = string.IsNullOrWhiteSpace(path) ? null : Resolve(projectRoot, path);
             SmokeTranscript = Option(arguments, "--character-smoke-transcript");
             if (SmokeTranscript != null) SmokeTranscript = Resolve(projectRoot, SmokeTranscript);
             SmokeOutput = Option(arguments, "--character-smoke-output");

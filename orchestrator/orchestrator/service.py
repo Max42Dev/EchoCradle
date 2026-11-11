@@ -4,8 +4,8 @@ Run with ``python -m orchestrator.service``. The inherited environment must
 contain ECHOCRADLE_SERVICE_TOKEN. FastAPI, uvicorn and jsonschema are runtime
 dependencies; importing this module does not probe hardware or load models.
 
-Missing text/speech models and the text runtime are provisioned anonymously by
-their native store/host adapters while holding the service writer lock.
+Selected dependencies are provisioned by ModelOrchestrator's background queue.
+The service instance lock is independent of short-lived store coordination.
 This bounded slice intentionally has no device I/O, conversation
 history, delivery reconciliation or binary WebSocket audio. PCM uses artifacts.
 Native inference is not forcibly interrupted: its lane stays reserved until
@@ -19,7 +19,6 @@ import asyncio
 import concurrent.futures
 import hashlib
 import hmac
-import inspect
 import json
 import logging
 import os
@@ -28,16 +27,15 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import asynccontextmanager, nullcontext
-from dataclasses import asdict, dataclass, field, replace
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from orchestrator.catalog import Catalog, Modality
-from orchestrator.hosts.text import TextHost
-from orchestrator.orchestrator import ModelOrchestrator
+from orchestrator.catalog import Catalog
+from orchestrator.config import ConfigurationError, OrchestratorConfig
 from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.service_protocol import (
@@ -62,29 +60,44 @@ class _ServiceLogFormatter(logging.Formatter):
         return super().format(record).replace(self._token, "[REDACTED]")
 
 
+class _IntegrationError(ServiceError):
+    """Structured orchestrator metadata without exposing arbitrary native prose."""
+
+    def __init__(self, code: str, status: int, details: dict[str, Any],
+                 *, retryable: bool = False) -> None:
+        super().__init__(code, "Configured capability could not complete.", status)
+        self.details = details
+        self.retryable = retryable
+
+    def body(self, job_id: str | None = None) -> dict[str, Any]:
+        body = super().body(job_id)
+        body["error"]["details"] = self.details
+        body["error"]["retryable"] = self.retryable
+        return body
+
+
 @dataclass(frozen=True)
 class ServiceConfig:
     """Server-owned policy. None of these settings are accepted in job JSON."""
 
-    profile: str = "text"
-    shippable_only: bool = False
-    text_model: str | None = None
-    tts_model: str | None = None
-    stt_model: str | None = None
+    config_path: Path | None = None
+    orchestrator_config: OrchestratorConfig | None = None
     speaker_id: int | None = None
     port: int = 0
     store_root: Path | None = None
     runtime_config: Path | None = None
     model_catalog: Path | None = None
-    visual_config: Path | None = None
     allowed_origins: tuple[str, ...] = ()
     spawned_owner: bool = True
 
     def __post_init__(self) -> None:
-        if self.profile not in ("text", "voice", "visual") or not 0 <= self.port <= 65535:
-            raise ValueError("Invalid profile or port")
-        if self.profile == "visual" and self.visual_config is None:
-            raise ServiceError("INVALID_CONFIG", "Visual profile requires visual_config.")
+        if type(self.port) is not int or not 0 <= self.port <= 65535:
+            raise ValueError("Invalid port")
+        if self.config_path is not None and self.orchestrator_config is not None:
+            raise ValueError("Choose config_path or orchestrator_config, not both")
+        if (self.orchestrator_config is not None
+                and not isinstance(self.orchestrator_config, OrchestratorConfig)):
+            raise ValueError("orchestrator_config must be a validated OrchestratorConfig")
         if self.speaker_id is not None and self.speaker_id < 0:
             raise ValueError("speaker_id must be nonnegative")
         for origin in self.allowed_origins:
@@ -96,35 +109,12 @@ class ServiceConfig:
                 raise ValueError("Development origins must be exact loopback origins")
 
 
-class _VisualFacade(ModelOrchestrator):
-    """Visual-only facade: never construct speech/text hosts or resolve runtimes."""
-
-    def __init__(self, config: ServiceConfig, store: CachedModelStore) -> None:
-        from orchestrator.probe import probe
-        from orchestrator.visual import VisualBackend
-
-        self.store = store
-        self.shippable_only = config.shippable_only
-        self.report = probe()
-        self.gpu_lock = threading.RLock()
-        self.visual = VisualBackend(config.visual_config, shippable_only=config.shippable_only)
-        self._hosts = {}
-        self._started = False
-
-    def _visual_call(self, method: str, *args: Any, **kwargs: Any) -> Path:
-        with self.gpu_lock:
-            if self.shippable_only:
-                raise ServiceError("NOT_SHIPPABLE", "Visual generation is experimental.", 422)
-            should_stop = kwargs.get("should_stop")
-            if should_stop is not None and should_stop():
-                from orchestrator.visual import VisualCancelled
-
-                raise VisualCancelled("Visual generation cancelled")
-            return getattr(self.visual, method)(*args, **kwargs)
-
-
 class StoreWriterLock:
-    """OS-released exclusive advisory writer lock; never unlink the lock file."""
+    """Service-instance ownership only; does not lock store installation/cleanup.
+
+    ModelStore owns short-lived asset coordination. This separate file only
+    prevents two owned service instances using the same service home.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -453,7 +443,7 @@ class _Runtime:
         self.artifact_bytes = 0
         self.loop: asyncio.AbstractEventLoop
         self.facade: Any = None
-        self._visual_diagnostics: dict[str, dict[str, Any]] | None = None
+        self.model_store: ModelStore | None = None
         self.store_lock = store_lock
         self.queues = {name: asyncio.Queue(maxsize=16)
                    for name in ("text", "tts", "stt", "visual")}
@@ -503,6 +493,9 @@ class _Runtime:
                 if self.facade is not None:
                     await self.loop.run_in_executor(self.executors["text"], self.facade.stop)
                     self.facade = None
+                if self.model_store is not None:
+                    await self.loop.run_in_executor(self.executors["text"], self.model_store.close)
+                    self.model_store = None
                 if self.store_lock:
                     self.store_lock.release()
 
@@ -522,85 +515,65 @@ class _Runtime:
         if self.store_lock is None:
             self.store_lock = StoreWriterLock(root)
         self.store_lock.acquire()
-        if self.config.profile == "visual":
-            self.facade = _VisualFacade(self.config, ModelStore(root))
-            return {"probe": self.facade.report.to_dict(), "planned": {}, "actual": {}}
+        self.model_store = ModelStore(root)
         self.facade = ModelOrchestrator(
-            store=ModelStore(root), shippable_only=self.config.shippable_only,
+            self.config.config_path, config=self.config.orchestrator_config,
+            store=self.model_store,
             catalog=Catalog.default(self.config.model_catalog),
             runtimes=RuntimeCatalog.default(self.config.runtime_config),
-            visual_config=self.config.visual_config,
         )
-        # Avoid a fixed 8080 runtime port colliding with the public listener.
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as temporary:
-            temporary.bind(("127.0.0.1", 0))
-            runtime_port = temporary.getsockname()[1]
-        runtime = self.facade.runtimes.get("llama.cpp")
-        host = TextHost(
-            port=runtime_port, context=4096, startup_timeout_s=90,
-            runtime=runtime, binary_dir=runtime.cache_dir(root),
-        )
-        self.facade.text = host
-        self.facade._hosts[Modality.TEXT] = host
+        # start resolves configuration and enqueues prefetch, never warms hosts.
+        self.facade.start()
+        # Shutdown may have started before the facade was constructed.
+        if self.state == "draining":
+            self._request_provisioning_stop()
         diagnostics = {"probe": self.facade.report.to_dict(), "planned": {}, "actual": {}}
-        selected = [(Modality.TEXT, self.config.text_model)]
-        if self.config.profile == "voice":
-            if self.state == "draining":
-                raise ServiceError("CANCELLED", "Startup cancelled.", 503)
-            vad = self.facade.catalog.get("silero-vad")
-            if self.config.shippable_only and not vad.shippable:
-                raise ServiceError("NOT_SHIPPABLE", "Voice activity model is not shippable.", 422)
-            # Auxiliary CPU model, not an STT candidate. Keep the raw-file
-            # descriptor local so the cache matches Unity and ServiceClient.
-            self.facade.store.ensure(replace(vad, id=f"{vad.id}/silero_vad.onnx"))
-            selected.extend([(Modality.TTS, self.config.tts_model),
-                             (Modality.STT, self.config.stt_model)])
-        for modality, model_id in selected:
-            if self.state == "draining":
-                raise ServiceError("CANCELLED", "Startup cancelled.", 503)
-            plan = self.facade.planner.plan(
-                modality, model_id=model_id, shippable_only=self.config.shippable_only,
-            )
-            diagnostics["planned"][modality.value] = {
-                "model_id": plan.model.id, "reason": plan.reason,
-                "quality": plan.model.quality, "shippable": plan.model.shippable,
-            }
-            self.loop.call_soon_threadsafe(self._set_diagnostics, json.loads(encode(diagnostics)))
-            self.facade.ensure_model(modality, model_id=plan.model.id)
-            actual = {"model_id": self.facade._hosts[modality].loaded_model_id}
-            if modality is Modality.TTS:
-                if self.config.speaker_id is not None:
-                    if self.config.speaker_id >= self.facade.tts.num_speakers:
-                        raise ServiceError("INVALID_CONFIG", "Speaker ID is outside model range.")
-                    self.facade.tts.speaker_id = self.config.speaker_id
-                actual.update(sample_rate=self.facade.tts.sample_rate,
-                              speaker_id=self.facade.tts.speaker_id)
-            if modality is Modality.STT:
-                actual.update(sample_rate=self.facade.stt.sample_rate,
-                              partials=self.facade.stt.is_streaming)
-                # This verified API handles *online* blocks only. Offline models
-                # require the host's existing in-memory offline decode adapter.
-                parameters = inspect.signature(self.facade.stt.transcribe_samples).parameters
-                if "blocks" not in parameters or "rate" not in parameters:
-                    raise ServiceError("HOST_API_UNSUPPORTED", "Unsupported STT adapter.", 503)
-            diagnostics["actual"][modality.value] = actual
+        for capability, pipeline in self.facade.resolved.selections.items():
+            kind = {"agentic": "text", "animation": "animate_3d"}.get(capability, capability)
+            diagnostics["planned"][kind] = {"pipeline_id": pipeline.id}
         return diagnostics
 
     def _set_diagnostics(self, diagnostics: dict[str, Any]) -> None:
         self.diagnostics = diagnostics
+
+    @staticmethod
+    def service_error(exc: Exception, *, startup: bool = False) -> ServiceError:
+        if isinstance(exc, ServiceError):
+            return exc
+        # Only typed configuration/resource failures cross this boundary. Native
+        # exceptions may contain credentials, prompts or filesystem paths.
+        from orchestrator.errors import OrchestratorError
+        from orchestrator.provisioning import ProvisioningFailed
+
+        if isinstance(exc, (ConfigurationError, OrchestratorError, ProvisioningFailed)):
+            source = exc.error if isinstance(exc, ProvisioningFailed) else exc
+            code = getattr(source, "code", "INVALID_CONFIG" if startup else "HOST_FAILED")
+            if (isinstance(code, str) and 0 < len(code) <= 80
+                    and all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for c in code)):
+                details = {}
+                for name in ("capability", "asset_id", "required_bytes", "free_bytes", "reclaimable_bytes",
+                             "required_gib", "available_gib", "resource", "reasons"):
+                    value = getattr(source, name, None)
+                    if value is not None:
+                        details[name] = value
+                try:
+                    encode(details, 8192)
+                except ServiceError:
+                    details = {}
+                return _IntegrationError(code, 503 if not startup else 422, details,
+                                         retryable=getattr(source, "retryable", False) is True)
+        return ServiceError("STARTUP_FAILED" if startup else "HOST_FAILED",
+                            "Local orchestrator failed.", 503 if startup else 500)
 
     async def load_profile(self) -> None:
         native = self.native_call("text", self._load_profile)
         try:
             diagnostics = await asyncio.shield(native)
             self.diagnostics = diagnostics
-            native = self.native_call("visual", self._inspect_visual_availability)
-            self._visual_diagnostics = await asyncio.shield(native)
             if self.state == "starting":
                 self.state = "ready"
         except Exception as exc:
-            error = (exc if isinstance(exc, ServiceError) else
-                     ServiceError("STARTUP_FAILED", "Selected profile could not be loaded.", 503))
+            error = self.service_error(exc, startup=True)
             self.startup_error = error.body()["error"]
             if self.state == "starting":
                 self.state = "failed"
@@ -624,23 +597,48 @@ class _Runtime:
             raise
 
     def capabilities(self) -> dict[str, Any]:
+        # Snapshot-only API: the orchestrator must not probe or touch disk here.
+        snapshot = self.facade.capabilities() if self.state == "ready" else {}
+        # Provisioning adapters can retain native exception prose (paths/URLs).
+        # Copy before redacting so diagnostics never mutate the facade snapshot.
+        def public_snapshot(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {key: ("Configured dependency could not complete."
+                              if key == "message" else public_snapshot(item))
+                        for key, item in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [public_snapshot(item) for item in value]
+            return value
+
+        snapshot = public_snapshot(snapshot)
+        states = snapshot.get("capabilities", {})
         kinds: dict[str, Any] = {}
-        for kind in ("text", "tts", "stt"):
-            lane = kind
-            supported = (self.config.profile == "voice"
-                         or lane == "text" and self.config.profile == "text")
-            status = "unsupported" if not supported else (
-                "ready" if self.state == "ready" else
-                "unprovisioned" if self.startup_error and
-                self.startup_error["code"] == "MODEL_NOT_PROVISIONED" else
-                "warming" if self.state == "starting" else "unavailable"
-            )
-            kinds[kind] = {"state": status, **self.diagnostics["actual"].get(lane, {})}
-        kinds.update(self.visual_availability())
+        for kind in ("text", "tts", "stt", *VISUAL_KINDS):
+            capability = {"text": "agentic", "animate_3d": "animation"}.get(kind, kind)
+            diagnostic = states.get(capability, {})
+            host = getattr(self.facade, kind, None) if self.state == "ready" else None
+            loaded = bool(host is not None and getattr(host, "loaded_model_id", None))
+            if kind in VISUAL_KINDS:
+                # Cached subprocess workers have no warm in-process model. Their
+                # availability is checked by provisioning, never on this event loop.
+                loaded = False
+                if diagnostic.get("reasons"):
+                    diagnostic = {**diagnostic, "reasons": [
+                        "Cached visual deployment is missing or invalid; check local deployment metadata."
+                    ]}
+            kinds[kind] = {
+                "state": "queued" if self.state == "starting" else (
+                    "unsupported"),
+                "loaded": loaded, "warm": loaded,
+                **self.diagnostics["planned"].get(kind, {}),
+                **diagnostic, **self.diagnostics["actual"].get(kind, {}),
+            }
         return {
             "service_instance_id": self.instance_id, "protocol_version": PROTOCOL_VERSION,
-            "profile": self.config.profile, "state": self.state, "cached_only": False,
-            "shippable_only": self.config.shippable_only, "portfolio_revision": 1,
+            "state": self.state, "cached_only": False, "portfolio_revision": 1,
+            "config": self.facade.config.to_dict() if self.state == "ready" else None,
+            "resolved": self.facade.resolved.to_dict() if self.state == "ready" else None,
+            "provisioning": snapshot.get("provisioning", {}),
             "kinds": kinds, **self.diagnostics,
             "limits": {
                 "sessions": 4, "queued_active_jobs": 16, "retained_jobs": 256,
@@ -654,54 +652,16 @@ class _Runtime:
             "features": {"client_tools": True, "response_schema": True,
                          "binary_websocket": False, "history": False,
                          "delivery_reconciliation": False, "provisioning": True,
-                         "joint_resource_admission": False},
+                         "joint_resource_admission": True},
             "startup_error": self.startup_error,
         }
 
     def visual_availability(self) -> dict[str, dict[str, Any]]:
-        """Return startup diagnostics without filesystem or Git checks on the loop."""
-        if (self._visual_diagnostics is not None and not self.config.shippable_only
-                and self.config.visual_config is not None):
-            return {kind: dict(diagnostic) for kind, diagnostic in self._visual_diagnostics.items()}
-        reason = ("Experimental visual generation is not shippable."
-                  if self.config.shippable_only else
-                  "Visual configuration is not configured."
-                  if self.config.visual_config is None else
-                  "Visual deployment has not been inspected.")
-        return {kind: {"state": "unavailable", "experimental": True, "reason": reason}
-                for kind in VISUAL_KINDS}
-
-    def _inspect_visual_availability(self) -> dict[str, dict[str, Any]]:
-        """Inspect once in a startup worker; missing workers do not fail text startup."""
-        status: dict[str, Any] = {"state": "unavailable", "experimental": True}
-        if self.config.shippable_only:
-            status["reason"] = "Experimental visual generation is not shippable."
-        elif self.config.visual_config is None:
-            status["reason"] = "Visual configuration is not configured."
-        else:
-            visual = getattr(self.facade, "visual", None)
-            if visual is not None:
-                try:
-                    available = visual.availability()
-                    if isinstance(available, dict):
-                        result = {}
-                        for kind in VISUAL_KINDS:
-                            diagnostic = available.get(kind, {})
-                            if not isinstance(diagnostic, dict):
-                                diagnostic = {}
-                            ready = (diagnostic.get("available") is True
-                                     or diagnostic.get("state") == "ready")
-                            result[kind] = {**status, **diagnostic,
-                                            "state": "ready" if ready else "unavailable"}
-                        return result
-                except Exception:
-                    pass
-            status["reason"] = "Visual deployment is unavailable."
-        return {kind: dict(status) for kind in VISUAL_KINDS}
+        return {kind: self.capabilities()["kinds"][kind] for kind in VISUAL_KINDS}
 
     def require_ready(self) -> None:
         if self.state != "ready":
-            raise ServiceError("NOT_READY", "The configured profile is not ready.", 503)
+            raise ServiceError("NOT_READY", "Startup configuration is not resolved.", 503)
 
     def get_session(self, identifier: str) -> _Session:
         session = self.sessions.get(uuid_string(identifier))
@@ -720,7 +680,8 @@ class _Runtime:
         snapshot = {
             "v": PROTOCOL_VERSION, "protocol_version": PROTOCOL_VERSION,
             "service_instance_id": self.instance_id, **job.snapshot(),
-            "selected_model": self.diagnostics["actual"].get(job.spec.kind),
+            "selected_model": self.diagnostics["actual"].get(job.spec.kind)
+            or self.diagnostics["planned"].get(job.spec.kind),
         }
         snapshot.update(changes)
         encode(snapshot)
@@ -807,16 +768,10 @@ class _Runtime:
                 return prior
         visual = spec.kind in VISUAL_KINDS
         lane = "visual" if visual else spec.kind
-        if not visual and (
-            self.config.profile == "visual"
-            or (lane != "text" and self.config.profile != "voice")
+        if self.capabilities()["kinds"][spec.kind]["state"] in (
+            "unsupported", "disabled", "unavailable",
         ):
-            raise ServiceError("UNSUPPORTED_KIND", "Kind is not supported by this profile.")
-        if visual:
-            if self.config.shippable_only:
-                raise ServiceError("NOT_SHIPPABLE", "Visual generation is experimental.", 422)
-            if self.visual_availability()[spec.kind]["state"] != "ready":
-                raise ServiceError("VISUAL_UNAVAILABLE", "Visual deployment is unavailable.", 503)
+            raise ServiceError("UNSUPPORTED_KIND", "Capability is not enabled.")
         session = self.get_session(spec.session_id) if spec.session_id else None
         if spec.json_schema is not None and session and session.tools:
             raise ServiceError("INVALID_SPEC", "Tools and response schemas cannot be combined.")
@@ -991,18 +946,32 @@ class _Runtime:
         await connection.emit("text.delta", {"text": text}, job)
 
     def infer(self, job: _Job) -> Any:
-        # The facade owns the reentrant GPU lock shared by in-process calls.
-        # Legacy offline fake text facades have no native resource to serialize.
-        lock = (getattr(self.facade, "_gpu_lock",
-                getattr(self.facade, "gpu_lock", nullcontext()))
-                if job.spec.kind == "text" or job.spec.kind in VISUAL_KINDS else nullcontext())
-        with lock:
+        # Blocking demand promotion/installation runs only on this lane's executor.
+        # Never hold the inference GPU lock while waiting for provisioning.
+        if job.should_stop():
+            return None
+        if job.spec.kind in VISUAL_KINDS:
+            return self._infer(job)
+        capability = "agentic" if job.spec.kind == "text" else job.spec.kind
+        # Direct host calls must retain admission/load leases through the entire
+        # inference, not merely ensure_model(). Staged requests can otherwise
+        # unload another lane's host between its load and native invocation.
+        with self.facade.request(capability):
             if job.should_stop():
                 return None
-            if (job.spec.kind == "text" and hasattr(self.facade, "ensure_model")
-                    and not self.facade.text.loaded_model_id):
-                selected = self.diagnostics["actual"].get("text", {}).get("model_id")
-                self.facade.ensure_model(Modality.TEXT, model_id=selected or self.config.text_model)
+            host = getattr(self.facade, job.spec.kind)
+            actual = {"model_id": host.loaded_model_id}
+            if job.spec.kind == "tts":
+                if self.config.speaker_id is not None:
+                    if self.config.speaker_id >= host.num_speakers:
+                        raise ServiceError("INVALID_CONFIG", "Speaker ID is outside model range.")
+                    host.speaker_id = self.config.speaker_id
+                actual.update(sample_rate=host.sample_rate, speaker_id=host.speaker_id)
+            elif job.spec.kind == "stt":
+                actual.update(sample_rate=host.sample_rate, partials=host.is_streaming)
+            self.loop.call_soon_threadsafe(
+                self.diagnostics["actual"].__setitem__, job.spec.kind, actual,
+            )
             return self._infer(job)
 
     def _infer_visual(self, job: _Job) -> tuple[bytes, str]:
@@ -1197,8 +1166,7 @@ class _Runtime:
                     if not isinstance(exc, ServiceError):
                         log.exception("Local inference failed: kind=%s job=%s", job.spec.kind, job.id)
                     if job.state not in TERMINAL:
-                        error = (exc if isinstance(exc, ServiceError) else
-                                 ServiceError("HOST_FAILED", "Local inference failed.", 500))
+                        error = self.service_error(exc)
                         job.state = "failed"
                         # Do not let an invalid partial result poison every GET.
                         try:
@@ -1250,12 +1218,21 @@ class _Runtime:
                             self.cancel_job(job)
                     self.sessions.pop(identifier, None)
 
+    def _request_provisioning_stop(self) -> None:
+        """Unblock dependency waiters without using an occupied lane executor."""
+        coordinator = getattr(self.facade, "provisioning", None)
+        if coordinator is not None:
+            coordinator.request_stop()
+
     def begin_shutdown(self) -> None:
         if self.state in ("draining", "stopped"):
             return
         self.state = "draining"
         for job in self.jobs.values():
             self.cancel_job(job)
+        # Lane natives can be blocked in provisioning Future.result(). Signal
+        # first; facade.stop() joins adapters and releases leases only after drain.
+        self._request_provisioning_stop()
 
     async def stop(self) -> None:
         if self.shutdown_task is None:
@@ -1358,7 +1335,8 @@ def create_app(
 
     @app.get("/v1/health/live")
     async def live() -> dict[str, Any]:
-        return {"service_instance_id": runtime.instance_id, "protocol_version": PROTOCOL_VERSION}
+        return {"service_instance_id": runtime.instance_id, "protocol_version": PROTOCOL_VERSION,
+            "state": runtime.state, "live": True}
 
     @app.get("/v1/health/ready")
     async def ready() -> Any:
@@ -1561,17 +1539,12 @@ def create_app(
 
 def main(argv: list[str] | None = None) -> int:
     """Bind loopback, emit the sole bootstrap stdout line, then serve."""
-    parser = argparse.ArgumentParser(description="EchoCradle cached-only local service")
+    parser = argparse.ArgumentParser(description="EchoCradle configured local service")
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--profile", choices=("text", "voice", "visual"), default="text")
-    parser.add_argument("--shippable-only", action="store_true")
-    parser.add_argument("--text-model")
-    parser.add_argument("--tts-model")
-    parser.add_argument("--stt-model")
+    parser.add_argument("--config-path", type=Path)
     parser.add_argument("--speaker-id", type=int)
     parser.add_argument("--runtime-config", type=Path)
     parser.add_argument("--model-catalog", type=Path)
-    parser.add_argument("--visual-config", type=Path)
     args = parser.parse_args(argv)
     bootstrap = sys.stdout
     # All dependency/native prints and uvicorn/access logs go to stderr.
