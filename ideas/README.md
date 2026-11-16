@@ -24,6 +24,9 @@ which is where we validate *how* to build it.
 
 ## Suggested documents
 
+For the layered, end-to-end RPG proposal, start with
+[`model-orchestrator/game_idea/README.md`](model-orchestrator/game_idea/README.md).
+
 | File | Covers |
 | --- | --- |
 | `vision.md` | High-level pitch, pillars, target experience, non-goals |

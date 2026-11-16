@@ -368,7 +368,7 @@ namespace EchoCradle.Orchestration
             int deadlineMs, Action<string> onDelta, CancellationToken token)
         {
             if (messages == null || messages.Count == 0 || messages.Count > 64 || maxTokens < 1 ||
-                maxTokens > 512 || float.IsNaN(temperature) || float.IsInfinity(temperature) ||
+                maxTokens > 1536 || float.IsNaN(temperature) || float.IsInfinity(temperature) ||
                 temperature < 0 || temperature > 2 || deadlineMs < 1000 || deadlineMs > 120000)
                 throw new OrchestratorException("INVALID_TEXT");
             foreach (JToken item in messages)

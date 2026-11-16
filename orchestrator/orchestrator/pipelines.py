@@ -354,11 +354,12 @@ class PipelineCatalog:
                     "and distribution boundary obligations unresolved (also affects STT)",
                 ))
             for device in (("cuda",) if text else ("cpu",)):
+                cuda_ram = min(model.ram_gb, 2.0) if text and device == "cuda" else model.ram_gb
                 entries.append(PipelineDescriptor(
                     id=f"{model.id}:{device}", capability=capability,
                     model_ids=(model.id,), asset_ids=assets,
                     peak_vram_gib=model.vram_gb if device == "cuda" else 0.0,
-                    resident_vram_gib=None, peak_ram_gib=model.ram_gb,
+                    resident_vram_gib=None, peak_ram_gib=cuda_ram,
                     quality=model.quality, devices=(device,),
                     adapter="llama.cpp" if text else "sherpa-onnx",
                     stack_complete=False, audit_warnings=tuple(dict.fromkeys(warnings)),
@@ -373,6 +374,7 @@ class PipelineCatalog:
         # Discover trusted local metadata only. Never construct a backend/host or
         # claim that these cached-only stacks can be automatically installed.
         from .visual_deployment import VISUAL_PIPELINES, visual_config_path
+        from .visual_placeholder import PLACEHOLDER_PIPELINES
 
         deployment = visual_config_path()
         for capability, peak_vram, peak_ram in (
@@ -393,5 +395,18 @@ class PipelineCatalog:
                 workload_limits={"resource_profile": "provisional, unmeasured"},
                 adapter_options={"deployment_config": str(deployment)},
                 label=f"{VISUAL_PIPELINES[capability]} (cached visual worker)",
+            ))
+            entries.append(PipelineDescriptor(
+                id=PLACEHOLDER_PIPELINES[capability], capability=capability,
+                model_ids=(), asset_ids=(f"placeholder:{capability}",),
+                peak_vram_gib=0.0, resident_vram_gib=0.0,
+                peak_ram_gib=0.05, resident_ram_gib=0.0,
+                quality=0.25, devices=("cpu",), adapter="visual-placeholder",
+                audit_warnings=(
+                    "Deterministic CPU placeholder asset generator (colored labeled boxes)",
+                ),
+                workload_limits={"resource_profile": "placeholder-cpu"},
+                adapter_options={"placeholder": True},
+                label=f"{PLACEHOLDER_PIPELINES[capability]} (labeled box placeholder)",
             ))
         return cls(entries, capabilities=dict.fromkeys(CAPABILITIES, True))

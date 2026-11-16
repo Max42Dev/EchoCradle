@@ -562,6 +562,9 @@ class TextHost:
             # for native tool calling and for reasoning models to behave.
             "--jinja",
         ]
+        if self.n_gpu_layers > 0:
+            # Full GPU offload copies weights to VRAM; skip redundant RAM mmap pages.
+            cmd.extend(["--load-mode", "none"])
         if self.main_gpu is not None:
             # A resolved portfolio belongs to ONE device, never pooled GPUs.
             cmd.extend(["--split-mode", "none", "--main-gpu", str(self.main_gpu)])

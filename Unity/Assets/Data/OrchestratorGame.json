@@ -1,0 +1,33 @@
+{
+    "schema_version": 1,
+    "resources": {
+        "device": "auto",
+        "game_vram_reserve_gib": 4.0,
+        "game_ram_reserve_gib": 0.0,
+        "vram_safety_margin_fraction": 0.1,
+        "residency": "staged"
+    },
+    "pipelines": {
+        "agentic": "granite-4.2-8b-q4km:cuda",
+        "tts": "kokoro-en-v0_19:cpu",
+        "stt": "sensevoice-small:cpu",
+        "image": "placeholder-image:cpu",
+        "image_to_3d": "placeholder-box:cpu",
+        "animation": "placeholder-motion:cpu"
+    },
+    "storage": {
+        "min_free_gib": 2.0,
+        "evict_unselected": false
+    },
+    "provisioning": {
+        "startup_prefetch": true,
+        "priority": [
+            "agentic",
+            "tts",
+            "stt",
+            "image",
+            "image_to_3d",
+            "animation"
+        ]
+    }
+}

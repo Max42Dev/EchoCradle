@@ -350,7 +350,7 @@ public sealed class VisualTransportTests
                             media = Fault == "media" ? "application/octet-stream" : (string)Spec["kind"] == "image" ? "image/png" : "model/gltf-binary";
                             extra = "X-Content-SHA256: " + (Fault == "header" ? "wrong" : Digest(raw)) + "\r\n";
                         }
-                        if (Fault == "identity" && path == "/v1/health/live") result["service_instance_id"] = Guid.NewGuid().ToString("D");
+                        if (Fault == "identity" && path == "/v1/health/live" && Spec != null) result["service_instance_id"] = Guid.NewGuid().ToString("D");
                         raw = raw ?? Encoding.UTF8.GetBytes(result.ToString(Newtonsoft.Json.Formatting.None));
                         byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + " Response\r\nConnection: close\r\nContent-Type: " + media +
                             "\r\nContent-Length: " + raw.Length + "\r\n" + extra + "\r\n");

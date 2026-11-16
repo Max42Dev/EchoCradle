@@ -63,6 +63,18 @@ class ModelStore:
     def path_for(self, model: ModelDescriptor) -> Path:
         return self.storage._path(model.id)
 
+    def _single_file_candidate(self, model: ModelDescriptor) -> Path | None:
+        target = self.path_for(model)
+        if target.is_file():
+            return target
+        if target.is_dir():
+            filename = Path(model.url).name
+            if filename:
+                nested = target / filename
+                if nested.is_file():
+                    return nested
+        return None
+
     def is_installed(self, model: ModelDescriptor) -> bool:
         """True when the model's required files are all present."""
         target = self.path_for(model)
@@ -76,12 +88,13 @@ class ModelStore:
             if Path(name).is_absolute() or ".." in Path(name).parts:
                 raise ModelDownloadError(f"{model.id}: unsafe required file path")
         if model.single_file:
-            if not target.is_file() or target.stat().st_size <= 0:
+            candidate = self._single_file_candidate(model)
+            if candidate is None or candidate.stat().st_size <= 0:
                 return False
-            if model.size_bytes is not None and target.stat().st_size != model.size_bytes:
+            if model.size_bytes is not None and candidate.stat().st_size != model.size_bytes:
                 return False
             if model.sha256 is not None:
-                with target.open("rb") as handle:
+                with candidate.open("rb") as handle:
                     if hashlib.file_digest(handle, "sha256").hexdigest() != model.sha256:
                         return False
             return True
@@ -96,7 +109,8 @@ class ModelStore:
         if not self.is_installed(model):
             return None
         self.storage.touch(model.id)
-        return InstalledModel(model, self.path_for(model))
+        resolved = self._single_file_candidate(model) if model.single_file else self.path_for(model)
+        return InstalledModel(model, resolved or self.path_for(model))
 
     def ensure(
         self,

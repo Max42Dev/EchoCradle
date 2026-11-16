@@ -646,7 +646,7 @@ class _Runtime:
                 "pcm_upload_bytes": PCM_LIMIT, "artifact_bytes": ARTIFACT_LIMIT,
                 "visual_upload_bytes": VISUAL_LIMIT,
                 "artifact_count": 256, "ttl_seconds": TTL_SECONDS,
-                "max_tokens": 512, "tts_characters": 300, "tts_seconds": 20,
+                "max_tokens": 1536, "tts_characters": 300, "tts_seconds": 20,
             },
             "pcm": {"format": "pcm_s16le", "channels": 1, "input_sample_rate": 16000},
             "features": {"client_tools": True, "response_schema": True,

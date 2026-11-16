@@ -1,0 +1,313 @@
+using System;
+using System.Collections.Generic;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
+
+namespace EchoCradle.Rpg
+{
+    public sealed class CampaignData
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string SaveId { get; set; } = "";
+        public uint Seed { get; set; }
+        public int TimelineEpoch { get; set; } = 1;
+        public int Revision { get; set; } = 1;
+        public long WorldMinutes { get; set; } = 480; // 08:00 Day 1
+        public string PlayerName { get; set; } = "";
+        public string CompanionName { get; set; } = "Echo";
+        public string WorldTheme { get; set; } = "";
+        public string Tone { get; set; } = "grounded adventure";
+        public string Premise { get; set; } = "";
+        public string PlayerConcept { get; set; } = "";
+        public string CurrentRegionId { get; set; } = "";
+        public string PlayerEntityId { get; set; } = "player.main";
+        public int DirectorEventCursor { get; set; }
+        public string CreatedUtc { get; set; } = "";
+        public string UpdatedUtc { get; set; } = "";
+    }
+
+    public sealed class RulesManifest
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string ManifestId { get; set; } = "manifest.main";
+        public int Revision { get; set; } = 1;
+        public List<AttributeDefinition> Attributes { get; set; } = new List<AttributeDefinition>();
+        public List<SkillDefinition> Skills { get; set; } = new List<SkillDefinition>();
+        public List<ResourceDefinition> Resources { get; set; } = new List<ResourceDefinition>();
+        public Dictionary<string, string> Aliases { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public sealed class AttributeDefinition
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+    }
+
+    public sealed class SkillDefinition
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string GoverningAttributeId { get; set; } = "";
+        public List<string> ActionTags { get; set; } = new List<string>();
+        public bool AllowUntrained { get; set; } = true;
+    }
+
+    [JsonConverter(typeof(StringEnumConverter))]
+    public enum RecoveryProfile
+    {
+        Rest,
+        Supply,
+        Event
+    }
+
+    public sealed class ResourceDefinition
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string GoverningAttributeId { get; set; } = "";
+        public bool IsIntegrity { get; set; }
+        public RecoveryProfile Recovery { get; set; } = RecoveryProfile.Rest;
+    }
+
+    [JsonConverter(typeof(StringEnumConverter))]
+    public enum EntityKind
+    {
+        Player,
+        Npc,
+        Monster
+    }
+
+    public sealed class Vec3Data
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Z { get; set; }
+
+        public Vec3Data() { }
+
+        public Vec3Data(float x, float y, float z)
+        {
+            X = x;
+            Y = y;
+            Z = z;
+        }
+    }
+
+    public sealed class ColorRgbData
+    {
+        public float R { get; set; } = 0.5f;
+        public float G { get; set; } = 0.6f;
+        public float B { get; set; } = 0.7f;
+
+        public ColorRgbData() { }
+
+        public ColorRgbData(float r, float g, float b)
+        {
+            R = r;
+            G = g;
+            B = b;
+        }
+    }
+
+    public sealed class SkillState
+    {
+        public bool Discovered { get; set; }
+        public bool Available { get; set; }
+        public string AccessEvidence { get; set; } = "";
+        public int Rank { get; set; }
+        public bool Usable { get; set; } = true;
+        public int PracticeAttempts { get; set; }
+        public List<string> PracticeEpisodes { get; set; } = new List<string>();
+        public int InstructionHoursSinceRank { get; set; }
+        public bool MilestoneSinceRank { get; set; }
+    }
+
+    public sealed class ResourcePoolState
+    {
+        public int Current { get; set; }
+        public int Maximum { get; set; }
+        public long LastShortRestMinute { get; set; } = -10000;
+        public long LastFullRestMinute { get; set; } = -10000;
+    }
+
+    public sealed class ProgressionState
+    {
+        public int Level { get; set; } = 1;
+        public int Xp { get; set; }
+        public int AttributePoints { get; set; }
+        public int LearningPoints { get; set; }
+        public Dictionary<string, int> Attributes { get; set; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, SkillState> Skills { get; set; } = new Dictionary<string, SkillState>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, ResourcePoolState> Resources { get; set; } = new Dictionary<string, ResourcePoolState>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public sealed class RelationshipState
+    {
+        public int Trust { get; set; }
+        public int Fear { get; set; }
+        public string Note { get; set; } = "";
+    }
+
+    public sealed class CharacterRecord
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string Id { get; set; } = "";
+        public int Revision { get; set; } = 1;
+        public EntityKind Kind { get; set; } = EntityKind.Npc;
+        public string Name { get; set; } = "";
+        public string Role { get; set; } = "";
+        public string Description { get; set; } = "";
+        public List<string> Personality { get; set; } = new List<string>();
+        public List<string> Goals { get; set; } = new List<string>();
+        public string Mood { get; set; } = "calm";
+        public bool IsHostile { get; set; }
+        public bool IsDefeated { get; set; }
+        public string RegionId { get; set; } = "";
+        public Vec3Data Position { get; set; } = new Vec3Data(0f, 0f, 0f);
+        public Vec3Data Scale { get; set; } = new Vec3Data(0.9f, 1.8f, 0.7f);
+        public ColorRgbData Color { get; set; } = new ColorRgbData(0.35f, 0.65f, 0.85f);
+        public List<string> InventoryItemIds { get; set; } = new List<string>();
+        public Dictionary<string, RelationshipState> Relationships { get; set; } = new Dictionary<string, RelationshipState>(StringComparer.OrdinalIgnoreCase);
+        public ProgressionState Progression { get; set; } = new ProgressionState();
+    }
+
+    public sealed class KnowledgeEntry
+    {
+        public string EventId { get; set; } = "";
+        public long WorldMinute { get; set; }
+        public string Source { get; set; } = "witnessed";
+        public string Summary { get; set; } = "";
+        public bool IsBelief { get; set; }
+    }
+
+    public sealed class CharacterKnowledge
+    {
+        public string CharacterId { get; set; } = "";
+        public List<KnowledgeEntry> Entries { get; set; } = new List<KnowledgeEntry>();
+    }
+
+    public sealed class ItemRecord
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public List<string> Tags { get; set; } = new List<string>();
+        public int CheckModifier { get; set; }
+        public bool Consumable { get; set; }
+        public int RestoreAmount { get; set; }
+        public string RestoreResourceId { get; set; } = "";
+        public string OwnerEntityId { get; set; } = ""; // empty if lying in region
+        public string RegionId { get; set; } = "";
+        public Vec3Data Position { get; set; } = new Vec3Data();
+        public ColorRgbData Color { get; set; } = new ColorRgbData(0.85f, 0.72f, 0.25f);
+    }
+
+    public sealed class PropRecord
+    {
+        public string Id { get; set; } = "";
+        public string Label { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string InteractionHint { get; set; } = "";
+        public string LinkedSkillId { get; set; } = "";
+        public int Difficulty { get; set; } = 10;
+        public bool IsSolid { get; set; } = true;
+        public bool IsResolved { get; set; }
+        public Vec3Data Position { get; set; } = new Vec3Data();
+        public Vec3Data Scale { get; set; } = new Vec3Data(1.5f, 1.5f, 1.5f);
+        public ColorRgbData Color { get; set; } = new ColorRgbData(0.5f, 0.5f, 0.55f);
+    }
+
+    public sealed class RegionExit
+    {
+        public string ExitId { get; set; } = "";
+        public string Label { get; set; } = "";
+        public string Direction { get; set; } = "north"; // north, south, east, west
+        public string TargetRegionId { get; set; } = "";
+        public string TargetConcept { get; set; } = "";
+        public bool IsLocked { get; set; }
+        public string UnlockTagOrItemId { get; set; } = "";
+        public Vec3Data Position { get; set; } = new Vec3Data();
+    }
+
+    public sealed class RegionRecord
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string Id { get; set; } = "";
+        public int Revision { get; set; } = 1;
+        public uint Seed { get; set; }
+        public string Name { get; set; } = "";
+        public string Summary { get; set; } = "";
+        public string BiomeStyle { get; set; } = "";
+        public float Width { get; set; } = 32f;
+        public float Depth { get; set; } = 32f;
+        public ColorRgbData GroundColor { get; set; } = new ColorRgbData(0.24f, 0.28f, 0.24f);
+        public ColorRgbData SkyColor { get; set; } = new ColorRgbData(0.14f, 0.18f, 0.26f);
+        public Vec3Data SpawnPoint { get; set; } = new Vec3Data(0f, 0f, -8f);
+        public List<PropRecord> Props { get; set; } = new List<PropRecord>();
+        public List<RegionExit> Exits { get; set; } = new List<RegionExit>();
+    }
+
+    [JsonConverter(typeof(StringEnumConverter))]
+    public enum SituationStatus
+    {
+        Proposed,
+        Active,
+        Changed,
+        Resolved,
+        Abandoned
+    }
+
+    public sealed class SituationRecord
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string Id { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string RegionId { get; set; } = "";
+        public SituationStatus Status { get; set; } = SituationStatus.Active;
+        public List<string> ParticipantIds { get; set; } = new List<string>();
+        public List<string> Clues { get; set; } = new List<string>();
+        public string Stakes { get; set; } = "";
+        public string ResolutionSummary { get; set; } = "";
+    }
+
+    public sealed class EpisodeRecord
+    {
+        public string Id { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Fingerprint { get; set; } = "";
+        public string SituationId { get; set; } = "";
+        public long OpenedMinute { get; set; }
+        public long ClosedMinute { get; set; } = -1;
+        public bool IsClosed { get; set; }
+        public HashSet<string> Contributors { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> ObjectiveContributors { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> DiscoveryContributors { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public sealed class DurableEvent
+    {
+        public int Sequence { get; set; }
+        public string Id { get; set; } = "";
+        public long WorldMinute { get; set; }
+        public string Kind { get; set; } = "";
+        public string RegionId { get; set; } = "";
+        public string ActorId { get; set; } = "";
+        public string TargetId { get; set; } = "";
+        public string Summary { get; set; } = "";
+        public bool RevealableToPlayer { get; set; } = true;
+        public List<string> WitnessIds { get; set; } = new List<string>();
+    }
+
+    public sealed class ActionLedgerEntry
+    {
+        public string ActionKey { get; set; } = "";
+        public string RequestDigest { get; set; } = "";
+        public string ResultJson { get; set; } = "";
+        public int CommittedRevision { get; set; }
+    }
+}

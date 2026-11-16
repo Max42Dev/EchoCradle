@@ -143,19 +143,27 @@ class ModelOrchestrator:
         hosts = dict(hosts)
         self.visual = None
         self._visual_hosts: dict[str, VisualHost] = {}
-        backends = {}
+        backends: dict[str | None, Any] = {}
+        placeholder_backend: Any = None
         for role, stage in VISUAL_STAGES.items():
             if role not in selections:
                 continue
             pipeline = selections[role]
-            deployment_config = pipeline.adapter_options.get("deployment_config")
-            if deployment_config is not None and (
-                not isinstance(deployment_config, str) or not deployment_config
-            ):
-                raise ConfigurationError(f"{role}: deployment_config must be a nonempty path")
-            if deployment_config not in backends:
-                backends[deployment_config] = visual_backend(deployment_config)
-            backend = backends[deployment_config]
+            if pipeline.adapter == "visual-placeholder" or pipeline.adapter_options.get("placeholder") is True:
+                if placeholder_backend is None:
+                    from orchestrator.visual_placeholder import PlaceholderVisualBackend
+
+                    placeholder_backend = PlaceholderVisualBackend()
+                backend = placeholder_backend
+            else:
+                deployment_config = pipeline.adapter_options.get("deployment_config")
+                if deployment_config is not None and (
+                    not isinstance(deployment_config, str) or not deployment_config
+                ):
+                    raise ConfigurationError(f"{role}: deployment_config must be a nonempty path")
+                if deployment_config not in backends:
+                    backends[deployment_config] = visual_backend(deployment_config)
+                backend = backends[deployment_config]
             if self.visual is None:
                 self.visual = backend
             visual_host = VisualHost(pipeline.id, stage, backend)
@@ -166,7 +174,8 @@ class ModelOrchestrator:
         visual_assets = {
             asset_id: self._visual_hosts[role].asset_adapter(asset_id)
             for role, pipeline in selections.items() if role in VISUAL_STAGES
-            for asset_id in pipeline.asset_ids if asset_id.startswith("visual:")
+            for asset_id in pipeline.asset_ids
+            if asset_id.startswith(("visual:", "placeholder:"))
         }
         adapters = asset_adapters(
             self.store, self.catalog,
@@ -262,7 +271,7 @@ class ModelOrchestrator:
             error = AdmissionError(role, code=exc.error.code, resource="dependency")
             error.retryable = exc.error.retryable
             raise error from exc
-        if role in VISUAL_STAGES:
+        if role in VISUAL_STAGES and self.resolved.selections[role].peak_vram_gib:
             with self.gpu_lock:
                 self._release_text_for_visual(role)
                 with self._admission.request(role) as host:

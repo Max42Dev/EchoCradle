@@ -287,6 +287,64 @@ namespace EchoCradle.Orchestration
             });
         }
 
+        /// <summary>
+        /// Executes a stateless grammar-constrained JSON text completion validated against
+        /// <paramref name="jsonSchema"/> on both server (Draft 2020-12) and client (strict JSON).
+        /// </summary>
+        public Task<JObject> StructuredJsonAsync(
+            JArray messages,
+            JObject jsonSchema,
+            int maxTokens = 1024,
+            float temperature = 0.65f,
+            int deadlineMs = 90000,
+            CancellationToken cancellationToken = default)
+        {
+            JArray msgCopy = messages == null ? null : (JArray)messages.DeepClone();
+            JObject schemaCopy = jsonSchema == null ? null : (JObject)jsonSchema.DeepClone();
+            return Task.Run(async () =>
+            {
+                if (msgCopy == null || msgCopy.Count == 0 || msgCopy.Count > 64 ||
+                    schemaCopy == null || (string)schemaCopy["type"] != "object" ||
+                    maxTokens < 1 || maxTokens > 1536 ||
+                    float.IsNaN(temperature) || float.IsInfinity(temperature) || temperature < 0f || temperature > 2f ||
+                    deadlineMs < 1000 || deadlineMs > 120000)
+                    throw new OrchestratorException("INVALID_TEXT");
+
+                OrchestratorWire.Encode(schemaCopy, OrchestratorWire.ToolLimit);
+                foreach (JToken node in schemaCopy.DescendantsAndSelf())
+                {
+                    if (node is JProperty property && (property.Name == "$ref" ||
+                        property.Name == "$dynamicRef" || property.Name == "$recursiveRef"))
+                        throw new OrchestratorException("INVALID_SPEC");
+                }
+                foreach (JToken item in msgCopy)
+                {
+                    if (!(item is JObject message) || message.Count != 2 ||
+                        ((string)message["role"] != "system" && (string)message["role"] != "user" &&
+                         (string)message["role"] != "assistant"))
+                        throw new OrchestratorException("INVALID_TEXT");
+                    OrchestratorWire.Text(message["content"], 16384);
+                }
+
+                using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Lifetime))
+                {
+                    JObject spec = new JObject
+                    {
+                        ["kind"] = "text",
+                        ["messages"] = msgCopy,
+                        ["json_schema"] = schemaCopy,
+                        ["max_tokens"] = maxTokens,
+                        ["temperature"] = temperature,
+                        ["deadline_ms"] = deadlineMs,
+                        ["streaming"] = false
+                    };
+                    JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
+                    string rawJson = OrchestratorWire.Text(result["text"]);
+                    return OrchestratorWire.Decode(OrchestratorWire.Utf8.GetBytes(rawJson));
+                }
+            });
+        }
+
         public async Task ResetSessionAsync(JArray tools, Func<string, JObject, JObject> toolHandler,
             CancellationToken cancellationToken = default)
         {

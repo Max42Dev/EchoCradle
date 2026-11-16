@@ -1,0 +1,513 @@
+{
+  "schema_version": 1,
+  "configuration": {
+    "schema_version": 1,
+    "resources": {
+      "game_vram_reserve_gib": 4.0,
+      "vram_safety_margin_fraction": 0.1,
+      "game_ram_reserve_gib": 0.0,
+      "device": "auto",
+      "residency": "staged"
+    },
+    "pipelines": {
+      "agentic": "granite-4.2-8b-q4km:cuda",
+      "tts": "kokoro-en-v0_19:cpu",
+      "stt": "sensevoice-small:cpu",
+      "image": "placeholder-image:cpu",
+      "image_to_3d": "placeholder-box:cpu",
+      "animation": "placeholder-motion:cpu"
+    },
+    "provisioning": {
+      "startup_prefetch": true,
+      "priority": [
+        "agentic",
+        "tts",
+        "stt",
+        "image",
+        "image_to_3d",
+        "animation"
+      ]
+    },
+    "storage": {
+      "min_free_gib": 2.0,
+      "evict_unselected": false
+    }
+  },
+  "hardware": {
+    "devices": [
+      {
+        "id": "cuda:0",
+        "total_vram_gib": 22.494140625,
+        "free_vram_gib": 21.6259765625,
+        "name": "NVIDIA L4",
+        "backend": "cuda",
+        "game_vram_used_gib": null,
+        "shared_system_memory_gib": 7.692146301269531,
+        "shared_system_memory_unknown_reason": null
+      }
+    ],
+    "available_ram_gib": 10.588504791259766,
+    "free_disk_gib": 62.91872024536133,
+    "probed_at": 1794837162.1211164,
+    "assumptions": [
+      "Legacy GB fields are binary GiB (MiB/1024 and bytes/1024**3)",
+      "Legacy total RAM, pooled free VRAM and old reserve/slack are not used",
+      "Multi-GPU free memory is a per-device reading, not a sampled minimum",
+      "Game memory attribution unavailable; conservatively subtract full game reserve",
+      "DXGI shared system memory is capacity, overlaps RAM and is never dedicated VRAM"
+    ]
+  },
+  "catalog_revision": "fe48f183e802f4fdc9ca8e588db3a6cbc007ec8647739efa011046909cc9a27a",
+  "selections": {
+    "agentic": {
+      "id": "granite-4.2-8b-q4km:cuda",
+      "label": "Granite 4.2 / granite-4.2-8b-q4km (cuda)",
+      "capability": "agentic",
+      "model_ids": [
+        "granite-4.2-8b-q4km"
+      ],
+      "asset_ids": [
+        "granite-4.2-8b-q4km",
+        "runtime:llama.cpp:b11471:win-cuda-12.4-x64"
+      ],
+      "peak_vram_gib": 7.5,
+      "resident_vram_gib": null,
+      "peak_ram_gib": 2.0,
+      "resident_ram_gib": null,
+      "quality": 0.88,
+      "devices": [
+        "cuda"
+      ],
+      "adapter": "llama.cpp",
+      "adapter_available": true,
+      "stack_complete": false,
+      "eligible": true,
+      "eligibility_reasons": [],
+      "distribution_eligible": false,
+      "audit_warnings": [
+        "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+        "Native binary closure/notice delivery not fully audited: llama.cpp, LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies"
+      ],
+      "audit_reasons": [
+        "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+        "Native binary closure/notice delivery not fully audited: llama.cpp, LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies",
+        "Complete transitive stack has not been audited",
+        "Missing exact EU/commercial/anonymous evidence: runtime:llama.cpp:b11471:win-cuda-12.4-x64"
+      ],
+      "eligibility_evidence": [
+        {
+          "asset_id": "granite-4.2-8b-q4km",
+          "revision": "93f3f6a8938ee922b784cf4e5b4203cd3428df8f",
+          "license_expression": "Apache-2.0",
+          "license_source": "https://huggingface.co/ibm-granite/granite-4.2-8b/raw/a7042144125ce5ae64f89610e8289647fc000b9a/README.md",
+          "download_source": "https://huggingface.co/ibm-granite/granite-4.2-8b-GGUF/resolve/93f3f6a8938ee922b784cf4e5b4203cd3428df8f/granite-4.2-8b-Q4_K_M.gguf",
+          "checked_at": "2026-10-25",
+          "eu_commercial": true,
+          "anonymous_download": true,
+          "notes": "Official original and GGUF cards declare Apache-2.0; original explicitly permits unrestricted commercial use and links Apache license text. No separate LICENSE file in model repo."
+        }
+      ],
+      "shared_resources": [],
+      "workload_limits": {
+        "resource_profile": "provisional, unmeasured",
+        "context": 8192
+      },
+      "adapter_options": {
+        "n_gpu_layers": 99
+      }
+    },
+    "tts": {
+      "id": "kokoro-en-v0_19:cpu",
+      "label": "Kokoro / kokoro-en-v0_19 (cpu)",
+      "capability": "tts",
+      "model_ids": [
+        "kokoro-en-v0_19"
+      ],
+      "asset_ids": [
+        "kokoro-en-v0_19",
+        "runtime:sherpa-onnx"
+      ],
+      "peak_vram_gib": 0.0,
+      "resident_vram_gib": null,
+      "peak_ram_gib": 0.8,
+      "resident_ram_gib": null,
+      "quality": 0.88,
+      "devices": [
+        "cpu"
+      ],
+      "adapter": "sherpa-onnx",
+      "adapter_available": true,
+      "stack_complete": false,
+      "eligible": true,
+      "eligibility_reasons": [],
+      "distribution_eligible": false,
+      "audit_warnings": [
+        "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+        "Exact Kokoro v0.19 voice bank, tokens and espeak-ng-data provenance/notice/source obligations incomplete",
+        "Speech extra is unpinned and not automatically provisioned: sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
+        "Published sherpa Windows build enables TTS and statically links GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source and distribution boundary obligations unresolved (also affects STT)"
+      ],
+      "audit_reasons": [
+        "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+        "Exact Kokoro v0.19 voice bank, tokens and espeak-ng-data provenance/notice/source obligations incomplete",
+        "Speech extra is unpinned and not automatically provisioned: sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
+        "Published sherpa Windows build enables TTS and statically links GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source and distribution boundary obligations unresolved (also affects STT)",
+        "Complete transitive stack has not been audited",
+        "Missing exact EU/commercial/anonymous evidence: kokoro-en-v0_19",
+        "Missing exact EU/commercial/anonymous evidence: runtime:sherpa-onnx"
+      ],
+      "eligibility_evidence": [
+        {
+          "asset_id": "kokoro-en-v0_19",
+          "revision": "github-release-asset:281054203",
+          "license_expression": "Apache-2.0 AND GPL-3.0-or-later",
+          "license_source": "https://huggingface.co/hexgrad/Kokoro-82M/raw/f3ff3571791e39611d31c381e3a41a3af07b4987/README.md",
+          "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
+          "checked_at": "2026-10-25",
+          "eu_commercial": false,
+          "anonymous_download": true,
+          "notes": "Current upstream card declares Apache weights; cached archive LICENSE is Apache. Exact v0.19 voices.bin/tokens/espeak data provenance and GPL delivery are not fully cleared. GPL is commercially usable, not an automatic prohibition."
+        }
+      ],
+      "shared_resources": [],
+      "workload_limits": {
+        "resource_profile": "provisional, unmeasured"
+      },
+      "adapter_options": {}
+    },
+    "stt": {
+      "id": "sensevoice-small:cpu",
+      "label": "SenseVoice (offline) / sensevoice-small (cpu)",
+      "capability": "stt",
+      "model_ids": [
+        "sensevoice-small"
+      ],
+      "asset_ids": [
+        "sensevoice-small",
+        "runtime:sherpa-onnx",
+        "silero-vad"
+      ],
+      "peak_vram_gib": 0.0,
+      "resident_vram_gib": null,
+      "peak_ram_gib": 1.2,
+      "resident_ram_gib": null,
+      "quality": 0.95,
+      "devices": [
+        "cpu"
+      ],
+      "adapter": "sherpa-onnx",
+      "adapter_available": true,
+      "stack_complete": false,
+      "eligible": true,
+      "eligibility_reasons": [],
+      "distribution_eligible": false,
+      "audit_warnings": [
+        "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+        "Custom FunASR weight terms and exact export provenance not commercially cleared; observed archive is 1047870769 bytes, not catalog 0.229 GiB",
+        "Speech extra is unpinned and not automatically provisioned: sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
+        "Published sherpa Windows build enables TTS and statically links GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source and distribution boundary obligations unresolved (also affects STT)"
+      ],
+      "audit_reasons": [
+        "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+        "Custom FunASR weight terms and exact export provenance not commercially cleared; observed archive is 1047870769 bytes, not catalog 0.229 GiB",
+        "Speech extra is unpinned and not automatically provisioned: sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
+        "Published sherpa Windows build enables TTS and statically links GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source and distribution boundary obligations unresolved (also affects STT)",
+        "Complete transitive stack has not been audited",
+        "Missing exact EU/commercial/anonymous evidence: sensevoice-small",
+        "Missing exact EU/commercial/anonymous evidence: runtime:sherpa-onnx",
+        "Missing exact EU/commercial/anonymous evidence: silero-vad"
+      ],
+      "eligibility_evidence": [
+        {
+          "asset_id": "sensevoice-small",
+          "revision": "github-release-asset:180359379",
+          "license_expression": "LicenseRef-FunASR-Model",
+          "license_source": "https://raw.githubusercontent.com/modelscope/FunASR/fbbfe01800a8c4c9103cb2150fb1a5d06cc64758/MODEL_LICENSE",
+          "download_source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2",
+          "checked_at": "2026-10-25",
+          "eu_commercial": false,
+          "anonymous_download": true,
+          "notes": "Upstream model card at 3847d57b6bdf2dd8875cb1508d2af43d80a16bf7 points to custom FunASR model license. Current grant permits use/copy/modify/share but includes conduct-based termination; exact exported checkpoint license applicability remains uncleared. Not called Apache or categorically noncommercial."
+        }
+      ],
+      "shared_resources": [],
+      "workload_limits": {
+        "resource_profile": "provisional, unmeasured"
+      },
+      "adapter_options": {}
+    },
+    "image": {
+      "id": "placeholder-image:cpu",
+      "label": "placeholder-image:cpu (labeled box placeholder)",
+      "capability": "image",
+      "model_ids": [],
+      "asset_ids": [
+        "placeholder:image"
+      ],
+      "peak_vram_gib": 0.0,
+      "resident_vram_gib": 0.0,
+      "peak_ram_gib": 0.05,
+      "resident_ram_gib": 0.0,
+      "quality": 0.25,
+      "devices": [
+        "cpu"
+      ],
+      "adapter": "visual-placeholder",
+      "adapter_available": true,
+      "stack_complete": false,
+      "eligible": true,
+      "eligibility_reasons": [],
+      "distribution_eligible": false,
+      "audit_warnings": [
+        "Deterministic CPU placeholder asset generator (colored labeled boxes)"
+      ],
+      "audit_reasons": [
+        "Deterministic CPU placeholder asset generator (colored labeled boxes)",
+        "Complete transitive stack has not been audited",
+        "Missing exact EU/commercial/anonymous evidence: placeholder:image"
+      ],
+      "eligibility_evidence": [],
+      "shared_resources": [],
+      "workload_limits": {
+        "resource_profile": "placeholder-cpu"
+      },
+      "adapter_options": {
+        "placeholder": true
+      }
+    },
+    "image_to_3d": {
+      "id": "placeholder-box:cpu",
+      "label": "placeholder-box:cpu (labeled box placeholder)",
+      "capability": "image_to_3d",
+      "model_ids": [],
+      "asset_ids": [
+        "placeholder:image_to_3d"
+      ],
+      "peak_vram_gib": 0.0,
+      "resident_vram_gib": 0.0,
+      "peak_ram_gib": 0.05,
+      "resident_ram_gib": 0.0,
+      "quality": 0.25,
+      "devices": [
+        "cpu"
+      ],
+      "adapter": "visual-placeholder",
+      "adapter_available": true,
+      "stack_complete": false,
+      "eligible": true,
+      "eligibility_reasons": [],
+      "distribution_eligible": false,
+      "audit_warnings": [
+        "Deterministic CPU placeholder asset generator (colored labeled boxes)"
+      ],
+      "audit_reasons": [
+        "Deterministic CPU placeholder asset generator (colored labeled boxes)",
+        "Complete transitive stack has not been audited",
+        "Missing exact EU/commercial/anonymous evidence: placeholder:image_to_3d"
+      ],
+      "eligibility_evidence": [],
+      "shared_resources": [],
+      "workload_limits": {
+        "resource_profile": "placeholder-cpu"
+      },
+      "adapter_options": {
+        "placeholder": true
+      }
+    },
+    "animation": {
+      "id": "placeholder-motion:cpu",
+      "label": "placeholder-motion:cpu (labeled box placeholder)",
+      "capability": "animation",
+      "model_ids": [],
+      "asset_ids": [
+        "placeholder:animation"
+      ],
+      "peak_vram_gib": 0.0,
+      "resident_vram_gib": 0.0,
+      "peak_ram_gib": 0.05,
+      "resident_ram_gib": 0.0,
+      "quality": 0.25,
+      "devices": [
+        "cpu"
+      ],
+      "adapter": "visual-placeholder",
+      "adapter_available": true,
+      "stack_complete": false,
+      "eligible": true,
+      "eligibility_reasons": [],
+      "distribution_eligible": false,
+      "audit_warnings": [
+        "Deterministic CPU placeholder asset generator (colored labeled boxes)"
+      ],
+      "audit_reasons": [
+        "Deterministic CPU placeholder asset generator (colored labeled boxes)",
+        "Complete transitive stack has not been audited",
+        "Missing exact EU/commercial/anonymous evidence: placeholder:animation"
+      ],
+      "eligibility_evidence": [],
+      "shared_resources": [],
+      "workload_limits": {
+        "resource_profile": "placeholder-cpu"
+      },
+      "adapter_options": {
+        "placeholder": true
+      }
+    }
+  },
+  "effective_residency": "staged",
+  "budget": {
+    "device_id": "cuda:0",
+    "total_vram_gib": 22.494140625,
+    "free_vram_gib": 21.6259765625,
+    "unconsumed_game_vram_reserve_gib": 4.0,
+    "safety_margin_gib": 2.2494140625,
+    "ai_vram_gib": 15.3765625,
+    "available_ram_gib": 10.588504791259766,
+    "game_ram_reserve_gib": 0.0,
+    "ai_ram_gib": 10.588504791259766
+  },
+  "accounting": {
+    "summed_peak_vram_gib": 7.5,
+    "summed_peak_ram_gib": 4.15,
+    "resident_peak_vram_gib": 7.5,
+    "resident_peak_ram_gib": 4.15,
+    "scheduled_peak_vram_gib": 7.5,
+    "scheduled_peak_ram_gib": 2.0,
+    "on_demand_peaks_gib": {
+      "agentic": {
+        "vram_gib": 7.5,
+        "ram_gib": 2.0
+      },
+      "tts": {
+        "vram_gib": 0.0,
+        "ram_gib": 0.8
+      },
+      "stt": {
+        "vram_gib": 0.0,
+        "ram_gib": 1.2
+      },
+      "image": {
+        "vram_gib": 0.0,
+        "ram_gib": 0.05
+      },
+      "image_to_3d": {
+        "vram_gib": 0.0,
+        "ram_gib": 0.05
+      },
+      "animation": {
+        "vram_gib": 0.0,
+        "ram_gib": 0.05
+      }
+    },
+    "shared_asset_ids": [],
+    "normalized_quality": 0.5
+  },
+  "reasons": {
+    "agentic": [
+      "Exact pin retained",
+      "Selected granite-4.2-8b-q4km:cuda under staged accounting"
+    ],
+    "tts": [
+      "Exact pin retained",
+      "Selected kokoro-en-v0_19:cpu under staged accounting"
+    ],
+    "stt": [
+      "Exact pin retained",
+      "Selected sensevoice-small:cpu under staged accounting"
+    ],
+    "image": [
+      "Exact pin retained",
+      "Selected placeholder-image:cpu under staged accounting"
+    ],
+    "image_to_3d": [
+      "Exact pin retained",
+      "Selected placeholder-box:cpu under staged accounting"
+    ],
+    "animation": [
+      "Exact pin retained",
+      "Selected placeholder-motion:cpu under staged accounting"
+    ]
+  },
+  "warnings": [
+    "Staged residency: independent on-demand peaks, not coexistence guarantees; inactive models may be unloaded under memory pressure",
+    "No reliable game attribution; full game reserve conservatively subtracted",
+    "Startup estimates are not reservations; runtime admission must recheck memory",
+    "granite-4.2-8b-q4km:cuda: Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+    "granite-4.2-8b-q4km:cuda: Native binary closure/notice delivery not fully audited: llama.cpp, LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies",
+    "granite-4.2-8b-q4km:cuda: Complete transitive stack has not been audited",
+    "granite-4.2-8b-q4km:cuda: Missing exact EU/commercial/anonymous evidence: runtime:llama.cpp:b11471:win-cuda-12.4-x64",
+    "kokoro-en-v0_19:cpu: Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+    "kokoro-en-v0_19:cpu: Exact Kokoro v0.19 voice bank, tokens and espeak-ng-data provenance/notice/source obligations incomplete",
+    "kokoro-en-v0_19:cpu: Speech extra is unpinned and not automatically provisioned: sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
+    "kokoro-en-v0_19:cpu: Published sherpa Windows build enables TTS and statically links GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source and distribution boundary obligations unresolved (also affects STT)",
+    "kokoro-en-v0_19:cpu: Complete transitive stack has not been audited",
+    "kokoro-en-v0_19:cpu: Missing exact EU/commercial/anonymous evidence: kokoro-en-v0_19",
+    "kokoro-en-v0_19:cpu: Missing exact EU/commercial/anonymous evidence: runtime:sherpa-onnx",
+    "sensevoice-small:cpu: Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+    "sensevoice-small:cpu: Custom FunASR weight terms and exact export provenance not commercially cleared; observed archive is 1047870769 bytes, not catalog 0.229 GiB",
+    "sensevoice-small:cpu: Speech extra is unpinned and not automatically provisioned: sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
+    "sensevoice-small:cpu: Published sherpa Windows build enables TTS and statically links GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source and distribution boundary obligations unresolved (also affects STT)",
+    "sensevoice-small:cpu: Complete transitive stack has not been audited",
+    "sensevoice-small:cpu: Missing exact EU/commercial/anonymous evidence: sensevoice-small",
+    "sensevoice-small:cpu: Missing exact EU/commercial/anonymous evidence: runtime:sherpa-onnx",
+    "sensevoice-small:cpu: Missing exact EU/commercial/anonymous evidence: silero-vad",
+    "placeholder-image:cpu: Deterministic CPU placeholder asset generator (colored labeled boxes)",
+    "placeholder-image:cpu: Complete transitive stack has not been audited",
+    "placeholder-image:cpu: Missing exact EU/commercial/anonymous evidence: placeholder:image",
+    "placeholder-box:cpu: Deterministic CPU placeholder asset generator (colored labeled boxes)",
+    "placeholder-box:cpu: Complete transitive stack has not been audited",
+    "placeholder-box:cpu: Missing exact EU/commercial/anonymous evidence: placeholder:image_to_3d",
+    "placeholder-motion:cpu: Deterministic CPU placeholder asset generator (colored labeled boxes)",
+    "placeholder-motion:cpu: Complete transitive stack has not been audited",
+    "placeholder-motion:cpu: Missing exact EU/commercial/anonymous evidence: placeholder:animation",
+    "Unknown resident VRAM: runtime admission must conservatively reserve full peaks",
+    "Unknown resident RAM: runtime admission reserves full RAM peaks even when loaded"
+  ],
+  "excluded_candidates": {
+    "granite-4.2-3b-q4km:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "k2-horizon-7b-q4km:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "qwen2.5-1.5b-instruct-q4km:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "qwen2.5-14b-instruct-q4km:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "qwen2.5-3b-instruct-q4km:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "qwen2.5-7b-instruct-q4km:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "qwen3-8b-q4km:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "piper-en-amy-low:cpu": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "piper-en-lessac-medium:cpu": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "whisper-base-en:cpu": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "zipformer-en-20m-streaming:cpu": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "zipformer-en-streaming:cpu": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "dreamshaper-8:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "triposr:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "unirig-retarget:cuda": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ]
+  }
+}

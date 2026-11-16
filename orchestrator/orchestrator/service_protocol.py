@@ -253,7 +253,7 @@ class JobSpec:
                      if data.get("turn_id") is not None else None),
             messages=messages, text=text,
             input_artifact_id=uuid_string(artifact) if artifact is not None else None,
-            max_tokens=integer(data.get("max_tokens", 512), 1, 512),
+            max_tokens=integer(data.get("max_tokens", 512), 1, 1536),
             temperature=float(temperature),
             deadline_ms=integer(data.get("deadline_ms", 30_000), 1000, 120_000),
             idempotency_key=(string(data["idempotency_key"], 128, empty=False)
