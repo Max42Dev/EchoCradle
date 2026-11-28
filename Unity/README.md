@@ -1,10 +1,14 @@
-# Unity voice interview prototype
+# EchoCradle Unity project
 
-Unity **6000.6.3f1**, Windows x64. Open this `Unity` directory in Unity Hub,
-then open `Assets/Scenes/Start.unity` and press **Play**. The scene is generated
-on first import if absent. New game begins the voice interview; Load game is
-intentionally disabled. Completion stops Play Mode in the editor and exits a
-standalone game.
+Unity **6000.6.3f1**, Windows x64. Open this `Unity` directory in Unity Hub.
+
+- **`Assets/Scenes/Game.unity`** (first build scene) is the game: main menu with
+  New World, per-story save slots with older snapshots (load), fullscreen/voice
+  toggles and Exit, then the RPG runtime (`Assets/Scripts/Rpg`).
+- **`Assets/Scenes/Start.unity`** is the earlier voice-interview prototype,
+  documented below. It is generated on first import if absent. New game begins
+  the voice interview; its own Load game button is disabled (loading lives in
+  `Game.unity`). Completion stops Play Mode in the editor and exits a standalone game.
 
 The orchestrator starts loading text/TTS/STT models asynchronously as soon as
 the application opens. The menu shows preparation status; New game reuses the
@@ -123,7 +127,8 @@ utterance is required. Cancelled/error sessions remain incomplete and
 are not loadable; no generated transcript or microphone recording is saved.
 
 The path is Unity's `Application.persistentDataPath`; it appears on screen. No
-Git-backed save system or Load game implementation is included.
+Git-backed save system is included; loading RPG saves is handled by `Game.unity`'s
+save-slot menu, not this interview flow.
 
 ## Validation
 

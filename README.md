@@ -34,10 +34,10 @@ Unity/                    # Unity 6000.6.3f1 voice-interview prototype
 See **[docs/SETUP.md](docs/SETUP.md)** for the complete setup guide, including
 installing Unity, Blender, Ollama, ComfyUI, and wiring up the MCP servers.
 
-The Unity game lives in `Unity/`. `Start.unity` holds the voice/text interview and
-character review (its Load game button is still disabled). `Game.unity` is the RPG
-runtime with its own menu of per-story save slots and older snapshots; its world
-renders as labelled boxes. Default configuration **resolves and runs locally** on hardware that fits:
+The Unity game lives in `Unity/`. `Game.unity` (first in the build) is the main
+menu and RPG runtime: new world, loading per-story save slots including older
+snapshots, fullscreen/voice toggles. Its world renders as labelled boxes.
+`Start.unity` is the earlier voice-interview/character-review prototype. Default configuration **resolves and runs locally** on hardware that fits:
 pipelines are operationally eligible, while **none is cleared for distribution**
 under the [complete-stack audit](docs/PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility);
 audit findings surface as resolution warnings.
