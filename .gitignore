@@ -78,3 +78,7 @@ experiments/**/out/
 # Local .NET tooling outputs
 tools/**/bin/
 tools/**/obj/
+
+# Claude Code local
+.claude/skills
+.claude/settings.local.json
