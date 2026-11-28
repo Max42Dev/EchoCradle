@@ -82,14 +82,16 @@ def test_empty_custom_catalog_is_not_replaced_by_shipped_catalog(monkeypatch, tm
     from orchestrator.pipelines import PipelineCatalog
     from orchestrator.resolution import HardwareSnapshot
 
-    mo = ModelOrchestrator(catalog=catalog, report=HardwareSnapshot(available_ram_gib=16),
-                           pipeline_catalog=PipelineCatalog([]), store=Mock(), hosts={},
-                           resolved_path=tmp_path / "resolved.json")
-    assert mo.catalog is catalog
-    from orchestrator.admission import AdmissionError
-    with pytest.raises(AdmissionError):
-        mo.ensure_model(Modality.TEXT)
-    mo.stop()
+    from orchestrator.resolution import ResolutionError
+
+    # The shipped inventory now resolves; an empty custom one must not fall back to it.
+    with pytest.raises(ResolutionError) as error:
+        ModelOrchestrator(catalog=catalog, report=HardwareSnapshot(available_ram_gib=16),
+                          pipeline_catalog=PipelineCatalog([]), store=Mock(), hosts={},
+                          resolved_path=tmp_path / "resolved.json")
+    assert error.value.code == "UNSUPPORTED_CAPABILITY"
+    assert not (tmp_path / "resolved.json").exists()
+    module.ModelStore.assert_not_called()
 
 
 def test_invalid_catalog_voice_falls_back_to_zero(mo, tmp_path) -> None:

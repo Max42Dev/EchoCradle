@@ -258,7 +258,7 @@ def test_validation_happens_before_any_worker_or_callback() -> None:
     fixtures = Fixtures()
     good = pipeline("tts", "a")
     with pytest.raises(ValueError, match="Ineligible"):
-        ProvisioningCoordinator({"tts": replace(good, stack_complete=False)},
+        ProvisioningCoordinator({"tts": replace(good, adapter_available=False)},
                                 {"a": fixtures.adapter("a")})
     with pytest.raises(ValueError, match="Missing"):
         ProvisioningCoordinator({"tts": good}, {})

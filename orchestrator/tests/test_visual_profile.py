@@ -36,11 +36,13 @@ def test_experimental_selection_bypass_removed() -> None:
 @pytest.mark.parametrize("capability", ["agentic", "tts", "stt", "image", "image_to_3d",
                                         "animation"])
 def test_default_inventory_cannot_clear_unverified_stack(capability: str) -> None:
+    # Operational eligibility (runnable here) is deliberately separate from the
+    # distribution audit; unaudited stacks may run but never clear distribution.
     catalog = PipelineCatalog.default()
-    assert not any(p.eligible for p in catalog)
-    config = OrchestratorConfig()
-    with pytest.raises(ResolutionError):
-            resolve_configuration(config, HardwareSnapshot(available_ram_gib=128), catalog)
+    candidates = [p for p in catalog if p.capability == capability]
+    assert any(p.eligible for p in candidates)
+    assert not any(p.distribution_eligible for p in candidates)
+    assert all(p.audit_reasons for p in candidates)
 
 
 @pytest.mark.parametrize("owned_factory", [ServiceClient, ServiceClient.start_owned])

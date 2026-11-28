@@ -576,17 +576,33 @@ def test_motion_failure_cleans_scratch_and_never_publishes(backend, tmp_path, mo
     assert not list(tmp_path.glob(".visual-*"))
 
 
+def _without_capability(capability: str) -> PipelineCatalog:
+    shipped = PipelineCatalog.default()
+    return PipelineCatalog(
+        [p for p in shipped if p.capability != capability],
+        capabilities={**shipped.capabilities, capability: False},
+    )
+
+
 @pytest.mark.parametrize("capability", ["image", "image_to_3d", "animation"])
-@pytest.mark.parametrize("choice", ["auto", "experimental-0110"])
-def test_product_catalog_rejects_visual_before_side_effects(
-    monkeypatch, tmp_path: Path, capability: str, choice: str,
+def test_auto_omits_unsupported_visual_capability(capability: str) -> None:
+    from orchestrator.resolution import GPUDevice, HardwareSnapshot, resolve_configuration
+
+    hardware = HardwareSnapshot((GPUDevice("cuda:0", 48, 48),), 128)
+    result = resolve_configuration(OrchestratorConfig(), hardware, _without_capability(capability))
+    assert capability not in result.selections
+
+
+@pytest.mark.parametrize("capability", ["image", "image_to_3d", "animation"])
+def test_product_catalog_rejects_pinned_visual_before_side_effects(
+    monkeypatch, tmp_path: Path, capability: str,
 ) -> None:
     import orchestrator.orchestrator as module
 
-    inventory = PipelineCatalog.default()
+    inventory = _without_capability(capability)
     assert not inventory.capabilities[capability]
     assert inventory.candidates(capability) == ()
-    choices = {capability: choice}
+    choices = {capability: "experimental-0110"}
     constructors = {}
     for name in ("ModelStore", "TextHost", "TtsHost", "SttHost",
                  "ProvisioningCoordinator"):

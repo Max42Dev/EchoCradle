@@ -251,7 +251,7 @@ def test_hardware_adaptation_preserves_actual_l4_invariant_capacity(legacy_count
 
 
 def test_facade_budget_available_when_no_pipeline_eligible() -> None:
-    catalog = PipelineCatalog([replace(pipeline("blocked"), stack_complete=False)])
+    catalog = PipelineCatalog([replace(pipeline("blocked"), adapter_available=False)])
     facade = ConfigurationFacade(catalog)
     snapshot = HardwareSnapshot((GPUDevice("cuda:0", 8, 7, shared_system_memory_gib=32),), 32)
     draft = config(resources={"game_vram_reserve_gib": 1, "game_ram_reserve_gib": 4,
@@ -306,9 +306,12 @@ def test_shared_capacity_never_makes_unfitting_pipeline_fit() -> None:
     base = GPUDevice("cuda:0", 8, 8)
     for device in (base, replace(base, shared_system_memory_gib=1024)):
         snapshot = HardwareSnapshot((device,), 32)
-        with pytest.raises(ResolutionError) as error:
-            resolve_configuration(config(), snapshot, catalog)
-        assert error.value.code == "INSUFFICIENT_RESOURCES"
+        # Over-budget portfolios resolve as an explicit best-effort fallback;
+        # shared system memory must never be credited as dedicated VRAM.
+        result = resolve_configuration(config(), snapshot, catalog)
+        assert result.budget.ai_vram_gib == 8
+        assert result.accounting.scheduled_peak_vram_gib > result.budget.ai_vram_gib
+        assert any("No complete portfolio fits" in w for w in result.warnings)
         view = ConfigurationFacade(catalog).describe_hardware(snapshot, config())
         assert view["budget"]["ai_vram_gib"] == 8
 
