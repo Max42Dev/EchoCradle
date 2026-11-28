@@ -37,20 +37,24 @@ warnings. Consequences:
 
 ## Project goal and models flagged for removal
 
-Goal: every model the finished game uses is open source and freely available.
-Models whose **own** licence fails that carry a `removal_flag` in
+Goal: every model the finished game uses is **open weight** (published weights
+anyone may download and use) and freely available; the code need not be open
+source. Models whose **own** licence fails that carry a `removal_flag` in
 `orchestrator/catalog.json`. They stay selectable during development, and their
 pipelines show a `Flagged for removal` warning. Remove each once the game
-supports its alternative (all four alternatives already exist in the catalog).
+supports its alternative (all alternatives already exist in the catalog).
+The Piper voice flags are provisional and still under review.
 
 | Model | Problem | Alternative |
 | --- | --- | --- |
 | `qwen2.5-3b-instruct-q4km` | Qwen Research License: non-commercial only | `granite-4.2-3b-q4km` (Apache-2.0) |
 | `piper-en-amy-low` | Voice data grant/provenance unproven (MIT covers only the engine) | `kokoro-en-v0_19` (Apache-2.0) |
 | `piper-en-lessac-medium` | Voice derived from a research-only dataset | `kokoro-en-v0_19` (Apache-2.0) |
-| `sensevoice-small` | Custom FunASR model licence, not open source; current auto STT choice | `whisper-base-en` (MIT), `zipformer-en-streaming` |
 
-Other models declare Apache-2.0/MIT weights. The remaining audit items for them
+
+`sensevoice-small` is not flagged: its custom FunASR licence publishes the weights
+and permits use, copying, modification and sharing with attribution, which meets
+the open-weight goal. Other models declare Apache-2.0/MIT weights. The remaining audit items for them
 (native runtime notices, CUDA DLL terms, GPL eSpeak source obligations, provenance
 details) are distribution paperwork, not reasons to replace the model.
 

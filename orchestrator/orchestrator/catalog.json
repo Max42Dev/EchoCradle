@@ -297,8 +297,7 @@
                 "sample_rate": 16000,
                 "language": "en"
             },
-            "notes": "Best measured accuracy: 0% WER on real microphone recordings, 22% on synthesised speech. 21x realtime, only 229 MB. Marks `shippable: false` because the FunASR weights carry their own licence terms rather than Apache-2.0.",
-            "removal_flag": "Weights use the custom FunASR model licence, not an open-source licence. Alternatives already supported: whisper-base-en (MIT), zipformer-en-streaming."
+            "notes": "Best measured accuracy: 0% WER on real microphone recordings, 22% on synthesised speech. 21x realtime, only 229 MB. Marks `shippable: false` because the FunASR weights carry their own licence terms rather than Apache-2.0."
         },
         {
             "id": "whisper-base-en",
