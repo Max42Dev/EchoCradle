@@ -39,6 +39,16 @@ def test_primary_license_approval_does_not_approve_native_stack() -> None:
     assert not any(p.distribution_eligible for p in catalog)
 
 
+def test_non_open_models_are_flagged_but_still_selectable() -> None:
+    flagged = {m.id for m in Catalog.default() if m.removal_flag}
+    assert flagged == {"qwen2.5-3b-instruct-q4km", "piper-en-amy-low",
+                       "piper-en-lessac-medium", "sensevoice-small"}
+    for pipeline in PipelineCatalog.default():
+        if set(pipeline.model_ids) & flagged:
+            assert pipeline.eligible
+            assert any(w.startswith("Flagged for removal") for w in pipeline.audit_warnings)
+
+
 def test_qwen_3b_research_license_overrides_wrong_inventory_label() -> None:
     model = Catalog.default().get("qwen2.5-3b-instruct-q4km")
     assert not model.shippable

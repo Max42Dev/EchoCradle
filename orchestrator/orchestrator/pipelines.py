@@ -353,6 +353,8 @@ class PipelineCatalog:
                     "GPL-3.0-or-later eSpeak via piper-phonemize; corresponding-source "
                     "and distribution boundary obligations unresolved (also affects STT)",
                 ))
+            if model.removal_flag:
+                warnings.insert(0, f"Flagged for removal (not open source): {model.removal_flag}")
             for device in (("cuda",) if text else ("cpu",)):
                 cuda_ram = min(model.ram_gb, 2.0) if text and device == "cuda" else model.ram_gb
                 entries.append(PipelineDescriptor(

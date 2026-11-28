@@ -47,7 +47,8 @@
             "params": {
                 "context": 4096
             },
-            "notes": "Local operational choice. Qwen Research License grants non-commercial use; commercial use requires separate permission. Not cleared for distribution."
+            "notes": "Local operational choice. Qwen Research License grants non-commercial use; commercial use requires separate permission. Not cleared for distribution.",
+            "removal_flag": "Qwen Research License: non-commercial only. Alternative already supported: granite-4.2-3b-q4km (Apache-2.0, same size class)."
         },
         {
             "id": "qwen2.5-7b-instruct-q4km",
@@ -189,8 +190,8 @@
             "family": "Piper VITS",
             "tier": 0,
             "quality": 0.6,
-            "license": "MIT",
-            "shippable": true,
+            "license": "MIT engine; voice grant/provenance unproven",
+            "shippable": false,
             "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low.tar.bz2",
             "revision": "github-release-asset:268505763",
             "sha256": "c70f5284a09a7fd4ed203b39b2ff51cac1432b422b852eb647b481dade3cf639",
@@ -209,7 +210,8 @@
                 "sample_rate": 16000,
                 "num_speakers": 1
             },
-            "notes": "Tier 0 default voice. Small, fast, CPU-only."
+            "notes": "Tier 0 default voice. Small, fast, CPU-only.",
+            "removal_flag": "Voice data licence/provenance unproven (MIT covers only the Piper engine). Alternative already supported: kokoro-en-v0_19 (Apache-2.0)."
         },
         {
             "id": "piper-en-lessac-medium",
@@ -217,8 +219,8 @@
             "family": "Piper VITS",
             "tier": 0,
             "quality": 0.72,
-            "license": "MIT",
-            "shippable": true,
+            "license": "MIT engine; voice derived from research-only Blizzard/Lessac dataset",
+            "shippable": false,
             "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2",
             "revision": "github-release-asset:323261600",
             "sha256": "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e",
@@ -237,7 +239,8 @@
                 "sample_rate": 22050,
                 "num_speakers": 1
             },
-            "notes": "Clearer English voice, same size class as amy-low."
+            "notes": "Clearer English voice, same size class as amy-low.",
+            "removal_flag": "Voice derived from a research-only dataset requiring manual approval. Alternative already supported: kokoro-en-v0_19 (Apache-2.0)."
         },
         {
             "id": "kokoro-en-v0_19",
@@ -294,7 +297,8 @@
                 "sample_rate": 16000,
                 "language": "en"
             },
-            "notes": "Best measured accuracy: 0% WER on real microphone recordings, 22% on synthesised speech. 21x realtime, only 229 MB. Marks `shippable: false` because the FunASR weights carry their own licence terms rather than Apache-2.0."
+            "notes": "Best measured accuracy: 0% WER on real microphone recordings, 22% on synthesised speech. 21x realtime, only 229 MB. Marks `shippable: false` because the FunASR weights carry their own licence terms rather than Apache-2.0.",
+            "removal_flag": "Weights use the custom FunASR model licence, not an open-source licence. Alternatives already supported: whisper-base-en (MIT), zipformer-en-streaming."
         },
         {
             "id": "whisper-base-en",
@@ -335,7 +339,7 @@
             "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2",
             "revision": "github-release-asset:191971614",
             "size_bytes": 310414022,
-            "size_gb": 0.310,
+            "size_gb": 0.31,
             "ram_gb": 0.7,
             "files": [
                 "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",

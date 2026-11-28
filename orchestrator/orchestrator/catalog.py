@@ -82,6 +82,10 @@ class ModelDescriptor:
     size_bytes: int | None = None
     installed_size_bytes: int | None = None
     temporary_bytes: int | None = None
+    #: Non-empty when the model's own licence is not open source / freely
+    #: available. Still selectable; remove it once the named alternative is
+    #: supported by the game.
+    removal_flag: str = ""
 
     def __post_init__(self) -> None:
         validate_asset_url(self.url)
@@ -117,6 +121,7 @@ class ModelDescriptor:
             "single_file": self.single_file,
             "params": self.params,
             "notes": self.notes,
+            **({"removal_flag": self.removal_flag} if self.removal_flag else {}),
             **{name: getattr(self, name) for name in (
                 "revision", "sha256", "size_bytes", "installed_size_bytes", "temporary_bytes",
             ) if getattr(self, name) is not None},
@@ -145,6 +150,7 @@ class ModelDescriptor:
             size_bytes=data.get("size_bytes"),
             installed_size_bytes=data.get("installed_size_bytes"),
             temporary_bytes=data.get("temporary_bytes"),
+            removal_flag=str(data.get("removal_flag", "")),
         )
 
 
