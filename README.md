@@ -34,12 +34,13 @@ Unity/                    # Unity 6000.6.3f1 voice-interview prototype
 See **[docs/SETUP.md](docs/SETUP.md)** for the complete setup guide, including
 installing Unity, Blender, Ollama, ComfyUI, and wiring up the MCP servers.
 
-The Unity menu/interview prototype lives in `Unity/`. Its transport and character
-review flow exist, but **current default game inference is unavailable**: every
-default pipeline remains ineligible under the
-[complete-stack audit](docs/PIPELINE_ELIGIBILITY.md). Missing/default configuration
-and `{}` therefore fail resolution; cached models do not bypass the gate.
-Load game is not implemented.
+The Unity game lives in `Unity/`. `Start.unity` holds the voice/text interview and
+character review (its Load game button is still disabled). `Game.unity` is the RPG
+runtime with its own menu of per-story save slots and older snapshots; its world
+renders as labelled boxes. Default configuration **resolves and runs locally** on hardware that fits:
+pipelines are operationally eligible, while **none is cleared for distribution**
+under the [complete-stack audit](docs/PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility);
+audit findings surface as resolution warnings.
 
 The runtime uses llama.cpp and sherpa-onnx, not the vision table's Ollama authoring
 stack. One [startup configuration](docs/ORCHESTRATOR_CONFIGURATION.md) controls
@@ -59,9 +60,9 @@ off the UI thread. Unity's `--orchestrator-config` supplies the same file;
 `--text-only` changes interaction, not pipeline selection. Service liveness,
 configuration readiness and installed/loaded models are distinct. AI downloads or
 warmup must not gate entering the game; requests need pending/error UI or scripted
-fallbacks. **Visual capabilities are unsupported/unavailable through public startup**;
-cached experimental workers cannot be selected there. Automatic visual-stack
-provisioning and a functioning end-to-end character-generation player are not claimed.
+fallbacks. Visual roles resolve to CPU `placeholder-*` pipelines (labelled boxes,
+placeholder images and motion) or to cached visual workers when present. Automatic
+visual-stack provisioning and real generated character assets are not claimed.
 
 ## Skills
 

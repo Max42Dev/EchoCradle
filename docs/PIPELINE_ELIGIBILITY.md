@@ -4,9 +4,41 @@ Reviewed **2026-10-25**. Scope: the exact inventory in
 `orchestrator/orchestrator/catalog.json`, `runtimes.json`, `hosts/text.py`,
 `hosts/speech.py`, `vad.py`, and the speech extra in `pyproject.toml`.
 
+## Operational vs distribution eligibility
+
+Since `0753f45` (2026-11-11), selection uses two separate gates on
+`PipelineDescriptor`. This audit drives the second one only.
+
+| Property | Meaning | Default inventory |
+| --- | --- | --- |
+| `eligible` | Operational: adapter available, no hard exclusion, resource cost known | Every shipped text, speech, cached visual-worker and CPU placeholder pipeline |
+| `distribution_eligible` | `eligible` **and** this complete-stack audit cleared (`audit_reasons` empty) | None |
+
+Resolution selects among operationally eligible pipelines. Audit findings do
+not exclude a pipeline; they are carried into the resolved configuration as
+warnings. Consequences:
+
+- `{}`, blank or missing/default configuration **resolves** when the hardware
+  fits. On a 22.5 GiB NVIDIA L4 (2026-11-28) it selected Granite 4.2 8B (CUDA),
+  Kokoro, SenseVoice, DreamShaper-8, `placeholder-box:cpu` and
+  `placeholder-motion:cpu`. Failures are resource or capability errors
+  (`INSUFFICIENT_RESOURCES`, `UNSUPPORTED_CAPABILITY`); `NO_ELIGIBLE_PIPELINE`
+  appears only when every candidate has an operational blocker.
+- If no portfolio fits, resolution returns the one with the smallest normalized
+  VRAM/RAM overrun plus an explicit warning; runtime admission still rechecks memory.
+  Shared system memory is never credited as dedicated VRAM.
+- Cached visual workers are selectable and rank above the placeholders. A missing
+  visual deployment file only adds a warning, so `auto` can select a worker that
+  then fails provisioning; pin `placeholder-*` pipelines (as
+  `Unity/Assets/Data/OrchestratorGame.json` does) for a guaranteed CPU path.
+- This is a **development posture**. The findings below are unchanged: no default
+  stack is cleared for distribution, and no modality may be advertised as a
+  cleared, shippable live capability until `distribution_eligible` is true.
+
 ## Decision
 
-**No complete existing product pipeline can be honestly enabled by this audit.**
+**No complete existing product pipeline can be honestly cleared for distribution
+by this audit.**
 Several *primary weights* are cleared for EU/commercial use and were anonymously
 accessible, but their actual deployed dependency stacks are not fully cleared or
 fully bound to reviewed artifacts across every dependency. Text artifact binding
@@ -224,6 +256,7 @@ configured TTS entry is a demonstrated non-eSpeak route.
   `pipeline_evidence.json` alongside `catalog.json` and `runtimes.json`. Missing
   evidence deliberately fails closed.
 
-Default startup is **not functional inference**: every default descriptor still
-has `stack_complete=False`, with concrete exclusions. Default resolution must
-report no eligible pipeline until the remaining blockers are actually resolved.
+Every default descriptor still has `stack_complete=False` and concrete audit
+reasons, so none is `distribution_eligible`. Default resolution runs these stacks
+for development (see [operational vs distribution eligibility](#operational-vs-distribution-eligibility))
+but must not report them as cleared until the remaining blockers are resolved.

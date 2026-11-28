@@ -51,7 +51,7 @@ Local models produce dialogue, descriptions, images, and, where supported, model
 | Simulation | Unity project and integration work | Authoritative RPG actions, encounters, agents, and persistence |
 | Distribution readiness | Eligibility and provisioning audits exist | Verified, redistributable, fully local product pipelines |
 
-An experimental result is not proof that a capability is available through the public game service. The current documentation reports public visual capabilities as unavailable and **no eligible complete default pipeline**, including text/speech. Fixture play is possible as a contract test; it is not a live AI demo. Require an audited, anonymously automatically obtainable, EU/commercially usable *complete* dependency stack before advertising any live modality. Do not bypass the gates for a demo.
+An experimental result is not proof that a capability is available through the public game service. The current documentation reports default pipelines, including text/speech, as runnable for development but **none cleared for distribution**; public visuals are placeholders or cached workers, not an audited stack. Fixture play is possible as a contract test; it is not a live AI demo. Require an audited, anonymously automatically obtainable, EU/commercially usable *complete* dependency stack before advertising any live modality. Do not bypass the gates for a demo.
 
 ## Relationship to existing plans
 

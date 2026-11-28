@@ -5,10 +5,11 @@ A local service with an engine-neutral synchronous `ServiceClient`. One
 pipeline selection, resource reserves, background provisioning and admission.
 Run Python client calls on workers, not UI/audio threads.
 
-**Current gate (2026-10-25): every default pipeline is ineligible.** Default/missing
-configuration and `{}` fail resolution before downloads. Cached files and historical
-real-model runs do not bypass [the audit](../docs/PIPELINE_ELIGIBILITY.md).
-No working current game inference or complete automatic visual pipeline is claimed.
+**Eligibility (2026-11-28):** default pipelines are operationally eligible, so
+default/missing configuration and `{}` resolve when the hardware fits. None is
+cleared for distribution; audit findings are resolution warnings
+([audit](../docs/PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility)).
+No complete automatic visual pipeline is claimed.
 
 This implements parts of the design in
 [`ideas/model-orchestrator/`](../ideas/model-orchestrator/modelorchestrator.md).
@@ -20,15 +21,15 @@ See [service usage](../docs/SERVICE_USAGE.md) for exact commands and wire fields
 | Area | State |
 |---|---|
 | Catalog, probe, joint resolver, managed store | Implemented; resource costs remain provisional |
-| Text host (llama.cpp) | Adapter exists; default pipelines ineligible |
-| Speech hosts (sherpa-onnx TTS + online/offline STT) | Adapters exist; default pipelines ineligible; final service STT only |
+| Text host (llama.cpp) | Selectable; not distribution-cleared |
+| Speech hosts (sherpa-onnx TTS + online/offline STT) | Selectable; not distribution-cleared; final service STT only |
 | Remote tools | ✅ arbitrary validated function declarations; implementations stay client-side |
-| Image / 3D / animation | Unsupported/unavailable through unified startup |
+| Image / 3D / animation | CPU placeholders always; cached visual workers when deployed |
 | Music / SFX hosts | ⬜ not yet |
 | REST jobs/artifacts + JSON WebSocket; Python client | ✅ bounded first slice implemented |
 | Unity client / interview prototype | ✅ typed jobs/tool outcomes; offline boundary tests pass |
 | Binary WebSocket PCM / credits | ⬜ not yet |
-| Text/speech weights + llama.cpp provisioning | Background queue after audited resolution; no eligible defaults yet |
+| Text/speech weights + llama.cpp provisioning | Background queue after resolution |
 | Visual stack provisioning | Not implemented |
 | Server history / delivery reconciliation | ⬜ not yet (delivery ledger exists in Python experiment client) |
 | Joint resolution/admission | Resident all-selected or staged independent load estimates, fixed pins, pressure-driven inactive eviction, live memory rechecks and leases |
@@ -39,16 +40,16 @@ native work off the HTTP event loop; native speech crashes can kill the service.
 
 ## Experimental character generation
 
-Protocol/helpers and research workers exist for image/3D/animation, but **public
-startup cannot select cached experiment workers**. These roles are unsupported/
-unavailable; no complete automatic visual installer exists. See
+Protocol/helpers and research workers exist for image/3D/animation. Startup can
+select cached workers when a deployment exists (a missing one only warns) and
+always offers CPU `placeholder-*` pipelines; no complete automatic visual installer exists. See
 [visual status](../docs/VISUAL_GENERATION_API.md). Historical experiment results
 and offline tests do not certify current player generation or playback.
 
 ## Model catalog
 
 Inventory labels/preferences are not product clearance. `PipelineCatalog` joins
-inventory to complete-stack audit evidence; every default remains excluded.
+inventory to complete-stack audit evidence; no default is distribution-eligible.
 See [findings](../docs/PIPELINE_ELIGIBILITY.md), including Qwen2.5-3B's incorrect
 Apache label and unresolved native/speech provenance.
 
@@ -292,8 +293,8 @@ complete-stack eligibility or player acceptance evidence.
 
 - **One model per selected host.** Joint portfolio selection/admission does not
   implement llama.cpp multi-model router residency.
-- **Default pipelines are ineligible.** Joint resolution/admission exists but
-  cannot manufacture audit evidence or measured costs. Existing caches are not
+- **Default pipelines are not distribution-cleared.** Joint resolution/admission
+  runs them but cannot manufacture audit evidence or measured costs. Existing caches are not
   automatically adopted for deletion; eviction requires ownership and no leases.
 - **Tool calling needs the right prompt/schema shape.** Instruction competition
   can suppress calls. Splitting extraction/persona was a historical finding;

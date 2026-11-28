@@ -1,15 +1,15 @@
 # Unity character creation flow
 
-**Current availability (2026-10-25): controller/review implementation, not working
-default inference.** All current default stacks are ineligible under
-[the audit](PIPELINE_ELIGIBILITY.md); `{}` fails resolution. Visual roles are
-unsupported/unavailable through unified startup. Cached experiment workers cannot
-be selected there; no complete automatic visual installer exists. The full
-character smoke path cannot currently complete through public startup.
+**Current availability (2026-11-28):** default stacks are operationally eligible
+and resolve when the hardware fits; none is cleared for distribution
+([audit](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility)). Visual
+roles resolve to CPU placeholders (labelled boxes) or cached visual workers when
+present; no complete automatic visual installer exists, so real generated
+character meshes are not claimed through public startup.
 
 Final integration pins packaged text URLs and enforces supplied model/runtime
-SHA-256s and exact published download sizes; it does not clear complete-stack
-eligibility or enable visuals. The standalone configuration GUI's lazy managed
+SHA-256s and exact published download sizes; it does not clear the complete-stack
+distribution audit. The standalone configuration GUI's lazy managed
 cleanup works on a valid resolvable draft with preview/confirmation; non-cleanup
 configuration operations do not open managed storage. Neither feature requires
 Unity, nor makes this character flow currently runnable.

@@ -20,11 +20,12 @@ cd C:\projects\EchoCradle
 python -m pip install -e ".\orchestrator[all,dev]"
 ```
 
-This installs dependencies, **not weights or llama.cpp**. **All current default
-pipelines remain ineligible:** [audit](PIPELINE_ELIGIBILITY.md). `{}`, blank input
-or missing/default configuration fails resolution with `NO_ELIGIBLE_PIPELINE`
-before downloads. Cached weights do not bypass auditing. No functioning current
-game inference or full automatic visual pipeline is claimed.
+This installs dependencies, **not weights or llama.cpp**. `{}`, blank input or
+missing/default configuration resolves to operationally eligible pipelines when
+the hardware fits; **none is cleared for distribution**, and audit findings appear
+as resolution warnings ([audit](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility)).
+No full automatic visual pipeline is claimed; visual roles use CPU placeholders or
+cached workers.
 
 After successful resolution, provisioning runs in the background off the HTTP
 event loop. Configuration readiness does not wait for installation or warmup.
@@ -133,9 +134,9 @@ Programmatic `spawned_owner=False` denies shutdown, but there is no CLI flag for
 
 ## Implemented API (protocol version 1)
 
-Visual protocol/helpers exist, but image/3D/animation are **unsupported/unavailable
-through public startup**. Cached experiments cannot be selected there. See
-[visual status](VISUAL_GENERATION_API.md); protocol support is not automatic deployment.
+Image/3D/animation resolve to CPU `placeholder-*` pipelines or cached visual
+workers when deployed. See [visual status](VISUAL_GENERATION_API.md); protocol
+support is not automatic deployment.
 
 Every REST route and WebSocket upgrade requires `Authorization: Bearer ...`.
 Host must match the loopback listener; browser origins are rejected by default.
@@ -373,10 +374,10 @@ unknown outcome.
 - The Python client API is synchronous/blocking despite remote worker execution;
   text callbacks/tools run on the calling thread, with independent socket-reader,
   heartbeat and cancellation threads. Do not call it on a UI/audio callback.
-- Joint resolution/admission exists with fixed pins and leases, but all defaults
-  remain ineligible and costs provisional. No server history/delivery reconciliation,
-  automatic visual provisioning, game telemetry or music/SFX. Visuals are unsupported/
-  unavailable, not a cached opt-in. Tools are not a durable gameplay ledger.
+- Joint resolution/admission exists with fixed pins and leases; no default is
+  distribution-cleared and costs are provisional. No server history/delivery
+  reconciliation, automatic visual provisioning, game telemetry or music/SFX.
+  Visuals are CPU placeholders or cached workers. Tools are not a durable gameplay ledger.
 - STT receives completed audio and returns final text only, including when using
   an online recognizer internally. SenseVoice is offline; recognition partials
   are not exposed by this service/client. Microphone barge-in uses local VAD.

@@ -1,10 +1,13 @@
 # Visual generation API
 
-Status: **unsupported/unavailable through unified public startup, 2026-10-25**.
-Protocol/helpers and research-worker code exist, not a complete automatic
-deployment. Cached experiments cannot be selected through startup configuration.
-All default text/speech stacks also remain ineligible; `{}` fails resolution.
-See [configuration](ORCHESTRATOR_CONFIGURATION.md) and [audit](PIPELINE_ELIGIBILITY.md).
+Status (2026-11-28): visual roles are selectable through unified startup as CPU
+`placeholder-image:cpu`, `placeholder-box:cpu` and `placeholder-motion:cpu`
+(deterministic labelled boxes, `orchestrator/visual_placeholder.py`) or as cached
+visual workers when a local deployment exists. No complete automatic deployment or
+installer exists, and no visual stack is cleared for distribution. A missing
+deployment file only warns, so pin placeholders for a guaranteed path. See
+[configuration](ORCHESTRATOR_CONFIGURATION.md) and
+[audit](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility).
 
 Final text/runtime integration now binds packaged text URLs to immutable revisions
 and enforces supplied publisher SHA-256s and exact published sizes during model/
@@ -116,9 +119,9 @@ this is not an offline-only product mode or a manual-cache workaround.
 
 ## Python usage
 
-No runnable public visual startup example is provided: no eligible automatic
-deployment exists. Use the [unified configuration](ORCHESTRATOR_CONFIGURATION.md)
-for supported capabilities only. Experiment-local interpreter/Blender/weight paths
+No automatic visual deployment exists. For a runnable path, pin the
+`placeholder-*` pipelines in the [unified configuration](ORCHESTRATOR_CONFIGURATION.md),
+as `Unity/Assets/Data/OrchestratorGame.json` does. Experiment-local interpreter/Blender/weight paths
 are not config selections. Service/client startup no longer accepts a visual
 deployment file or profile, and Unity performs no experiment discovery.
 

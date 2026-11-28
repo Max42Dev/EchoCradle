@@ -9,11 +9,11 @@ sections 2–10 describe the broader proposed contract, not the shipped API.
 For actual commands, wire fields and limitations, use
 [`SERVICE_USAGE.md`](SERVICE_USAGE.md).
 
-**Release gate:** all current default pipelines remain ineligible under
-[PIPELINE_ELIGIBILITY.md](PIPELINE_ELIGIBILITY.md). Missing/default config and `{}`
-fail resolution before downloads. Cached assets do not bypass the audit. Visual
-roles are unsupported/unavailable through public startup; cached experiments cannot
-be selected there. No working game inference or complete automatic visual path is claimed.
+**Eligibility:** default pipelines are operationally eligible and resolve when the
+hardware fits; none is cleared for distribution
+([audit](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility)). Visual
+roles resolve to CPU placeholders or cached visual workers when present. No complete
+automatic visual installer is claimed.
 
 See [ORCHESTRATOR_CONFIGURATION.md](ORCHESTRATOR_CONFIGURATION.md) for the current
 schema, path precedence, reserves, standalone GUI and managed cleanup. It supersedes

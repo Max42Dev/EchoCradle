@@ -4,14 +4,13 @@ Implemented contract, **2026-10-25**. Service, owned Python clients, Unity and
 `ModelOrchestrator` share one strict startup policy. Selections remain fixed until
 restart; there are no profiles or per-model startup selectors.
 
-**Current release gate:** every default pipeline is ineligible under
-[PIPELINE_ELIGIBILITY.md](PIPELINE_ELIGIBILITY.md). `{}`, blank input and a missing
-default file parse as defaults, but **resolution fails with `NO_ELIGIBLE_PIPELINE`
-before downloads**. Cached weights do not bypass complete-stack auditing.
-Text model/runtime artifact identities are now pinned and enforced by the
-downloader. Functioning inference still requires complete audited deployments
-and successful provisioning/admission. No working game inference is
-claimed by this configuration implementation.
+**Eligibility:** selection uses *operational* eligibility; the complete-stack audit
+is reported separately as `distribution_eligible`, which no default pipeline has
+([details](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility)).
+`{}`, blank input and a missing default file parse as defaults and **resolve** when
+the hardware fits; audit findings become resolution warnings. Text model/runtime
+artifact identities are pinned and enforced by the downloader. Running inference
+still requires successful provisioning and runtime admission.
 
 ## Location and persistence
 
@@ -65,8 +64,10 @@ text/speech eligibility gate.**
   resolved automatically unless pinned. Unsupported capabilities are skipped when
   absent; an explicit `auto` or pin for an unsupported role fails
   `UNSUPPORTED_CAPABILITY`.
-- Exact **pipeline IDs**, not model IDs, are pins. Wrong-role, unknown, ineligible
-  or nonfitting pins fail; never silently substitute or disable a capability.
+- Exact **pipeline IDs**, not model IDs, are pins. Wrong-role, unknown or
+  operationally ineligible pins fail; never silently substitute or disable a
+  capability. A portfolio that fits no budget resolves as an explicit
+  smallest-overrun fallback with a warning; runtime admission still decides.
 - Eligibility covers the complete runtime/model/auxiliary/native dependency stack:
   EU/commercial suitability and anonymous automatic downloads without accounts,
   tokens, approval or manual license acceptance. Unknown evidence fails closed;
@@ -173,10 +174,12 @@ reclaimable bytes, without deleting selected assets or choosing smaller models.
 
 ## Limits
 
-Visual `image`, `image_to_3d`, `animation` are unsupported/unavailable through public
-startup. There is no experiment discovery or cached-worker override there. Protocol
-helpers/research workers do not provide automatic complete visual provisioning or
-a functioning character-generation player. Deployment metadata overrides require
+Visual `image`, `image_to_3d`, `animation` resolve to CPU `placeholder-*` pipelines
+or to cached visual workers. Worker deployment metadata comes from
+`ECHOCRADLE_VISUAL_CONFIG`, the application's `visual.json`, or (development
+checkouts only) existing experiment `automatic.local.json` files; a missing file
+only warns. Protocol helpers/research workers do not provide automatic complete
+visual provisioning or a functioning character-generation player. Deployment metadata overrides require
 matching complete-stack audits, not just changed URLs. See
 [usage](SERVICE_USAGE.md), [visual status](VISUAL_GENERATION_API.md) and
 [audit blockers](PIPELINE_ELIGIBILITY.md).
