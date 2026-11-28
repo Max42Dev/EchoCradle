@@ -41,8 +41,7 @@ def test_primary_license_approval_does_not_approve_native_stack() -> None:
 
 def test_non_open_models_are_flagged_but_still_selectable() -> None:
     flagged = {m.id for m in Catalog.default() if m.removal_flag}
-    assert flagged == {"qwen2.5-3b-instruct-q4km", "piper-en-amy-low",
-                       "piper-en-lessac-medium"}
+    assert flagged == {"piper-en-amy-low", "piper-en-lessac-medium"}
     for pipeline in PipelineCatalog.default():
         if set(pipeline.model_ids) & flagged:
             assert pipeline.eligible

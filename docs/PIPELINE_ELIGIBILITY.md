@@ -47,10 +47,14 @@ The Piper voice flags are provisional and still under review.
 
 | Model | Problem | Alternative |
 | --- | --- | --- |
-| `qwen2.5-3b-instruct-q4km` | Qwen Research License: non-commercial only | `granite-4.2-3b-q4km` (Apache-2.0) |
 | `piper-en-amy-low` | Voice data grant/provenance unproven (MIT covers only the engine) | `kokoro-en-v0_19` (Apache-2.0) |
 | `piper-en-lessac-medium` | Voice derived from a research-only dataset | `kokoro-en-v0_19` (Apache-2.0) |
 
+
+`qwen2.5-3b-instruct-q4km` is not flagged: its weights are public, and its
+non-commercial Qwen Research License is acceptable while the game may be free.
+Revisit it if the game ever earns money (ads, paid extras, store sales);
+`granite-4.2-3b-q4km` (Apache-2.0) is the same-size alternative.
 
 `sensevoice-small` is not flagged: its custom FunASR licence publishes the weights
 and permits use, copying, modification and sharing with attribution, which meets

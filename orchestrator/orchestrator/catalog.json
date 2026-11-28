@@ -47,8 +47,7 @@
             "params": {
                 "context": 4096
             },
-            "notes": "Local operational choice. Qwen Research License grants non-commercial use; commercial use requires separate permission. Not cleared for distribution.",
-            "removal_flag": "Qwen Research License: non-commercial only. Alternative already supported: granite-4.2-3b-q4km (Apache-2.0, same size class)."
+            "notes": "Local operational choice. Qwen Research License grants non-commercial use; commercial use requires separate permission. Not cleared for distribution."
         },
         {
             "id": "qwen2.5-7b-instruct-q4km",
