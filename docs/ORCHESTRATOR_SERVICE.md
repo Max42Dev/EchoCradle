@@ -224,9 +224,62 @@ validation/admission, with no download/inference in the request handler.
 | `DELETE /v1/sessions/{id}` | Cancel work, close streams, expire runtime context; does not delete Unity's save. |
 | `POST /v1/jobs` | Submit bounded typed spec, optional session/turn IDs, seed, deadline and idempotency key; returns job ID/state. |
 | `GET /v1/jobs/{id}` | State, result/artifact IDs, error, revision and selected-model diagnostics. |
-| `POST /v1/jobs/{id}/cancel` | Idempotent cancel request; returns logical/host cancellation state. |
+| `POST /v1/jobs/{id}/cancel` | Idempotent cancel request; returns logical/host cancellation state. Dependents are cancelled too. |
+| `POST /v1/batches` | Submit a job graph (1..32 jobs, all-or-nothing validation, optional batch idempotency key); returns the batch snapshot. |
+| `GET /v1/batches/{id}` | Batch progress: state, counts by phase, per-job state/phase/wait reason (no results; GET each job). |
+| `POST /v1/batches/{id}/cancel` | Cancel every unfinished job of the batch. |
 | `GET /v1/artifacts/{id}` | Authorized bounded binary download by cache ID, size/hash/content type; range support for larger future assets. No filesystem path. |
 | `POST /v1/control/shutdown` | Spawned-owner credential only; drain, cancel, unload and close; forbidden to ordinary attached clients. |
+
+### Job graphs, priorities and scheduling (implemented 2026-11-29)
+
+Every job carries a caller `priority`: `interactive` (speech, chat and agents the
+player triggered now) > `blocking` (work a loading screen waits for) >
+`background` (areas not yet entered). A job may list `depends_on` (job IDs, or
+earlier `ref`s inside a batch) and may take `input_job` instead of
+`input_artifact_id`: the output artifact of that job becomes its input
+(`image` -> `image_to_3d` -> `animate_3d`), which is an implicit dependency.
+`deadline_ms` bounds the run time from the moment a job starts; waiting for
+dependencies or memory is unbounded server-side (callers cancel).
+
+`orchestrator/scheduler.py` starts jobs, never knowing which models exist:
+
+* Ready jobs (dependencies succeeded) are considered by priority, then
+  submission order. Running jobs are never interrupted; no job is skipped or
+  dropped. One model instance runs one job at a time (`model_busy` waits do not
+  hold back other roles); each role has its own executor, so different stages
+  overlap whenever runtime admission says they fit.
+* A job that does not fit in memory holds back every later job (`queued_behind`),
+  so smaller jobs cannot starve it.
+* Interactive models (LLM, TTS, STT) are reserved while resident: a
+  non-interactive job must fit beside their workspace and may not evict them.
+  So that preparation always progresses, a `blocking` job ignores the
+  reservation when no interactive job is queued or running, and a `background`
+  job does the same after 120 s without interactive work. Interactive models
+  evicted that way are reloaded once no non-interactive job is queued/running.
+* Admission evicts idle models outside the protected set, models no queued job
+  needs first, and never evicts when even evicting every candidate could not
+  make the job fit. While another job runs, a non-interactive job does not evict
+  a model that queued work still needs (it waits for memory instead of forcing a
+  reload); with nothing running it may, so this cannot deadlock.
+
+Failure and cancellation propagate along dependencies (`DEPENDENCY_FAILED` /
+`DEPENDENCY_CANCELLED` with `details.dependency_job_id`). Job snapshots add
+`priority`, `phase` (`queued`, `waiting_dependency`, `waiting_resources`,
+`running`, `waiting_tool`, or the terminal state), `wait` (reason: `dependency`,
+`model_busy`, `provisioning`, `resources` with required/available/reserved GiB,
+`queued_behind`), `batch_id`, `ref`, `depends_on`, `input_job` and `timing`
+(service-clock ms for queued/started/finished). Session jobs also get a
+`job.state` event on every phase change; batches are followed by polling (the
+Python `ServiceClient.run_batch` and Unity `OrchestratorClient.SubmitBatchAsync`
+/`GetBatchAsync` turn revisions into progress callbacks).
+
+Visual stages with resident workers (DreamShaper, TripoSG, TRELLIS) keep their
+weights loaded between jobs (`visual_workers/resident.py`, JSON lines over the
+worker's pipes, kill-on-close job object). A cancelled, timed-out, crashed or
+unhealthy job kills the worker tree; the next job reloads it. TripoSR and the
+animation chain still start a worker per job. `GET /v1/capabilities` reports
+`residency` (loaded/active roles, evictions, worker loads, self-measured memory).
 
 **Historical proposal, not the shipped JobSpec:** first-slice job kinds were
 `text` and `dialogue`; standalone TTS/STT would follow only as

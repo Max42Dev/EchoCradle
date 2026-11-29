@@ -73,6 +73,7 @@ credentials.json
 
 # Generated experiment output (TTS wavs, produced configs)
 experiments/**/out/
+experiments/**/results/
 /out/
 
 # Local .NET tooling outputs
