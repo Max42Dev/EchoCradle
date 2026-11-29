@@ -11,21 +11,25 @@ namespace EchoCradle.Orchestration
     public sealed partial class OrchestratorClient
     {
         public Task<OrchestratorVisualResult> GenerateImageAsync(string text, uint seed,
-            string negativePrompt = "", int deadlineMs = 600000, CancellationToken token = default)
+            string negativePrompt = "", int deadlineMs = 600000, CancellationToken token = default,
+            OrchestratorPriority priority = OrchestratorPriority.Blocking)
         {
-            return VisualAsync(new JObject { ["kind"] = "image", ["text"] = text,
-                ["negative_prompt"] = negativePrompt, ["seed"] = seed, ["deadline_ms"] = deadlineMs }, null, null, token);
+            return VisualAsync(new JObject { ["kind"] = "image", ["priority"] = OrchestratorPriorities.Wire(priority),
+                ["text"] = text, ["negative_prompt"] = negativePrompt, ["seed"] = seed,
+                ["deadline_ms"] = deadlineMs }, null, null, token);
         }
 
         public Task<OrchestratorVisualResult> Generate3DAsync(byte[] png, uint seed,
-            int deadlineMs = 600000, CancellationToken token = default) =>
-            VisualAsync(new JObject { ["kind"] = "image_to_3d", ["seed"] = seed,
-                ["deadline_ms"] = deadlineMs }, png, "image/png", token);
+            int deadlineMs = 600000, CancellationToken token = default,
+            OrchestratorPriority priority = OrchestratorPriority.Blocking) =>
+            VisualAsync(new JObject { ["kind"] = "image_to_3d", ["priority"] = OrchestratorPriorities.Wire(priority),
+                ["seed"] = seed, ["deadline_ms"] = deadlineMs }, png, "image/png", token);
 
         public Task<OrchestratorVisualResult> Animate3DAsync(byte[] glb, uint seed,
-            int deadlineMs = 600000, CancellationToken token = default) =>
-            VisualAsync(new JObject { ["kind"] = "animate_3d", ["seed"] = seed,
-                ["deadline_ms"] = deadlineMs }, glb, "model/gltf-binary", token);
+            int deadlineMs = 600000, CancellationToken token = default,
+            OrchestratorPriority priority = OrchestratorPriority.Blocking) =>
+            VisualAsync(new JObject { ["kind"] = "animate_3d", ["priority"] = OrchestratorPriorities.Wire(priority),
+                ["seed"] = seed, ["deadline_ms"] = deadlineMs }, glb, "model/gltf-binary", token);
 
         public async Task ReleaseArtifactAsync(string artifactId, CancellationToken token = default)
         {
@@ -73,42 +77,8 @@ namespace EchoCradle.Orchestration
                         }
                         JObject result = await RunJobAsync(spec, operation.Token,
                             admittedAsync: () => CleanupVisualUploadAsync(uploaded)).ConfigureAwait(false);
-                        string artifact = OrchestratorWire.Id(result["artifact_id"]);
-                        string media = (string)spec["kind"] == "image" ? "image/png" : "model/gltf-binary";
-                        int length = OrchestratorWire.Integer(result["byte_length"], 1, VisualContainer.Limit);
-                        string digest = OrchestratorWire.Text(result["sha256"], 64);
-                        if ((string)result["media_type"] != media || digest.Length != 64 ||
-                            result["seed"]?.Type != JTokenType.Integer || !JToken.DeepEquals(result["seed"], spec["seed"]) ||
-                            result["experimental"]?.Type != JTokenType.Boolean || !(bool)result["experimental"])
-                            throw new OrchestratorException("ARTIFACT_INVALID");
-                        foreach (char c in digest)
-                            if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f'))
-                                throw new OrchestratorException("ARTIFACT_INVALID");
-                        await JsonAsync(HttpMethod.Get, "/v1/health/live", null, operation.Token, true).ConfigureAwait(false);
-                        byte[] bytes;
-                        using (var download = CancellationTokenSource.CreateLinkedTokenSource(operation.Token))
-                        {
-                            download.CancelAfter(TimeSpan.FromSeconds(30));
-                            using (HttpResponseMessage response = await ResponseAsync(HttpMethod.Get,
-                                "/v1/artifacts/" + artifact, null, download.Token).ConfigureAwait(false))
-                            using (download.Token.Register(() => response.Dispose()))
-                            using (Stream stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                            {
-                                bytes = await ReadBoundedAsync(stream, length, download.Token).ConfigureAwait(false);
-                                string actual;
-                                using (SHA256 sha = SHA256.Create())
-                                    actual = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
-                                if ((int)response.StatusCode != 200 || bytes.Length != length || actual != digest ||
-                                    Header(response, "X-Content-SHA256") != digest ||
-                                    response.Content.Headers.ContentType?.ToString() != media ||
-                                    response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value != length)
-                                    throw new OrchestratorException("ARTIFACT_INVALID");
-                            }
-                        }
-                        await JsonAsync(HttpMethod.Get, "/v1/health/live", null, operation.Token, true).ConfigureAwait(false);
-                        VisualContainer.Validate(bytes, media);
-                        operation.Token.ThrowIfCancellationRequested();
-                        return new OrchestratorVisualResult(bytes, artifact, media, digest, (uint)spec["seed"]);
+                        return await DownloadVisualAsync(result, (string)spec["kind"], (uint)spec["seed"],
+                            operation.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
@@ -129,6 +99,48 @@ namespace EchoCradle.Orchestration
                     }
                 }
             });
+        }
+
+        /// <summary>Download one finished visual job output; verify descriptor, hash, headers and container.</summary>
+        internal async Task<OrchestratorVisualResult> DownloadVisualAsync(JObject result, string kind, uint seed,
+            CancellationToken token)
+        {
+            string artifact = OrchestratorWire.Id(result["artifact_id"]);
+            string media = kind == "image" ? "image/png" : "model/gltf-binary";
+            int length = OrchestratorWire.Integer(result["byte_length"], 1, VisualContainer.Limit);
+            string digest = OrchestratorWire.Text(result["sha256"], 64);
+            if ((string)result["media_type"] != media || digest.Length != 64 ||
+                result["seed"]?.Type != JTokenType.Integer || (long)result["seed"] != seed ||
+                result["experimental"]?.Type != JTokenType.Boolean || !(bool)result["experimental"])
+                throw new OrchestratorException("ARTIFACT_INVALID");
+            foreach (char c in digest)
+                if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f'))
+                    throw new OrchestratorException("ARTIFACT_INVALID");
+            await JsonAsync(HttpMethod.Get, "/v1/health/live", null, token, true).ConfigureAwait(false);
+            byte[] bytes;
+            using (var download = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                download.CancelAfter(TimeSpan.FromSeconds(30));
+                using (HttpResponseMessage response = await ResponseAsync(HttpMethod.Get,
+                    "/v1/artifacts/" + artifact, null, download.Token).ConfigureAwait(false))
+                using (download.Token.Register(() => response.Dispose()))
+                using (Stream stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                {
+                    bytes = await ReadBoundedAsync(stream, length, download.Token).ConfigureAwait(false);
+                    string actual;
+                    using (SHA256 sha = SHA256.Create())
+                        actual = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                    if ((int)response.StatusCode != 200 || bytes.Length != length || actual != digest ||
+                        Header(response, "X-Content-SHA256") != digest ||
+                        response.Content.Headers.ContentType?.ToString() != media ||
+                        response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value != length)
+                        throw new OrchestratorException("ARTIFACT_INVALID");
+                }
+            }
+            await JsonAsync(HttpMethod.Get, "/v1/health/live", null, token, true).ConfigureAwait(false);
+            VisualContainer.Validate(bytes, media);
+            token.ThrowIfCancellationRequested();
+            return new OrchestratorVisualResult(bytes, artifact, media, digest, seed);
         }
 
         private async Task CleanupVisualUploadAsync(string id)

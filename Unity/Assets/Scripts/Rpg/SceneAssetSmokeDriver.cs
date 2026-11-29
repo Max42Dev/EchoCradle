@@ -1,0 +1,216 @@
+using System;
+using System.Collections;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using UnityEngine;
+
+namespace EchoCradle.Rpg
+{
+    /// <summary>
+    /// Opt-in real-service play-test (--scene-asset-smoke): creates a world (or loads
+    /// --scene-asset-smoke-load &lt;slot&gt;), waits for the loading screen to finish, captures
+    /// screenshots, selects and interacts with a generated prop and NPC through the normal
+    /// raycast/interaction paths, saves and writes scene-asset-smoke.json. No fakes.
+    /// </summary>
+    public sealed class SceneAssetSmokeDriver : MonoBehaviour
+    {
+        private EchoCradleGameController _game;
+        private string _out;
+        private int _shot;
+
+        private IEnumerator Start()
+        {
+            _game = GetComponent<EchoCradleGameController>();
+            string[] args = Environment.GetCommandLineArgs();
+            _out = Path.GetFullPath(Arg(args, "--scene-asset-smoke-output") ??
+                                    Path.Combine(Application.persistentDataPath, "SceneAssetSmoke", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")));
+            Directory.CreateDirectory(_out);
+            string load = Arg(args, "--scene-asset-smoke-load");
+            string theme = Arg(args, "--scene-asset-smoke-theme") ?? "Overgrown clockwork marsh kingdom";
+            uint seed = uint.TryParse(Arg(args, "--scene-asset-smoke-seed"), out uint s) ? s : 4242u;
+            var report = new JObject { ["mode"] = load == null ? "new_world" : "load", ["theme"] = theme, ["seed"] = seed,
+                ["startedUtc"] = DateTime.UtcNow.ToString("O") };
+            var steps = new JArray();
+            report["steps"] = steps;
+            Debug.Log("SCENE_ASSET_SMOKE_START " + _out);
+
+            float boot = Time.realtimeSinceStartup + 300f;
+            while (!_game.CompanionReady && Time.realtimeSinceStartup < boot) yield return new WaitForSeconds(0.5f);
+            report["companionReady"] = _game.CompanionReady;
+            report["meshPipeline"] = _game.SceneAssets.MeshPipelineId;
+            report["imagePipeline"] = _game.SceneAssets.ImagePipelineId;
+
+            float started = Time.realtimeSinceStartup;
+            Task enter = load != null
+                ? _game.LoadSavedWorldAsync(load)
+                : _game.CreateCampaignWorldAsync("Aldric", theme, "Wandering Tinkerer", "Vesper", seed);
+            float nextShot = Time.realtimeSinceStartup + 20f;
+            bool preparingShot = false;
+            while (!enter.IsCompleted)
+            {
+                if (_game.Phase == GamePhase.PreparingRegion && (!preparingShot || Time.realtimeSinceStartup >= nextShot))
+                {
+                    StartCoroutine(Shot("loading"));
+                    preparingShot = true;
+                    nextShot = Time.realtimeSinceStartup + 300f;
+                }
+                if (_game.PendingPreparationFailure != null)
+                {
+                    steps.Add(new JObject { ["step"] = "preparation_blocked", ["ok"] = false, ["error"] = _game.PendingPreparationFailure.Error });
+                    StartCoroutine(Shot("blocked"));
+                    _game.ChoosePreparation(PreparationChoice.Back);
+                }
+                yield return new WaitForSeconds(0.5f);
+            }
+            report["enterSeconds"] = Math.Round(Time.realtimeSinceStartup - started, 1);
+            if (enter.IsFaulted) report["enterError"] = enter.Exception?.GetBaseException().ToString();
+            PreparationReport prep = _game.LastPreparation;
+            int generationsWhileEntering = _game.SceneAssets.GenerationsStarted;
+            report["generationCallsWhileEntering"] = generationsWhileEntering;
+            if (prep != null)
+            {
+                report["preparation"] = new JObject
+                {
+                    ["region"] = prep.RegionId, ["entities"] = prep.EntityCount, ["uniqueAppearances"] = prep.UniqueAppearances,
+                    ["cached"] = prep.Cached, ["generated"] = prep.Generated, ["generationCalls"] = prep.GenerationCalls,
+                    ["seconds"] = Math.Round(prep.Seconds, 1), ["ok"] = prep.Ok, ["failure"] = prep.Failure,
+                    ["timings"] = JArray.FromObject(prep.Timings.Select(t => new
+                    {
+                        t.Name, t.Seed, t.SeedAttempts, t.TransientWaits, image_s = Math.Round(t.ImageSeconds, 1),
+                        mesh_s = Math.Round(t.MeshSeconds, 1), total_s = Math.Round(t.TotalSeconds, 1), t.MeshPipelineId
+                    })),
+                    ["attemptLog"] = new JArray(prep.AttemptLog)
+                };
+            }
+            bool exploring = _game.Phase == GamePhase.Exploring && _game.Repository != null;
+            steps.Add(new JObject { ["step"] = "region_shown", ["ok"] = exploring, ["phase"] = _game.Phase.ToString() });
+            if (!exploring)
+            {
+                Finish(report, false);
+                yield break;
+            }
+
+            yield return Shot("region");
+
+            // No box anywhere: every spawned entity has a generated visual and no box renderer.
+            int views = 0, generated = 0, boxes = 0;
+            foreach (WorldObjectView v in _game.SpawnedViews.Values)
+            {
+                if (v == null) continue;
+                views++;
+                if (v.transform.Find(SceneAssetLibrary.VisualName) != null) generated++;
+                Transform box = v.transform.Find("BoxVisual");
+                if (box != null) boxes++;
+            }
+            steps.Add(new JObject { ["step"] = "all_generated", ["ok"] = views > 0 && views == generated && boxes == 0,
+                ["entities"] = views, ["generatedVisuals"] = generated, ["boxes"] = boxes,
+                ["decodedTemplates"] = _game.SceneAssets.DecodedTemplateCount });
+
+            // Close-ups of several kinds, then selection through the real raycast path.
+            foreach (WorldObjectKind kind in new[] { WorldObjectKind.Prop, WorldObjectKind.Npc, WorldObjectKind.Monster,
+                         WorldObjectKind.Item, WorldObjectKind.Exit, WorldObjectKind.Player })
+            {
+                WorldObjectView v = _game.SpawnedViews.Values.FirstOrDefault(x => x != null && x.Kind == kind);
+                if (v == null) continue;
+                FrameEntity(v);
+                yield return Shot("closeup-" + kind.ToString().ToLowerInvariant());
+            }
+
+            foreach (WorldObjectKind kind in new[] { WorldObjectKind.Prop, WorldObjectKind.Npc })
+            {
+                WorldObjectView v = _game.SpawnedViews.Values.FirstOrDefault(x => x != null && x.Kind == kind);
+                if (v == null)
+                {
+                    steps.Add(new JObject { ["step"] = "select_" + kind, ["ok"] = false, ["error"] = "none in region" });
+                    continue;
+                }
+                FrameEntity(v);
+                yield return new WaitForSeconds(0.3f);
+                BoxCollider col = v.GetComponentInChildren<BoxCollider>();
+                string colliderSize = col.size.ToString("F2"); // the interaction may rebuild the scene
+                string entityId = v.EntityId, label = v.DisplayLabel;
+                Vector3 screen = _game.MainCamera.WorldToScreenPoint(col.bounds.center);
+                WorldObjectView hit = _game.TrySelectAtScreenPoint(screen);
+                bool selected = hit != null && hit.EntityId == entityId;
+                yield return Shot("selected-" + kind.ToString().ToLowerInvariant());
+                int feedBefore = _game.FeedLines.Count;
+                string bannerBefore = _game.NarratorBanner;
+                if (selected) _game.TriggerPrimaryInteraction(hit);
+                yield return new WaitForSeconds(0.3f);
+                float until = Time.realtimeSinceStartup + 3600f; // an interaction can add entities (preparation)
+                while ((_game.IsBusy || _game.Phase != GamePhase.Exploring) && Time.realtimeSinceStartup < until) yield return null;
+                steps.Add(new JObject
+                {
+                    ["step"] = "select_and_interact_" + kind.ToString().ToLowerInvariant(),
+                    ["ok"] = selected && (_game.FeedLines.Count > feedBefore || _game.NarratorBanner != bannerBefore),
+                    ["entity"] = entityId, ["label"] = label, ["selected"] = selected,
+                    ["colliderSize"] = colliderSize, ["banner"] = _game.NarratorBanner,
+                    ["feedTail"] = new JArray(_game.FeedLines.Skip(Math.Max(0, _game.FeedLines.Count - 3)))
+                });
+            }
+            _game.ClearCameraOverride();
+            yield return Shot("after-interaction");
+            yield return Shot("follow-camera");
+
+            _game.Repository.SaveToDisk();
+            report["saveFolder"] = _game.Repository.SaveFolder;
+            report["storeFolder"] = _game.SceneAssets.StoreFolder;
+            report["storedAssets"] = JArray.FromObject(_game.SceneAssets.StoredEntries().Select(e => new
+            {
+                e.Key, e.Status, e.Kind, e.Prompt, e.Seed, e.Sha256, e.ByteLength, e.ImagePipelineId, e.MeshPipelineId,
+                e.Backend, e.ImageSeconds, e.MeshSeconds, e.LastError
+            }));
+            report["generationCallsThisRun"] = _game.SceneAssets.GenerationsStarted;
+            if (load != null)
+                steps.Add(new JObject { ["step"] = "reload_without_regeneration", ["ok"] = generationsWhileEntering == 0 &&
+                    prep != null && prep.Cached == prep.UniqueAppearances, ["generationCalls"] = generationsWhileEntering });
+            Finish(report, steps.All(x => (bool?)x["ok"] == true));
+        }
+
+        private void FrameEntity(WorldObjectView v)
+        {
+            BoxCollider col = v.GetComponentInChildren<BoxCollider>();
+            Bounds b = col != null ? col.bounds : new Bounds(v.transform.position + Vector3.up, Vector3.one);
+            float size = Mathf.Max(b.size.x, b.size.y, b.size.z);
+            Vector3 eye = b.center + new Vector3(0.35f, 0.45f, -1f).normalized * Mathf.Max(2.6f, size * 2.2f);
+            _game.SetCameraOverride(eye, b.center);
+        }
+
+        /// <summary>Captures after the camera settled and waits until the file exists (captures complete frames later).</summary>
+        private IEnumerator Shot(string name)
+        {
+            yield return new WaitForSeconds(0.3f);
+            string path = Path.Combine(_out, $"{++_shot:D2}-{name}.png");
+            if (File.Exists(path)) File.Delete(path);
+            ScreenCapture.CaptureScreenshot(path);
+            float until = Time.realtimeSinceStartup + 5f;
+            while (!File.Exists(path) && Time.realtimeSinceStartup < until) yield return null;
+            yield return new WaitForSeconds(0.2f);
+            Debug.Log("SCENE_ASSET_SMOKE_SHOT " + path);
+        }
+
+        private void Finish(JObject report, bool ok)
+        {
+            report["success"] = ok;
+            report["completedUtc"] = DateTime.UtcNow.ToString("O");
+            File.WriteAllText(Path.Combine(_out, "scene-asset-smoke.json"), report.ToString(Formatting.Indented));
+            Debug.Log((ok ? "SCENE_ASSET_SMOKE_PASSED " : "SCENE_ASSET_SMOKE_FAILED ") + _out);
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--quit-after-smoke") >= 0) StartCoroutine(QuitSoon());
+        }
+
+        private IEnumerator QuitSoon()
+        {
+            yield return new WaitForSeconds(1.5f); // let the last screenshot flush
+            _game.ExitGame();
+        }
+
+        private static string Arg(string[] args, string key)
+        {
+            int i = Array.IndexOf(args, key);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        }
+    }
+}

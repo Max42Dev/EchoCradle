@@ -205,7 +205,8 @@ namespace EchoCradle.Rpg
                     };
 
                     JObject data = await _client.StructuredJsonAsync(
-                        messages, schema, maxTokens: 1024, temperature: attempt == 1 ? 0.65f : 0.45f, deadlineMs: 110000, cancellationToken: token)
+                        messages, schema, maxTokens: 1024, temperature: attempt == 1 ? 0.65f : 0.45f, deadlineMs: 110000, cancellationToken: token,
+                        priority: OrchestratorPriority.Blocking)
                         .ConfigureAwait(false);
                     return ParseCampaignFoundationJson(data, worldTheme, seed);
                 }
@@ -502,7 +503,8 @@ namespace EchoCradle.Rpg
                     };
 
                     return await _client.StructuredJsonAsync(
-                        messages, schema, maxTokens: 1536, temperature: attempt == 1 ? 0.7f : 0.45f, deadlineMs: 120000, cancellationToken: token)
+                        messages, schema, maxTokens: 1536, temperature: attempt == 1 ? 0.7f : 0.45f, deadlineMs: 120000, cancellationToken: token,
+                        priority: OrchestratorPriority.Blocking)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)

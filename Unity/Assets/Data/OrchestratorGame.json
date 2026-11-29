@@ -11,8 +11,7 @@
         "agentic": "granite-4.2-8b-q4km:cuda",
         "tts": "kokoro-en-v0_19:cpu",
         "stt": "sensevoice-small:cpu",
-        "image": "placeholder-image:cpu",
-        "image_to_3d": "placeholder-box:cpu",
+        "image": "dreamshaper-8:cuda",
         "animation": "placeholder-motion:cpu"
     },
     "storage": {

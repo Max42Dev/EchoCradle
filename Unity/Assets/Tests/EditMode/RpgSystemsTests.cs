@@ -190,22 +190,27 @@ namespace EchoCradle.Tests
         }
 
         [Test]
-        public void LabeledBoxFactory_CreatesReadableTexture_BoxView_And_PlaceholderTone()
+        public void WorldSceneFactory_CreatesInvisibleColliderEntity_WithoutBoxRenderer_And_PlaceholderTone()
         {
             var parent = new GameObject("TestRoot");
             try
             {
-                GameObject box = LabeledBoxFactory.CreateLabeledBox(
-                    parent.transform, "prop.reactor", "PROP", "Plasma Reactor", "Humming core",
-                    new Color(0.3f, 0.7f, 0.9f), Vector3.zero, new Vector3(1.5f, 2f, 1.5f),
-                    WorldObjectKind.Prop, solidCollider: true);
-                WorldObjectView view = box.GetComponent<WorldObjectView>();
+                GameObject entity = WorldSceneFactory.CreateEntity(
+                    parent.transform, "prop.reactor", WorldObjectKind.Prop, "Plasma Reactor", "Humming core",
+                    Vector3.zero, new Bounds(new Vector3(0f, 1f, 0f), new Vector3(1.5f, 2f, 1.5f)), solidCollider: true);
+                WorldObjectView view = entity.GetComponent<WorldObjectView>();
                 Assert.That(view, Is.Not.Null);
                 Assert.That(view.DisplayLabel, Is.EqualTo("Plasma Reactor"));
-                Renderer rend = box.GetComponentInChildren<Renderer>();
-                Assert.That(rend.sharedMaterial.mainTexture, Is.Not.Null);
+                Assert.That(entity.GetComponentsInChildren<Renderer>(true), Is.Empty, "No box or label texture may be rendered.");
+                BoxCollider col = entity.GetComponentInChildren<BoxCollider>();
+                Assert.That(col.isTrigger, Is.False);
+                Assert.That(col.GetComponent<WorldObjectView>().EntityId, Is.EqualTo("prop.reactor"));
 
-                AudioClip tone = LabeledBoxFactory.CreatePlaceholderTone("beep", 440f, 0.08f);
+                WorldSceneFactory.FitCollider(entity, new Bounds(new Vector3(0f, 0.4f, 0f), new Vector3(1f, 0.8f, 0.6f)));
+                Assert.That(col.size.y, Is.EqualTo(0.8f).Within(1e-5f));
+                Assert.That(view.LabelHeight, Is.EqualTo(1.15f).Within(1e-5f));
+
+                AudioClip tone = WorldSceneFactory.CreatePlaceholderTone("beep", 440f, 0.08f);
                 Assert.That(tone.samples, Is.GreaterThan(100));
                 UnityEngine.Object.DestroyImmediate(tone);
             }
@@ -530,8 +535,10 @@ namespace EchoCradle.Tests
                                     ["turn_id"] = JValue.CreateNull(),
                                     ["kind"] = "text",
                                     ["state"] = "succeeded",
+                                    ["phase"] = "succeeded",
                                     ["revision"] = 2,
                                     ["host_pending"] = false,
+                                    ["priority"] = "interactive", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["finished_ms"] = JValue.CreateNull() },
                                     ["selected_model"] = JValue.CreateNull(),
                                     ["error"] = JValue.CreateNull(),
                                     ["result"] = new JObject

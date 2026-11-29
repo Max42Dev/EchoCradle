@@ -60,7 +60,7 @@ namespace EchoCradle.Rpg
                 yield return WaitTask(finishTask, 120f);
             }
 
-            yield return WaitWhileBusy(180f);
+            yield return WaitWhileBusy(3600f); // includes 3D preparation
             bool inWorld = _game.Phase == GamePhase.Exploring && _game.Repository != null;
             steps.Add(new JObject
             {
@@ -156,7 +156,7 @@ namespace EchoCradle.Rpg
                 _game.TriggerPrimaryInteraction(exitView);
                 Destroy(viewGo);
                 yield return new WaitForSeconds(0.2f);
-                yield return WaitWhileBusy(180f);
+                yield return WaitWhileBusy(3600f); // includes 3D preparation
             }
 
             yield return new WaitForSeconds(0.5f);
@@ -170,11 +170,11 @@ namespace EchoCradle.Rpg
                 ["totalRegions"] = repo.Regions.Count
             });
 
-            // Step 6: Live TTS -> STT round-trip + Placeholder Visual/3D/Animation pipeline verification
+            // Step 6: Live TTS -> STT round-trip + generated scene visuals
             var client = _game.ActiveOrchestratorClient;
             if (client != null)
             {
-                var audioVisualStep = new JObject { ["step"] = "tts_stt_and_placeholder_visuals" };
+                var audioVisualStep = new JObject { ["step"] = "tts_stt_and_generated_visuals" };
                 var ttsTask = client.SynthesizeAsync("Welcome to Echo Cradle. The frontier awaits your decision.");
                 yield return WaitTask(ttsTask, 60f);
                 if (ttsTask.IsCompletedSuccessfully)
@@ -194,31 +194,17 @@ namespace EchoCradle.Rpg
                     audioVisualStep["voiceError"] = ttsTask.Exception?.GetBaseException().Message ?? "timeout";
                 }
 
-                var imgTask = client.GenerateImageAsync($"{theme}: {repo.Player.Name}", repo.Campaign.Seed, "", 30000);
-                yield return WaitTask(imgTask, 30f);
-                if (imgTask.IsCompletedSuccessfully)
+                // Visuals: every entity in the shown region carries a generated mesh (no boxes).
+                int entities = 0, generated = 0;
+                foreach (WorldObjectView v in _game.SpawnedViews.Values)
                 {
-                    var imgRes = imgTask.Result;
-                    var boxTask = client.Generate3DAsync(imgRes.Payload, repo.Campaign.Seed, 30000);
-                    yield return WaitTask(boxTask, 30f);
-                    var animTask = boxTask.IsCompletedSuccessfully
-                        ? client.Animate3DAsync(boxTask.Result.Payload, repo.Campaign.Seed, 30000)
-                        : null;
-                    if (animTask != null) yield return WaitTask(animTask, 30f);
-
-                    bool visOk = animTask != null && animTask.IsCompletedSuccessfully && animTask.Result.ByteLength > 256;
-                    audioVisualStep["visualOk"] = visOk;
-                    audioVisualStep["pngBytes"] = imgRes.ByteLength;
-                    audioVisualStep["animatedGlbBytes"] = visOk ? animTask.Result.ByteLength : 0;
-
-                    yield return WaitTask(client.ReleaseArtifactAsync(imgRes.ArtifactId), 5f);
-                    if (boxTask.IsCompletedSuccessfully) yield return WaitTask(client.ReleaseArtifactAsync(boxTask.Result.ArtifactId), 5f);
-                    if (visOk) yield return WaitTask(client.ReleaseArtifactAsync(animTask.Result.ArtifactId), 5f);
+                    if (v == null) continue;
+                    entities++;
+                    if (v.transform.Find(SceneAssetLibrary.VisualName) != null) generated++;
                 }
-                else
-                {
-                    audioVisualStep["visualOk"] = false;
-                }
+                audioVisualStep["visualOk"] = entities > 0 && entities == generated;
+                audioVisualStep["entities"] = entities;
+                audioVisualStep["generatedVisuals"] = generated;
                 audioVisualStep["ok"] = ((bool?)audioVisualStep["voiceOk"] ?? false) && ((bool?)audioVisualStep["visualOk"] ?? false);
                 steps.Add(audioVisualStep);
             }

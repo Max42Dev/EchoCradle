@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Orchestration;
 using EchoCradle.CharacterPreview;
+using EchoCradle.Rpg;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -108,6 +109,8 @@ namespace EchoCradle.Interview
                 Debug.LogWarning("Companion preload failed: " + (error is OrchestratorException remote ? remote.Code : error.GetType().Name));
             }
         }
+
+        private const string AnimationUnsupported = "ANIMATION_UNSUPPORTED_FOR_SCENE_MESH";
 
         private string Ui(string key) => (string)_config["ui"][key];
 
@@ -302,7 +305,8 @@ namespace EchoCradle.Interview
             catch (Exception error)
             {
                 _error = true;
-                _status = error.Message == "MICROPHONE_UNAVAILABLE" ? Ui("noMicrophone") : Ui("error");
+                _status = error.Message == "MICROPHONE_UNAVAILABLE" ? Ui("noMicrophone")
+                    : error.Message == AnimationUnsupported ? Ui("animationUnsupported") : Ui("error");
                 Debug.LogWarning("Interview stopped: " + (error is OrchestratorException remote ? remote.Code : error.GetType().Name));
             }
             finally
@@ -464,7 +468,9 @@ namespace EchoCradle.Interview
             _creation.ModelReceived(modelBytes, model.ArtifactId);
             await save.SaveAppearanceAsync(_creation, modelBytes, ".glb", token);
             await ReleaseVisualAsync(model.ArtifactId);
-            await _preview.ShowModelAsync(modelBytes, token, sourceZUp: true);
+            // Scene-contract meshes (TripoSG/TRELLIS) are already Y-up; only raw TripoSR output is Z-up.
+            bool sceneContractMesh = SceneMeshValidator.IsSceneContract(modelBytes);
+            await _preview.ShowModelAsync(modelBytes, token, sourceZUp: !sceneContractMesh);
             _subtitle = "Static 3D preview. Continue when ready to generate animations.";
             _continue = false;
             _reviewFrame = Time.frameCount;
@@ -475,6 +481,10 @@ namespace EchoCradle.Interview
             _reviewOpen = true;
             while (!_continue) await Awaitable.NextFrameAsync(token);
             _reviewOpen = false;
+            // Rigging is proven only for TripoSR character meshes: the real animate_3d refuses
+            // scene-contract meshes and the placeholder would replace the mesh with an animated
+            // box. Stop honestly instead of saving a box as the generated character.
+            if (sceneContractMesh) throw new InvalidOperationException(AnimationUnsupported);
             uint animationSeed = _creation.StartAnimation();
             await save.SaveAppearanceAsync(_creation, null, ".glb", token);
             _subtitle = "Generating animations…";

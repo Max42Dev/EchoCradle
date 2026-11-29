@@ -104,7 +104,8 @@ public sealed class CharacterCreationFlowTests
         {
             ["v"] = 1, ["protocol_version"] = 1, ["service_instance_id"] = Guid.NewGuid().ToString("D"),
             ["job_id"] = Guid.NewGuid().ToString("D"), ["session_id"] = null, ["turn_id"] = null,
-            ["kind"] = "text", ["state"] = state, ["revision"] = 1, ["host_pending"] = false,
+            ["kind"] = "text", ["state"] = state, ["phase"] = state, ["revision"] = 1, ["host_pending"] = false,
+            ["priority"] = "interactive", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["finished_ms"] = JValue.CreateNull() },
             ["selected_model"] = null, ["error"] = null,
             ["result"] = state == "succeeded" ? new JObject { ["text"] = "", ["calls"] = new JArray() } : null
         };

@@ -274,7 +274,8 @@ namespace EchoCradle.Orchestration
         }
 
         public Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float temperature, int deadlineMs,
-            Action<string> onDelta, CancellationToken cancellationToken = default)
+            Action<string> onDelta, CancellationToken cancellationToken = default,
+            OrchestratorPriority priority = OrchestratorPriority.Interactive)
         {
             // Snapshot mutable caller data before handing it to the worker. Do not mutate during this call.
             JArray copy = messages == null ? null : (JArray)messages.DeepClone();
@@ -283,7 +284,7 @@ namespace EchoCradle.Orchestration
                 OrchestratorSession session = _session;
                 if (session == null) throw new OrchestratorException("NO_SESSION");
                 return await session.TextAsync(copy, maxTokens, temperature, deadlineMs,
-                    onDelta, cancellationToken).ConfigureAwait(false);
+                    onDelta, cancellationToken, priority).ConfigureAwait(false);
             });
         }
 
@@ -297,7 +298,8 @@ namespace EchoCradle.Orchestration
             int maxTokens = 1024,
             float temperature = 0.65f,
             int deadlineMs = 90000,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            OrchestratorPriority priority = OrchestratorPriority.Interactive)
         {
             JArray msgCopy = messages == null ? null : (JArray)messages.DeepClone();
             JObject schemaCopy = jsonSchema == null ? null : (JObject)jsonSchema.DeepClone();
@@ -331,6 +333,7 @@ namespace EchoCradle.Orchestration
                     JObject spec = new JObject
                     {
                         ["kind"] = "text",
+                        ["priority"] = OrchestratorPriorities.Wire(priority),
                         ["messages"] = msgCopy,
                         ["json_schema"] = schemaCopy,
                         ["max_tokens"] = maxTokens,
@@ -528,7 +531,8 @@ namespace EchoCradle.Orchestration
                 catch (Exception) { }
         }
 
-        public async Task<string> TranscribeAsync(byte[] pcm, CancellationToken cancellationToken = default)
+        public async Task<string> TranscribeAsync(byte[] pcm, CancellationToken cancellationToken = default,
+            OrchestratorPriority priority = OrchestratorPriority.Interactive)
         {
             if (pcm == null || pcm.Length == 0 || pcm.Length > OrchestratorWire.PcmLimit || pcm.Length % 2 != 0)
                 throw new OrchestratorException("INVALID_PCM");
@@ -546,7 +550,8 @@ namespace EchoCradle.Orchestration
                     artifact = OrchestratorWire.Id(upload["artifact_id"]);
                     JObject result = await RunJobAsync(new JObject
                     {
-                        ["kind"] = "stt", ["input_artifact_id"] = artifact, ["deadline_ms"] = 120000
+                        ["kind"] = "stt", ["priority"] = OrchestratorPriorities.Wire(priority),
+                        ["input_artifact_id"] = artifact, ["deadline_ms"] = 120000
                     }, linked.Token, _ => consumed = true).ConfigureAwait(false);
                     return OrchestratorWire.Text(result["text"]);
                 }
@@ -564,7 +569,8 @@ namespace EchoCradle.Orchestration
             }
         }
 
-        public Task<PcmAudio> SynthesizeAsync(string text, CancellationToken cancellationToken = default)
+        public Task<PcmAudio> SynthesizeAsync(string text, CancellationToken cancellationToken = default,
+            OrchestratorPriority priority = OrchestratorPriority.Interactive)
         {
             return Task.Run(async () =>
             {
@@ -575,7 +581,8 @@ namespace EchoCradle.Orchestration
                     linked.CancelAfter(120000); // Total: admission, polling, download, verification and cleanup.
                     JObject result = await RunJobAsync(new JObject
                     {
-                        ["kind"] = "tts", ["text"] = text, ["deadline_ms"] = 120000
+                        ["kind"] = "tts", ["priority"] = OrchestratorPriorities.Wire(priority),
+                        ["text"] = text, ["deadline_ms"] = 120000
                     }, linked.Token).ConfigureAwait(false);
                     string artifact = OrchestratorWire.Id(result["artifact_id"]);
                     try
@@ -651,6 +658,7 @@ namespace EchoCradle.Orchestration
                             string[] jobs;
                             lock (_sync) { jobs = new string[_jobs.Count]; _jobs.CopyTo(jobs); }
                             foreach (string id in jobs) await CancelQuietlyAsync(id, cleanup.Token).ConfigureAwait(false);
+                            await CancelBatchesQuietlyAsync(cleanup.Token).ConfigureAwait(false);
                             // Wait for an in-flight session creation to finish its own cleanup.
                             try { await _sessionGate.WaitAsync(cleanup.Token).ConfigureAwait(false); }
                             catch (OperationCanceledException) { _http.Dispose(); return; }

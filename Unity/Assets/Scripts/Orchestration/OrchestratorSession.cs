@@ -365,7 +365,7 @@ namespace EchoCradle.Orchestration
         }
 
         internal async Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float temperature,
-            int deadlineMs, Action<string> onDelta, CancellationToken token)
+            int deadlineMs, Action<string> onDelta, CancellationToken token, OrchestratorPriority priority = OrchestratorPriority.Interactive)
         {
             if (messages == null || messages.Count == 0 || messages.Count > 64 || maxTokens < 1 ||
                 maxTokens > 1536 || float.IsNaN(temperature) || float.IsInfinity(temperature) ||
@@ -405,7 +405,8 @@ namespace EchoCradle.Orchestration
                     }
                     JObject result = await _client.RunJobAsync(new JObject
                     {
-                        ["kind"] = "text", ["session_id"] = _id, ["turn_id"] = _turn,
+                        ["kind"] = "text", ["priority"] = OrchestratorPriorities.Wire(priority),
+                        ["session_id"] = _id, ["turn_id"] = _turn,
                         ["messages"] = messages, ["max_tokens"] = maxTokens, ["temperature"] = temperature,
                         ["deadline_ms"] = remaining, ["streaming"] = true, ["idempotency_key"] = _turn
                     }, token, id =>

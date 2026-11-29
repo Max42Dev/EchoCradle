@@ -14,6 +14,19 @@ namespace EchoCradle.Orchestration
         public int Revision { get; }
         public bool HostPending { get; }
         public bool IsTerminal => State == "succeeded" || State == "failed" || State == "cancelled";
+        public OrchestratorPriority Priority { get; }
+        /// <summary>queued, waiting_dependency, waiting_resources while queued; otherwise the state.</summary>
+        public string Phase { get; }
+        /// <summary>Why a queued job waits (reason: dependency, model_busy, provisioning,
+        /// resources, queued_behind), else null. A copy.</summary>
+        public JObject Wait => (JObject)_wait?.DeepClone();
+        public string BatchId { get; }
+        public string Ref { get; }
+        /// <summary>Service-clock milliseconds; null until the job reaches that point.</summary>
+        public long? QueuedMs { get; }
+        public long? StartedMs { get; }
+        public long? FinishedMs { get; }
+        private readonly JObject _wait;
         public string Text { get; }
         public string PartialText { get; }
         public IReadOnlyList<OrchestratorToolCall> Calls { get; }
@@ -39,6 +52,19 @@ namespace EchoCradle.Orchestration
                 !IsTerminal && State != "queued" && State != "running" && State != "waiting_tool")
                 throw new OrchestratorException("PROTOCOL_ERROR");
             Revision = OrchestratorWire.Integer(data["revision"], 1, int.MaxValue);
+            Priority = OrchestratorPriorities.Parse(data["priority"]);
+            Phase = OrchestratorPriorities.Phase(data["phase"], State);
+            JToken wait = data["wait"] ?? throw new OrchestratorException("PROTOCOL_ERROR");
+            if (wait.Type != JTokenType.Null && !(wait is JObject) || State != "queued" && wait.Type != JTokenType.Null)
+                throw new OrchestratorException("PROTOCOL_ERROR");
+            _wait = wait as JObject;
+            BatchId = OrchestratorWire.NullableId(data["batch_id"]);
+            JToken reference = data["ref"] ?? throw new OrchestratorException("PROTOCOL_ERROR");
+            Ref = reference.Type == JTokenType.Null ? null : OrchestratorWire.Text(reference, 64);
+            if (!(data["timing"] is JObject timing)) throw new OrchestratorException("PROTOCOL_ERROR");
+            QueuedMs = OrchestratorWire.NullableLong(timing["queued_ms"]);
+            StartedMs = OrchestratorWire.NullableLong(timing["started_ms"]);
+            FinishedMs = OrchestratorWire.NullableLong(timing["finished_ms"]);
             HostPending = OrchestratorWire.Boolean(data["host_pending"]);
             _selectedModel = data["selected_model"]?.DeepClone() ?? throw new OrchestratorException("PROTOCOL_ERROR");
             if (_selectedModel.Type != JTokenType.Null && !(_selectedModel is JObject))

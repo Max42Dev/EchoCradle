@@ -4,7 +4,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using GLTFast;
-using GLTFast.Materials;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -132,35 +131,17 @@ namespace EchoCradle.CharacterPreview
                 if (sourceZUp) model.transform.localRotation = Quaternion.Euler(-90f, 0f, 0f);
                 model.layer = _layer;
                 model.SetActive(false);
-                importer = new GltfImport(
-                    downloadProvider: new EmbeddedOnlyDownloadProvider(),
-                    materialGenerator: new BuiltInMaterialGenerator());
-                var settings = new ImportSettings
-                {
-                    AnimationMethod = AnimationMethod.Legacy,
-                    NodeNameMethod = NameImportMethod.OriginalUnique
-                };
-
                 // Do not pass cancellation into loading: this release contains
                 // cancellation paths around native jobs. Let the stage settle,
                 // then dispose safely in finally if this request was superseded.
-                bool loaded = await importer.LoadGltfBinary(bytes, importSettings: settings);
+                importer = await EmbeddedGlbImport.LoadAsync(bytes);
                 CheckRequest(generation, token);
-                if (!loaded) throw new InvalidDataException("glTFast could not load the character GLB.");
 
-                var instantiator = new GameObjectInstantiator(importer, model.transform,
-                    settings: new InstantiationSettings
-                    {
-                        Layer = _layer,
-                        Mask = ComponentType.Mesh | ComponentType.Animation,
-                        SkinUpdateWhenOffscreen = true
-                    });
-                bool instantiated = await importer.InstantiateMainSceneAsync(instantiator);
+                GameObjectInstantiator instantiator = await EmbeddedGlbImport.InstantiateAsync(
+                    importer, model.transform, _layer, includeAnimation: true);
                 CheckRequest(generation, token);
-                if (!instantiated) throw new InvalidDataException("glTFast could not instantiate the GLB main scene.");
 
                 Renderer[] renderers = model.GetComponentsInChildren<Renderer>(true);
-                if (renderers.Length == 0) throw new InvalidDataException("GLB main scene contains no renderable meshes.");
                 foreach (Renderer renderer in renderers)
                 {
                     renderer.enabled = false;
@@ -270,20 +251,7 @@ namespace EchoCradle.CharacterPreview
                 throw new InvalidDataException("Preview byte count is empty or exceeds its limit.");
         }
 
-        private static void ValidateGlb(byte[] bytes)
-        {
-            ValidateBytes(bytes, MaxModelBytes);
-            if (bytes.Length < 20 || bytes[0] != 0x67 || bytes[1] != 0x6c ||
-                bytes[2] != 0x54 || bytes[3] != 0x46 || ReadUInt32(bytes, 4) != 2 ||
-                ReadUInt32(bytes, 8) != (uint)bytes.Length)
-                throw new InvalidDataException("Preview requires a complete GLB 2.0 file.");
-        }
-
-        private static uint ReadUInt32(byte[] bytes, int offset)
-        {
-            return (uint)(bytes[offset] | bytes[offset + 1] << 8 |
-                bytes[offset + 2] << 16 | bytes[offset + 3] << 24);
-        }
+        private static void ValidateGlb(byte[] bytes) => EmbeddedGlbImport.ValidateContainer(bytes, MaxModelBytes);
 
         private void EnsureRig()
         {

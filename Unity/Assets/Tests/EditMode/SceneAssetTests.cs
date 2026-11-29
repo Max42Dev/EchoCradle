@@ -1,0 +1,535 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using EchoCradle.Orchestration;
+using EchoCradle.Rpg;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace EchoCradle.Tests
+{
+    public sealed class SceneAssetTests
+    {
+        private string _tempDir;
+
+        [SetUp]
+        public void SetUp()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), "EchoCradleSceneAssets-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_tempDir);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            try { Directory.Delete(_tempDir, true); }
+            catch (Exception) { }
+        }
+
+        private static CampaignData Campaign(uint seed = 77u) =>
+            new CampaignData { Seed = seed, WorldTheme = "Clockwork Marsh Kingdom" };
+
+        // ---------------- keys, seeds, prompts ----------------
+
+        [Test]
+        public void Keys_And_Seeds_AreDeterministic_AndIgnoreUnstableFields()
+        {
+            var npc = new CharacterRecord { Id = "npc.1", Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith", Mood = "calm" };
+            AppearanceRequest a = SceneAppearance.ForCharacter(npc, Campaign());
+            npc.Mood = "furious";
+            npc.Position = new Vec3Data(5f, 0f, 3f);
+            AppearanceRequest b = SceneAppearance.ForCharacter(npc, Campaign());
+            Assert.That(b.Key, Is.EqualTo(a.Key));
+            Assert.That(b.Seed, Is.EqualTo(a.Seed));
+            Assert.That(a.Key, Does.Match("^[0-9a-f]{64}$"));
+            Assert.That(a.Seed, Is.Not.EqualTo(0u));
+            Assert.That(a.Seed, Is.EqualTo(SceneAppearance.DeriveSeed(77u, a.Key)));
+
+            AppearanceRequest otherCampaign = SceneAppearance.ForCharacter(npc, Campaign(78u));
+            Assert.That(otherCampaign.Key, Is.Not.EqualTo(a.Key));
+            Assert.That(otherCampaign.Seed, Is.Not.EqualTo(a.Seed));
+
+            // Same normalized prompt, different kind => different key.
+            Assert.That(SceneAppearance.ComputeKey("x", AppearanceKind.Object, 1u),
+                Is.Not.EqualTo(SceneAppearance.ComputeKey("x", AppearanceKind.Character, 1u)));
+            // Retry seeds are derived deterministically and differ per attempt.
+            Assert.That(RegionAssetPreparer.AttemptSeed(a, 1), Is.EqualTo(a.Seed));
+            Assert.That(RegionAssetPreparer.AttemptSeed(a, 2), Is.EqualTo(RegionAssetPreparer.AttemptSeed(a, 2)));
+            Assert.That(RegionAssetPreparer.AttemptSeed(a, 2), Is.Not.EqualTo(RegionAssetPreparer.AttemptSeed(a, 3)));
+        }
+
+        [Test]
+        public void Prompts_UseRecordAndTheme_WithKindSuffixes_AndNormalize()
+        {
+            var prop = new PropRecord { Id = "prop.chest", Label = "Wooden  Treasure\tChest", Description = "An iron-banded chest. It hums softly." };
+            AppearanceRequest p = SceneAppearance.ForProp(prop, Campaign());
+            Assert.That(p.Kind, Is.EqualTo(AppearanceKind.Object));
+            Assert.That(p.Prompt, Does.StartWith("wooden treasure chest, an iron-banded chest, clockwork marsh kingdom style"));
+            Assert.That(p.Prompt, Does.EndWith(SceneAppearance.ObjectSuffix));
+            Assert.That(p.Prompt, Does.Not.Contain("hums"), "Only the first clause of the description is used.");
+            Assert.That(p.NegativePrompt, Is.EqualTo(SceneAppearance.ObjectNegative));
+
+            var monster = new CharacterRecord { Kind = EntityKind.Monster, IsHostile = true, Name = "Ash Wyrm", Role = "Cinder Beast" };
+            AppearanceRequest m = SceneAppearance.ForCharacter(monster, Campaign());
+            Assert.That(m.Kind, Is.EqualTo(AppearanceKind.Character));
+            Assert.That(m.Prompt, Does.StartWith("ash wyrm, cinder beast"));
+            Assert.That(m.Prompt, Does.EndWith(SceneAppearance.CharacterSuffix));
+
+            var npc = new CharacterRecord { Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith" };
+            Assert.That(SceneAppearance.ForCharacter(npc, Campaign()).Prompt, Does.Not.Contain("mira"));
+
+            var exit = new RegionExit { ExitId = "exit.n", Label = "Rusted Sluice Gate", Direction = "north" };
+            AppearanceRequest e = SceneAppearance.ForExit(exit, Campaign());
+            Assert.That(e.Prompt, Does.Contain("rusted sluice gate, gateway arch"));
+            Assert.That(e.Prompt, Does.EndWith(SceneAppearance.ExitSuffix));
+
+            var longProp = new PropRecord { Label = "Obelisk", Description = new string('a', 30) + " " + new string('b', 300) };
+            Assert.That(SceneAppearance.ForProp(longProp, Campaign()).Prompt.Length, Is.LessThan(400));
+            Assert.That(SceneAppearance.NormalizePrompt("  Hello ,  World!  "), Is.EqualTo("hello, world"));
+        }
+
+        [Test]
+        public void RegionPlan_CoversEveryVisibleEntity_DedupesIdenticalAppearances()
+        {
+            var repo = new WorldRepository();
+            repo.InitializeNew(Campaign(), WorldGenerationCoordinator.BuildFallbackManifest("Clockwork", 77u), _tempDir);
+            var region = new RegionRecord { Id = "region.01", Name = "Crossroads" };
+            region.Props.Add(new PropRecord { Id = "prop.a", Label = "Anvil" });
+            region.Props.Add(new PropRecord { Id = "prop.b", Label = "Anvil" });
+            region.Exits.Add(new RegionExit { ExitId = "exit.1", Label = "North Road", Direction = "north" });
+            repo.Regions[region.Id] = region;
+            repo.Regions["region.02"] = new RegionRecord { Id = "region.02", Props = { new PropRecord { Id = "prop.far", Label = "Far Tower" } } };
+            repo.Campaign.CurrentRegionId = region.Id;
+            repo.Characters["player.main"] = new CharacterRecord { Id = "player.main", Kind = EntityKind.Player, Role = "Artificer", RegionId = region.Id };
+            repo.Characters["npc.1"] = new CharacterRecord { Id = "npc.1", Role = "Guard", RegionId = region.Id };
+            repo.Characters["npc.down"] = new CharacterRecord { Id = "npc.down", Role = "Bandit", RegionId = region.Id, IsDefeated = true };
+            repo.Characters["npc.away"] = new CharacterRecord { Id = "npc.away", Role = "Hermit", RegionId = "region.02" };
+            repo.Items["item.1"] = new ItemRecord { Id = "item.1", Name = "Healing Draught", RegionId = region.Id };
+            repo.Items["item.2"] = new ItemRecord { Id = "item.2", Name = "Healing Draught", RegionId = region.Id };
+            repo.Items["item.owned"] = new ItemRecord { Id = "item.owned", Name = "Key", RegionId = region.Id, OwnerEntityId = "player.main" };
+
+            RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, region.Id);
+            Assert.That(plan.EntityCount, Is.EqualTo(8)); // player, 2 npcs, 2 props, 2 items, 1 exit
+            Assert.That(plan.Unique.Count, Is.EqualTo(6)); // anvil x2 and draught x2 deduped
+            Assert.That(plan.TryGet("npc.down", out _), Is.True, "Defeated characters reuse their mesh; no box.");
+            Assert.That(plan.TryGet("exit.1", out _), Is.True);
+            Assert.That(plan.TryGet("npc.away", out _), Is.False);
+            Assert.That(plan.TryGet("item.owned", out _), Is.False);
+            plan.TryGet("prop.a", out AppearanceRequest pa);
+            plan.TryGet("prop.b", out AppearanceRequest pb);
+            Assert.That(pa.Key, Is.EqualTo(pb.Key));
+            Assert.That(RegionAppearancePlan.Build(repo, region.Id).Unique.Select(r => r.Key),
+                Is.EqualTo(plan.Unique.Select(r => r.Key)), "Plan order is deterministic.");
+        }
+
+        // ---------------- store ----------------
+
+        [Test]
+        public void Store_RoundTrip_ContentAddressed_SharedBySnapshots_AndHashChecked()
+        {
+            string slot = Path.Combine(_tempDir, "slot");
+            Directory.CreateDirectory(Path.Combine(slot, "snapshots", "20261129-r0002"));
+            File.WriteAllText(Path.Combine(slot, "campaign.json"), "{}");
+            AppearanceRequest request = SceneAppearance.ForProp(new PropRecord { Label = "Anvil" }, Campaign());
+            byte[] glb = ContractGlb(request.Seed);
+            var store = new SceneAssetStore(slot);
+            store.Load();
+            string sha = store.StoreReady(new SceneAssetIndexEntry
+            {
+                Key = request.Key, Kind = "Object", Prompt = request.Prompt, Seed = request.Seed, MeshPipelineId = "triposg:cuda"
+            }, glb, new byte[] { 1, 2, 3 });
+            Assert.That(sha, Is.EqualTo(SceneAppearance.Sha256Hex(glb)));
+            Assert.That(File.Exists(store.GlbPath(sha)));
+
+            // A snapshot folder resolves to the same per-story asset folder.
+            var fromSnapshot = new SceneAssetStore(Path.Combine(slot, "snapshots", "20261129-r0002"));
+            Assert.That(fromSnapshot.Folder, Is.EqualTo(store.Folder));
+            fromSnapshot.Load();
+            Assert.That(fromSnapshot.TryGet(request.Key, out SceneAssetIndexEntry entry), Is.True);
+            Assert.That(entry.Status, Is.EqualTo(SceneAssetIndexEntry.StatusReady));
+            Assert.That(entry.Sha256, Is.EqualTo(sha));
+            Assert.That(entry.MeshPipelineId, Is.EqualTo("triposg:cuda"));
+            Assert.That(fromSnapshot.ReadVerifiedGlb(sha), Is.EqualTo(glb));
+            string index = File.ReadAllText(store.IndexPath);
+            Assert.That(index, Does.Not.Contain("UnityEngine"));
+
+            // Tampered bytes are refused.
+            byte[] bad = (byte[])glb.Clone();
+            bad[bad.Length - 1] ^= 0x20;
+            File.WriteAllBytes(store.GlbPath(sha), bad);
+            Assert.Throws<InvalidDataException>(() => fromSnapshot.ReadVerifiedGlb(sha));
+
+            // A failure never overwrites a ready row.
+            Assert.That(store.RecordFailure(request, "x"), Is.EqualTo(0));
+            Assert.That(store.TryGet(request.Key, out SceneAssetIndexEntry still) && still.Status == SceneAssetIndexEntry.StatusReady);
+        }
+
+        // ---------------- validator ----------------
+
+        [Test]
+        public void Validator_AcceptsContractMesh_RejectsPlaceholderAndSeedMismatch()
+        {
+            SceneMeshProvenance prov = SceneMeshValidator.Validate(ContractGlb(5u), 5u);
+            Assert.That(prov.PipelineId, Is.EqualTo("triposg:cuda"));
+            Assert.Throws<InvalidDataException>(() => SceneMeshValidator.Validate(ContractGlb(5u), 6u));
+            Assert.Throws<InvalidDataException>(() => SceneMeshValidator.Validate(Glb(new JObject
+            {
+                ["asset"] = new JObject { ["version"] = "2.0", ["generator"] = "EchoCradle PlaceholderBox seed=5" },
+                ["meshes"] = new JArray(new JObject { ["primitives"] = new JArray() })
+            }), null));
+            Assert.Throws<InvalidDataException>(() => SceneMeshValidator.Validate(ContractGlb(5u, "placeholder-box:cpu"), 5u));
+            byte[] truncated = ContractGlb(5u).Take(30).ToArray();
+            Assert.Throws<InvalidDataException>(() => SceneMeshValidator.Validate(truncated, null));
+        }
+
+        // ---------------- preparer ----------------
+
+        /// <summary>Runs each graph's jobs in order; Behaviour(n, seed) makes the nth job's result.</summary>
+        private sealed class FakeGenerator : ISceneAssetGenerator
+        {
+            public readonly List<uint> Seeds = new List<uint>();
+            public readonly List<int> RoundSizes = new List<int>();
+            public Func<int, uint, GeneratedSceneAsset> Behaviour;
+            public Exception GraphError;
+            public int Released;
+            public TaskCompletionSource<bool> Block;
+
+            public async Task GenerateAsync(IReadOnlyList<SceneAssetJob> jobs, Func<SceneAssetOutcome, Task<bool>> onOutcome,
+                Action<SceneGraphProgress> onProgress, Func<double> clock, CancellationToken token)
+            {
+                RoundSizes.Add(jobs.Count);
+                if (GraphError != null) throw GraphError;
+                foreach (SceneAssetJob job in jobs)
+                {
+                    Seeds.Add(job.Seed);
+                    onProgress(new SceneGraphProgress { Current = job, Step = "3D model", CurrentStartedAt = clock() });
+                    if (Block != null)
+                    {
+                        using (token.Register(() => Block.TrySetCanceled()))
+                            await Block.Task;
+                    }
+                    await Task.Yield();
+                    SceneAssetOutcome outcome;
+                    try { outcome = new SceneAssetOutcome(job, Behaviour(Seeds.Count, job.Seed), null); }
+                    catch (Exception error) { outcome = new SceneAssetOutcome(job, null, error); }
+                    if (!await onOutcome(outcome)) return;
+                }
+            }
+
+            public Task ReleaseAsync(GeneratedSceneAsset asset)
+            {
+                Released++;
+                return Task.CompletedTask;
+            }
+        }
+
+        private static GeneratedSceneAsset Asset(byte[] glb)
+        {
+            var a = new GeneratedSceneAsset { Glb = glb, Png = new byte[] { 9 }, ImagePipelineId = "dreamshaper-8:cuda" };
+            a.ArtifactIds.Add("a");
+            return a;
+        }
+
+        private SceneAssetStore NewStore()
+        {
+            var store = new SceneAssetStore(Path.Combine(_tempDir, "slot-" + Guid.NewGuid().ToString("N")));
+            store.Load();
+            return store;
+        }
+
+        private static List<AppearanceRequest> Requests(params string[] labels) =>
+            labels.Select(l => SceneAppearance.ForProp(new PropRecord { Label = l }, Campaign())).ToList();
+
+        [Test]
+        public async Task Preparer_StoredAssetsAreReused_WithoutRegeneration()
+        {
+            SceneAssetStore store = NewStore();
+            List<AppearanceRequest> requests = Requests("Anvil", "Barrel");
+            var gen = new FakeGenerator { Behaviour = (n, seed) => Asset(ContractGlb(seed)) };
+            var first = new RegionAssetPreparer(store, gen, "");
+            PreparationResult r1 = await first.PrepareAsync(requests, CancellationToken.None);
+            Assert.That(r1.Ok, Is.True);
+            Assert.That(r1.Timings.Count, Is.EqualTo(2));
+            Assert.That(gen.Released, Is.EqualTo(2), "Artifacts are released after storing.");
+
+            var reloaded = new SceneAssetStore(Path.GetDirectoryName(Path.GetDirectoryName(store.Folder)));
+            reloaded.Load();
+            var gen2 = new FakeGenerator { Behaviour = (n, seed) => throw new InvalidOperationException("must not run") };
+            var second = new RegionAssetPreparer(reloaded, gen2, "");
+            PreparationResult r2 = await second.PrepareAsync(requests, CancellationToken.None);
+            Assert.That(r2.Ok, Is.True);
+            Assert.That(r2.Cached, Is.EqualTo(2));
+            Assert.That(gen2.Seeds, Is.Empty);
+            Assert.That(second.GenerationsStarted, Is.EqualTo(0));
+
+            // Offline (no generator) with everything stored still prepares.
+            PreparationResult offline = await new RegionAssetPreparer(reloaded, null, "offline").PrepareAsync(requests, CancellationToken.None);
+            Assert.That(offline.Ok, Is.True);
+        }
+
+        [Test]
+        public async Task Preparer_UnusableOutput_RetriesWithDeterministicDerivedSeeds()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest request = Requests("Lantern")[0];
+            // Attempt 1: placeholder (no contract); attempt 2: worker failure; attempt 3: ok.
+            var gen = new FakeGenerator
+            {
+                Behaviour = (n, seed) =>
+                {
+                    if (n == 1) return Asset(Glb(new JObject { ["asset"] = new JObject { ["version"] = "2.0" } }));
+                    if (n == 2) throw NewOrchestratorException("HOST_FAILED");
+                    return Asset(ContractGlb(seed));
+                }
+            };
+            PreparationResult result = await new RegionAssetPreparer(store, gen, "").PrepareAsync(new[] { request }, CancellationToken.None);
+            Assert.That(result.Ok, Is.True);
+            Assert.That(gen.Seeds, Is.EqualTo(new[]
+            {
+                RegionAssetPreparer.AttemptSeed(request, 1), RegionAssetPreparer.AttemptSeed(request, 2),
+                RegionAssetPreparer.AttemptSeed(request, 3)
+            }));
+            Assert.That(result.Timings[0].SeedAttempts, Is.EqualTo(3));
+            store.TryGet(request.Key, out SceneAssetIndexEntry entry);
+            Assert.That(entry.Status, Is.EqualTo(SceneAssetIndexEntry.StatusReady));
+            Assert.That(entry.Seed, Is.EqualTo(RegionAssetPreparer.AttemptSeed(request, 3)), "The seed actually used is recorded.");
+            Assert.That(result.AttemptLog.Count(l => l.StartsWith("failed")), Is.EqualTo(2));
+        }
+
+        [Test]
+        public async Task Preparer_ResourceRefusal_WaitsAndRetriesSameSeed_EnvironmentErrorStops()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest request = Requests("Barrel")[0];
+            var waits = new List<TimeSpan>();
+            var gen = new FakeGenerator
+            {
+                Behaviour = (n, seed) => n <= 2 ? throw NewOrchestratorException("INSUFFICIENT_RESOURCES") : Asset(ContractGlb(seed))
+            };
+            var preparer = new RegionAssetPreparer(store, gen, "", delay: (span, token) => { waits.Add(span); return Task.CompletedTask; });
+            PreparationResult ok = await preparer.PrepareAsync(new[] { request }, CancellationToken.None);
+            Assert.That(ok.Ok, Is.True);
+            Assert.That(gen.Seeds.Distinct().Count(), Is.EqualTo(1), "Transient refusals keep the same seed.");
+            Assert.That(waits, Is.EqualTo(new[] { TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30) }));
+
+            var envGen = new FakeGenerator { Behaviour = (n, seed) => throw NewOrchestratorException("TRANSPORT_ERROR") };
+            AppearanceRequest other = Requests("Crate")[0];
+            PreparationResult env = await new RegionAssetPreparer(NewStore(), envGen, "").PrepareAsync(new[] { other }, CancellationToken.None);
+            Assert.That(env.Ok, Is.False);
+            Assert.That(env.Failure.Error, Does.Contain("TRANSPORT_ERROR"));
+            Assert.That(envGen.Seeds.Count, Is.EqualTo(1), "Environment problems stop immediately.");
+
+            PreparationResult unavailable = await new RegionAssetPreparer(NewStore(), null, "No orchestrator").PrepareAsync(new[] { other }, CancellationToken.None);
+            Assert.That(unavailable.Ok, Is.False);
+            Assert.That(unavailable.Failure.Error, Is.EqualTo("No orchestrator"));
+
+            Assert.That(RegionAssetPreparer.Classify(new IOException("disk full")), Is.EqualTo(AttemptFailureKind.Environment));
+            Assert.That(RegionAssetPreparer.Classify(new InvalidDataException("bad")), Is.EqualTo(AttemptFailureKind.Content));
+        }
+
+        [Test]
+        public async Task Preparer_SubmitsOneGraphPerRound_AndRetriesOnlyFailuresWithTheNextSeed()
+        {
+            SceneAssetStore store = NewStore();
+            List<AppearanceRequest> requests = Requests("Anvil", "Barrel", "Crate");
+            // The second job of the first graph produces an unusable result.
+            var gen = new FakeGenerator
+            {
+                Behaviour = (n, seed) => n == 2 ? throw NewOrchestratorException("HOST_FAILED") : Asset(ContractGlb(seed))
+            };
+            var preparer = new RegionAssetPreparer(store, gen, "");
+            PreparationResult result = await preparer.PrepareAsync(requests, CancellationToken.None);
+            Assert.That(result.Ok, Is.True);
+            Assert.That(gen.RoundSizes, Is.EqualTo(new[] { 3, 1 }), "All missing assets go in one graph; only the failure is resubmitted.");
+            Assert.That(gen.Seeds[3], Is.EqualTo(RegionAssetPreparer.AttemptSeed(requests[1], 2)));
+            Assert.That(result.Timings.Select(t => t.Name), Is.EquivalentTo(requests.Select(r => r.DisplayName)));
+            Assert.That(preparer.Status.Generated, Is.EqualTo(3));
+            Assert.That(preparer.Status.CurrentName, Is.Empty);
+            Assert.That(preparer.GenerationsStarted, Is.EqualTo(4));
+        }
+
+        [Test]
+        public async Task Preparer_GraphRefusal_WaitsAndResubmits_EnvironmentStops()
+        {
+            var waits = new List<TimeSpan>();
+            var gen = new FakeGenerator { GraphError = NewOrchestratorException("RESOURCE_BUSY"), Behaviour = (n, seed) => Asset(ContractGlb(seed)) };
+            var preparer = new RegionAssetPreparer(NewStore(), gen, "", delay: (span, token) =>
+            {
+                waits.Add(span);
+                gen.GraphError = null;
+                return Task.CompletedTask;
+            });
+            Assert.That(RegionAssetPreparer.Classify(NewOrchestratorException("RESOURCE_BUSY")), Is.EqualTo(AttemptFailureKind.Transient));
+            PreparationResult ok = await preparer.PrepareAsync(Requests("Anvil", "Barrel"), CancellationToken.None);
+            Assert.That(ok.Ok, Is.True);
+            Assert.That(waits, Is.EqualTo(new[] { TimeSpan.FromSeconds(15) }));
+            Assert.That(gen.RoundSizes, Is.EqualTo(new[] { 2, 2 }));
+
+            var broken = new FakeGenerator { GraphError = NewOrchestratorException("TRANSPORT_ERROR") };
+            PreparationResult env = await new RegionAssetPreparer(NewStore(), broken, "").PrepareAsync(Requests("Crate"), CancellationToken.None);
+            Assert.That(env.Ok, Is.False);
+            Assert.That(env.Failure.Error, Does.Contain("TRANSPORT_ERROR"));
+        }
+
+        [Test]
+        public async Task Preparer_PersistentWorkerFailure_IsBounded()
+        {
+            var gen = new FakeGenerator { Behaviour = (n, seed) => throw NewOrchestratorException("HOST_FAILED") };
+            PreparationResult result = await new RegionAssetPreparer(NewStore(), gen, "").PrepareAsync(Requests("Idol"), CancellationToken.None);
+            Assert.That(result.Ok, Is.False);
+            Assert.That(gen.Seeds.Count, Is.EqualTo(RegionAssetPreparer.MaxSeedAttempts));
+            Assert.That(result.Failure.Error, Does.Contain("HOST_FAILED"));
+        }
+
+        [Test]
+        public async Task Preparer_Cancellation_StoresNothing_AndRaisesCancellation()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest request = Requests("Throne")[0];
+            var gen = new FakeGenerator { Block = new TaskCompletionSource<bool>(), Behaviour = (n, seed) => Asset(ContractGlb(seed)) };
+            using (var cts = new CancellationTokenSource())
+            {
+                Task<PreparationResult> run = new RegionAssetPreparer(store, gen, "").PrepareAsync(new[] { request }, cts.Token);
+                while (gen.Seeds.Count == 0) await Task.Delay(5);
+                cts.Cancel();
+                Assert.That(async () => await run, Throws.InstanceOf<OperationCanceledException>());
+            }
+            Assert.That(store.TryGet(request.Key, out _), Is.False, "A cancelled (stale) generation publishes nothing.");
+        }
+
+        [Test]
+        public async Task Preparer_RejectedTrialImport_HealsWithNextSeed_AndRetryContinuesAfterKnownBadSeeds()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest request = Requests("Bell")[0];
+            var gen = new FakeGenerator { Behaviour = (n, seed) => Asset(ContractGlb(seed)) };
+            int accepts = 0;
+            var preparer = new RegionAssetPreparer(store, gen, "", accept: (r, glb, token) =>
+            {
+                accepts++;
+                if (accepts == 1) throw new InvalidDataException("flat mesh");
+                return Task.CompletedTask;
+            });
+            PreparationResult result = await preparer.PrepareAsync(new[] { request }, CancellationToken.None);
+            Assert.That(result.Ok, Is.True);
+            Assert.That(gen.Seeds, Is.EqualTo(new[] { RegionAssetPreparer.AttemptSeed(request, 1), RegionAssetPreparer.AttemptSeed(request, 2) }));
+
+            // Persisted content failures move the start of the seed sequence (Retry / restart).
+            SceneAssetStore other = NewStore();
+            AppearanceRequest second = Requests("Gong")[0];
+            other.RecordFailure(second, "attempt 1");
+            other.RecordFailure(second, "attempt 2");
+            var gen2 = new FakeGenerator { Behaviour = (n, seed) => Asset(ContractGlb(seed)) };
+            Assert.That((await new RegionAssetPreparer(other, gen2, "").PrepareAsync(new[] { second }, CancellationToken.None)).Ok);
+            Assert.That(gen2.Seeds, Is.EqualTo(new[] { RegionAssetPreparer.AttemptSeed(second, 3) }));
+        }
+
+        [Test]
+        public void Store_RewritesSameLengthCorruptFile_OnRegeneration()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest request = Requests("Anvil")[0];
+            byte[] glb = ContractGlb(request.Seed);
+            string sha = store.StoreReady(new SceneAssetIndexEntry { Key = request.Key }, glb, null);
+            byte[] bad = (byte[])glb.Clone();
+            bad[bad.Length - 1] ^= 0x20;
+            File.WriteAllBytes(store.GlbPath(sha), bad);
+            store.StoreReady(new SceneAssetIndexEntry { Key = request.Key }, glb, null);
+            Assert.That(store.ReadVerifiedGlb(sha), Is.EqualTo(glb));
+        }
+
+        // ---------------- fit ----------------
+
+        [Test]
+        public void Fit_Object_InsideBox_BaseOnGround_Centred_AfterYaw180()
+        {
+            var bounds = new Bounds(new Vector3(0.1f, 0.35f, -0.05f), new Vector3(1f, 0.7f, 0.6f));
+            SceneAssetPlacement p = SceneAssetFit.Compute(new Vector3(1.7f, 1.5f, 1.7f), bounds, AppearanceKind.Object,
+                Quaternion.Euler(0f, 180f, 0f));
+            Assert.That(p.Scale, Is.EqualTo(1.7f).Within(1e-4f));
+            Vector3 min = p.LocalPosition + p.LocalRotation * (bounds.min * p.Scale);
+            Vector3 max = p.LocalPosition + p.LocalRotation * (bounds.max * p.Scale);
+            Assert.That(Mathf.Min(min.y, max.y), Is.EqualTo(0f).Within(1e-4f));
+            Assert.That((min.x + max.x) * 0.5f, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That((min.z + max.z) * 0.5f, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(p.FittedBounds.size.x, Is.LessThanOrEqualTo(1.7f + 1e-4f));
+            Assert.That(p.FittedBounds.min.y, Is.EqualTo(0f).Within(1e-4f));
+        }
+
+        [Test]
+        public void Fit_Character_ByHeight_WithWidthCap_AndLyingRotation_AndRejectsBadBounds()
+        {
+            var tall = new Bounds(new Vector3(0f, 0.5f, 0f), new Vector3(0.4f, 1f, 0.3f));
+            SceneAssetPlacement p = SceneAssetFit.Compute(new Vector3(0.85f, 1.8f, 0.7f), tall, AppearanceKind.Character, Quaternion.identity);
+            Assert.That(p.Scale, Is.EqualTo(1.8f).Within(1e-4f));
+            Assert.That(p.FittedBounds.size.y, Is.EqualTo(1.8f).Within(1e-4f));
+
+            var wide = new Bounds(new Vector3(0f, 0.25f, 0f), new Vector3(1f, 0.5f, 0.4f));
+            SceneAssetPlacement w = SceneAssetFit.Compute(new Vector3(1.15f, 1.55f, 1.15f), wide, AppearanceKind.Character, Quaternion.identity);
+            Assert.That(w.Scale, Is.EqualTo(SceneAssetFit.CharacterWidthAllowance * 1.15f).Within(1e-4f), "Width cap beats height fit.");
+
+            Quaternion lying = Quaternion.Euler(0f, 180f, 0f) * Quaternion.Euler(-90f, 0f, 0f);
+            SceneAssetPlacement down = SceneAssetFit.Compute(new Vector3(0.9f, 0.5f, 1.9f), tall, AppearanceKind.Object, lying);
+            Assert.That(down.FittedBounds.size.z, Is.GreaterThan(down.FittedBounds.size.y), "Lying character is long on Z.");
+            Assert.That(down.FittedBounds.min.y, Is.EqualTo(0f).Within(1e-4f));
+
+            Assert.Throws<InvalidDataException>(() => SceneAssetFit.Compute(Vector3.one,
+                new Bounds(Vector3.zero, Vector3.zero), AppearanceKind.Object, Quaternion.identity));
+            Assert.Throws<InvalidDataException>(() => SceneAssetFit.Compute(Vector3.one,
+                new Bounds(Vector3.zero, new Vector3(float.NaN, 1f, 1f)), AppearanceKind.Object, Quaternion.identity));
+        }
+
+        // ---------------- helpers ----------------
+
+        private static OrchestratorException NewOrchestratorException(string code)
+        {
+            ConstructorInfo ctor = typeof(OrchestratorException).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)
+                .First(c => c.GetParameters().Length > 0 && c.GetParameters()[0].ParameterType == typeof(string));
+            object[] args = ctor.GetParameters().Select(p => p.HasDefaultValue ? p.DefaultValue : null).ToArray();
+            args[0] = code;
+            return (OrchestratorException)ctor.Invoke(args);
+        }
+
+        private static byte[] ContractGlb(uint seed, string pipeline = "triposg:cuda") => Glb(new JObject
+        {
+            ["asset"] = new JObject
+            {
+                ["version"] = "2.0",
+                ["generator"] = "EchoCradle mesh_contract",
+                ["extras"] = new JObject
+                {
+                    ["contract"] = SceneMeshValidator.Contract,
+                    ["backend"] = "triposg",
+                    ["pipeline_id"] = pipeline,
+                    ["model_revision"] = "abc",
+                    ["source_revision"] = "def",
+                    ["seed"] = seed,
+                    ["settings"] = new JObject()
+                }
+            },
+            ["meshes"] = new JArray(new JObject { ["primitives"] = new JArray() })
+        });
+
+        private static byte[] Glb(JObject doc)
+        {
+            byte[] json = Encoding.UTF8.GetBytes(doc.ToString(Newtonsoft.Json.Formatting.None));
+            int padded = (json.Length + 3) / 4 * 4;
+            var bytes = new byte[20 + padded];
+            void U32(int at, uint v) { bytes[at] = (byte)v; bytes[at + 1] = (byte)(v >> 8); bytes[at + 2] = (byte)(v >> 16); bytes[at + 3] = (byte)(v >> 24); }
+            U32(0, 0x46546c67);
+            U32(4, 2);
+            U32(8, (uint)bytes.Length);
+            U32(12, (uint)padded);
+            U32(16, 0x4e4f534a);
+            Buffer.BlockCopy(json, 0, bytes, 20, json.Length);
+            for (int i = 20 + json.Length; i < bytes.Length; i++) bytes[i] = 0x20;
+            return bytes;
+        }
+    }
+}

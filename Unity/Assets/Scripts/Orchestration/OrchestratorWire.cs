@@ -79,6 +79,20 @@ namespace EchoCradle.Orchestration
             return value.Type == JTokenType.Null ? null : Id(value);
         }
 
+        internal static long? NullableLong(JToken value)
+        {
+            if (value == null) throw new OrchestratorException("PROTOCOL_ERROR");
+            if (value.Type == JTokenType.Null) return null;
+            if (value.Type != JTokenType.Integer) throw new OrchestratorException("PROTOCOL_ERROR");
+            try
+            {
+                long number = (long)value;
+                if (number >= long.MinValue / 2) return number;
+            }
+            catch (Exception) { }
+            throw new OrchestratorException("PROTOCOL_ERROR");
+        }
+
         internal static bool Boolean(JToken value)
         {
             if (value?.Type != JTokenType.Boolean) throw new OrchestratorException("PROTOCOL_ERROR");

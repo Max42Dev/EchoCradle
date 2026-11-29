@@ -1,0 +1,73 @@
+using System;
+using System.Collections.Generic;
+
+namespace EchoCradle.Rpg
+{
+    /// <summary>
+    /// Every appearance one region needs before it may be shown: the player, every
+    /// character there (defeated ones reuse their mesh), props, ground items and exits.
+    /// Identical appearances share one request (deduplicated by key).
+    /// </summary>
+    public sealed class RegionAppearancePlan
+    {
+        private readonly Dictionary<string, AppearanceRequest> _byEntity =
+            new Dictionary<string, AppearanceRequest>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<AppearanceRequest> _unique = new List<AppearanceRequest>();
+        private readonly HashSet<string> _keys = new HashSet<string>(StringComparer.Ordinal);
+
+        public string RegionId { get; }
+        public IReadOnlyList<AppearanceRequest> Unique => _unique;
+        public int EntityCount => _byEntity.Count;
+
+        private RegionAppearancePlan(string regionId)
+        {
+            RegionId = regionId ?? "";
+        }
+
+        public bool TryGet(string entityId, out AppearanceRequest request) =>
+            _byEntity.TryGetValue(entityId ?? "", out request);
+
+        public bool ContainsKey(string key) => key != null && _keys.Contains(key);
+
+        public static RegionAppearancePlan Build(WorldRepository repo, string regionId)
+        {
+            if (repo == null) throw new ArgumentNullException(nameof(repo));
+            var plan = new RegionAppearancePlan(regionId);
+            CampaignData campaign = repo.Campaign;
+            lock (repo.SyncRoot)
+            {
+                if (!repo.Regions.TryGetValue(regionId ?? "", out RegionRecord region)) return plan;
+                CharacterRecord player = repo.Player;
+                if (player != null) plan.Add(player.Id, SceneAppearance.ForCharacter(player, campaign));
+                var characters = new List<CharacterRecord>(repo.Characters.Values);
+                characters.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
+                foreach (CharacterRecord ch in characters)
+                {
+                    if (player != null && string.Equals(ch.Id, player.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.Equals(ch.RegionId, region.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    plan.Add(ch.Id, SceneAppearance.ForCharacter(ch, campaign));
+                }
+                foreach (PropRecord prop in region.Props)
+                    plan.Add(prop.Id, SceneAppearance.ForProp(prop, campaign));
+                var items = new List<ItemRecord>(repo.Items.Values);
+                items.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
+                foreach (ItemRecord item in items)
+                {
+                    if (!string.IsNullOrEmpty(item.OwnerEntityId) ||
+                        !string.Equals(item.RegionId, region.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    plan.Add(item.Id, SceneAppearance.ForItem(item, campaign));
+                }
+                foreach (RegionExit exit in region.Exits)
+                    plan.Add(exit.ExitId, SceneAppearance.ForExit(exit, campaign));
+            }
+            return plan;
+        }
+
+        private void Add(string entityId, AppearanceRequest request)
+        {
+            if (string.IsNullOrEmpty(entityId)) return;
+            _byEntity[entityId] = request;
+            if (_keys.Add(request.Key)) _unique.Add(request);
+        }
+    }
+}

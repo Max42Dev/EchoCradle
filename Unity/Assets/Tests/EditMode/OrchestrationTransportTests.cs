@@ -548,6 +548,9 @@ public sealed class OrchestrationTransportTests
             snapshot["session_id"] = _spec["session_id"]?.DeepClone() ?? JValue.CreateNull();
             snapshot["turn_id"] = _spec["turn_id"]?.DeepClone() ?? JValue.CreateNull();
             snapshot["state"] = _state ?? (Pending ? "running" : "succeeded");
+            snapshot["phase"] = snapshot["state"].DeepClone();
+            foreach (JProperty field in new JObject { ["priority"] = "interactive", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["finished_ms"] = JValue.CreateNull() } }.Properties())
+                snapshot[field.Name] = field.Value.DeepClone();
             snapshot["error"] = _state == "cancelled" ? Error("CANCELLED", false, _job)["error"] : JValue.CreateNull();
             string hash;
             using (SHA256 sha = SHA256.Create())

@@ -18,7 +18,15 @@ namespace EchoCradle.Rpg
         MainMenu,
         Interview,
         GeneratingWorld,
+        PreparingRegion,
         Exploring
+    }
+
+    public enum PreparationChoice
+    {
+        None,
+        Retry,
+        Back
     }
 
     public enum HudTab
@@ -34,7 +42,8 @@ namespace EchoCradle.Rpg
     /// Complete playable Unity RPG runtime controller:
     /// - Main Menu (New World / 1-slot-per-story Save History Dropdown / Fullscreen & Voice toggles / Exit Game)
     /// - Narrator Interview (voice + text) for theme, player identity, character concept, companion name
-    /// - Dynamic 3D World Presentation with colored, text-labeled placeholder boxes
+    /// - 3D world built only from locally generated meshes: every appearance a region needs is
+    ///   generated, stored and imported behind a loading screen before the region is shown
     /// - 3D WASD + Mouse/Arrow exploration, raycast/proximity interaction, NPC conversation,
     ///   skill checks, combat, progression spending, frontier region generation, TTS/STT, and God Mode!
     /// </summary>
@@ -93,6 +102,18 @@ namespace EchoCradle.Rpg
         private float _cameraYaw;
         private float _cameraPitch = 28f;
         private float _cameraDistance = 11f;
+        private bool _cameraOverride;
+        private Vector3 _cameraOverridePosition;
+        private Vector3 _cameraOverrideTarget;
+
+        // Generated scene appearances (no region is shown before all of its meshes are ready)
+        private SceneAssetLibrary _sceneAssets;
+        private Task _preparationTask;
+        private string _prepTitle = "";
+        private PreparationFailure _prepFailure;
+        private PreparationChoice _prepChoice;
+        private double _prepStartedAt;
+        private PreparationReport _lastPreparation;
 
         // Interaction & Busy State
         private WorldObjectView _selectedTarget;
@@ -113,7 +134,8 @@ namespace EchoCradle.Rpg
 
         // Public API for automated PlayMode / smoke testing
         public GamePhase Phase => _phase;
-        public bool IsBusy => _busy;
+        /// <summary>True while an action runs or a region's 3D models are being prepared.</summary>
+        public bool IsBusy => _busy || IsPreparingRegion;
         public bool CompanionReady => _companionReady;
         public WorldRepository Repository => _repo;
         public IReadOnlyList<SaveSlotSummary> SaveSlots => _saveSlots;
@@ -121,6 +143,12 @@ namespace EchoCradle.Rpg
         public IReadOnlyList<string> FeedLines => _feedLines;
         public string ActiveNpcConversationId => _activeNpcConversationId;
         public OrchestratorClient ActiveOrchestratorClient => _owner?.Client;
+        public SceneAssetLibrary SceneAssets => _sceneAssets;
+        public PreparationReport LastPreparation => _lastPreparation;
+        public PreparationFailure PendingPreparationFailure => _prepFailure;
+        public bool IsPreparingRegion => _preparationTask != null && !_preparationTask.IsCompleted;
+        public IReadOnlyDictionary<string, WorldObjectView> SpawnedViews => _spawnedViews;
+        public Camera MainCamera => _mainCamera;
         public string SaveRootOverride { get; set; }
 
         private void Awake()
@@ -128,11 +156,14 @@ namespace EchoCradle.Rpg
             Application.runInBackground = true;
             Application.wantsToQuit += WantsToQuit;
             SetupAudioAndCamera();
+            _sceneAssets = gameObject.AddComponent<SceneAssetLibrary>();
             LoadLaunchConfiguration();
             RefreshSaveSlots();
 
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--rpg-smoke") >= 0)
                 gameObject.AddComponent<RpgSmokeDriver>();
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--scene-asset-smoke") >= 0)
+                gameObject.AddComponent<SceneAssetSmokeDriver>();
 
             _companionBootstrapTask = BootstrapOrchestratorAsync();
         }
@@ -170,10 +201,10 @@ namespace EchoCradle.Rpg
             _sfxSource.playOnAwake = false;
             _sfxSource.spatialBlend = 0f;
 
-            _sfxInteract = LabeledBoxFactory.CreatePlaceholderTone("sfx_interact", 520f, 0.10f);
-            _sfxCombat = LabeledBoxFactory.CreatePlaceholderTone("sfx_combat", 190f, 0.18f);
-            _sfxSuccess = LabeledBoxFactory.CreatePlaceholderTone("sfx_success", 740f, 0.16f);
-            _sfxTravel = LabeledBoxFactory.CreatePlaceholderTone("sfx_travel", 410f, 0.24f);
+            _sfxInteract = WorldSceneFactory.CreatePlaceholderTone("sfx_interact", 520f, 0.10f);
+            _sfxCombat = WorldSceneFactory.CreatePlaceholderTone("sfx_combat", 190f, 0.18f);
+            _sfxSuccess = WorldSceneFactory.CreatePlaceholderTone("sfx_success", 740f, 0.16f);
+            _sfxTravel = WorldSceneFactory.CreatePlaceholderTone("sfx_travel", 410f, 0.24f);
         }
 
         private void LoadLaunchConfiguration()
@@ -215,8 +246,9 @@ namespace EchoCradle.Rpg
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--offline-fallback") >= 0)
             {
                 _companionReady = false;
-                _companionStatus = "Offline deterministic mode (--offline-fallback).";
+                _companionStatus = "Offline deterministic mode (--offline-fallback); only already-generated 3D models can be shown.";
                 RebuildAgentServices(null);
+                _sceneAssets.Configure(null, null, null);
                 return;
             }
 
@@ -238,11 +270,12 @@ namespace EchoCradle.Rpg
                 // Wait until background startup finishes resolving pipelines & loading TextHost ("ready" state)
                 var readyCts = CancellationTokenSource.CreateLinkedTokenSource(_appCts.Token);
                 readyCts.CancelAfter(TimeSpan.FromSeconds(150));
+                JObject caps = null;
                 try
                 {
                     while (true)
                     {
-                        JObject caps = await owner.Client.CapabilitiesAsync(readyCts.Token);
+                        caps = await owner.Client.CapabilitiesAsync(readyCts.Token);
                         string svcState = (string)caps["state"];
                         if (svcState == "ready") break;
                         if (svcState == "failed" || svcState == "stopped" || svcState == "draining")
@@ -261,6 +294,10 @@ namespace EchoCradle.Rpg
                 _companionReady = true;
                 _companionStatus = "Local Model Orchestrator ready (" + (_voiceEnabled ? "Voice + Text" : "Text Mode") + ").";
                 RebuildAgentServices(_owner.Client);
+                string imagePipeline = (string)caps.SelectToken("kinds.image.pipeline_id");
+                string meshPipeline = (string)caps.SelectToken("kinds.image_to_3d.pipeline_id");
+                _sceneAssets.Configure(_owner.Client, imagePipeline, meshPipeline);
+                Debug.Log("SCENE_ASSETS pipelines image=" + imagePipeline + " image_to_3d=" + meshPipeline);
             }
             catch (Exception ex)
             {
@@ -270,8 +307,9 @@ namespace EchoCradle.Rpg
                     catch (Exception) { owner.Dispose(); }
                 }
                 _companionReady = false;
-                _companionStatus = "AI service unavailable (" + (ex is OrchestratorException oe ? oe.Code : ex.GetType().Name) + ") — playable deterministic fallback active.";
+                _companionStatus = "AI service unavailable (" + (ex is OrchestratorException oe ? oe.Code : ex.GetType().Name) + ") — deterministic fallback; only already-generated 3D models can be shown.";
                 RebuildAgentServices(null);
+                _sceneAssets.Configure(null, null, null);
             }
         }
 
@@ -299,14 +337,32 @@ namespace EchoCradle.Rpg
             if (_phase != GamePhase.Exploring || _repo == null) return;
 
             if (_repo.SceneVersion != _renderedSceneVersion || _repo.Campaign.CurrentRegionId != _renderedRegionId)
-                Rebuild3DRegionScene();
+                RequestSceneRefresh();
+            if (_phase != GamePhase.Exploring) return;
 
             HandleExplorationMovementAndHotkeys();
         }
 
+        /// <summary>Automated play-tests frame close-ups; normal play follows the player.</summary>
+        public void SetCameraOverride(Vector3 position, Vector3 lookAt)
+        {
+            _cameraOverride = true;
+            _cameraOverridePosition = position;
+            _cameraOverrideTarget = lookAt;
+        }
+
+        public void ClearCameraOverride() => _cameraOverride = false;
+
         private void LateUpdate()
         {
-            if (_phase != GamePhase.Exploring || _playerObject == null || _mainCamera == null) return;
+            if (_phase != GamePhase.Exploring || _mainCamera == null) return;
+            if (_cameraOverride)
+            {
+                _mainCamera.transform.position = _cameraOverridePosition;
+                _mainCamera.transform.LookAt(_cameraOverrideTarget);
+                return;
+            }
+            if (_playerObject == null) return;
             Quaternion rot = Quaternion.Euler(_cameraPitch, _cameraYaw, 0f);
             Vector3 target = _playerObject.transform.position + new Vector3(0f, 1.3f, 0f);
             _mainCamera.transform.position = target - (rot * Vector3.forward * _cameraDistance);
@@ -338,20 +394,9 @@ namespace EchoCradle.Rpg
             if (Mathf.Abs(scroll) > 0.001f)
                 _cameraDistance = Mathf.Clamp(_cameraDistance - scroll * 6f, 5f, 24f);
 
-            // Left-click selects any 3D box in the world
+            // Left-click selects any world entity (raycast against its invisible collider)
             if (Input.GetMouseButtonDown(0) && GUIUtility.hotControl == 0 && Input.mousePosition.x > 340f && Input.mousePosition.y > 155f)
-            {
-                Ray ray = _mainCamera.ScreenPointToRay(Input.mousePosition);
-                if (Physics.Raycast(ray, out RaycastHit hit, 80f))
-                {
-                    WorldObjectView view = hit.collider.GetComponent<WorldObjectView>() ?? hit.collider.GetComponentInParent<WorldObjectView>();
-                    if (view != null && view.Kind != WorldObjectKind.Player)
-                    {
-                        _selectedTarget = view;
-                        PlaySfx(_sfxInteract);
-                    }
-                }
-            }
+                TrySelectAtScreenPoint(Input.mousePosition);
 
             // Don't move WASD while typing in text fields if GUI has keyboard focus on a TextField
             if (_playerObject == null || _busy) return;
@@ -396,6 +441,20 @@ namespace EchoCradle.Rpg
                     TriggerPrimaryInteraction(target);
                 }
             }
+        }
+
+        /// <summary>Mouse-click selection path; also used by automated play-tests.</summary>
+        public WorldObjectView TrySelectAtScreenPoint(Vector3 screenPoint)
+        {
+            if (_mainCamera == null || _phase != GamePhase.Exploring) return null;
+            Ray ray = _mainCamera.ScreenPointToRay(screenPoint);
+            if (!Physics.Raycast(ray, out RaycastHit hit, 80f)) return null;
+            WorldObjectView view = hit.collider.GetComponent<WorldObjectView>();
+            if (view == null) view = hit.collider.GetComponentInParent<WorldObjectView>();
+            if (view == null || view.Kind == WorldObjectKind.Player) return null;
+            _selectedTarget = view;
+            PlaySfx(_sfxInteract);
+            return view;
         }
 
         private static bool WouldCollideWithSolidProp(RegionRecord reg, Vector3 pos, float radius)
@@ -489,7 +548,7 @@ namespace EchoCradle.Rpg
                     playerName, worldTheme, companionName, characterConcept, "adaptive adventure",
                     seed, slotFolder, msg => _busyMessage = msg, _appCts.Token);
 
-                EnterExplorationFromRepo();
+                await EnterExplorationFromRepoAsync("Preparing your new world");
             }
             catch (Exception ex)
             {
@@ -539,27 +598,48 @@ namespace EchoCradle.Rpg
 
         public void LoadSavedWorld(string folderPath)
         {
+            if (IsBusy) return;
+            _ = LoadSavedWorldAsync(folderPath);
+        }
+
+        public async Task LoadSavedWorldAsync(string folderPath)
+        {
             try
             {
+                if (_companionBootstrapTask != null && !_companionBootstrapTask.IsCompleted)
+                {
+                    _phase = GamePhase.GeneratingWorld;
+                    _busyMessage = "Finishing Model Orchestrator startup…";
+                    await _companionBootstrapTask;
+                }
                 if (_worldArchitect == null) RebuildAgentServices(_owner?.Client);
                 _repo = WorldRepository.LoadFromDisk(folderPath);
-                EnterExplorationFromRepo();
-                AppendFeed($"[Loaded] Restored '{_repo.Campaign.WorldTheme}' at {_repo.CurrentRegion?.Name}.");
+                if (await EnterExplorationFromRepoAsync("Loading saved world"))
+                    AppendFeed($"[Loaded] Restored '{_repo.Campaign.WorldTheme}' at {_repo.CurrentRegion?.Name}.");
             }
+            catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
             catch (Exception ex)
             {
+                _phase = GamePhase.MainMenu;
                 AppendFeed("[Error] Failed to load save: " + ex.Message);
+                _companionStatus = "[Error] Failed to load save: " + ex.Message;
             }
         }
 
-        private void EnterExplorationFromRepo()
+        /// <summary>Prepares the current region's meshes, then shows it. Back returns to the main menu.</summary>
+        private async Task<bool> EnterExplorationFromRepoAsync(string title)
         {
-            _phase = GamePhase.Exploring;
             _activeTab = HudTab.None;
             _selectedTarget = null;
             _activeNpcConversationId = "";
+            WorldRepository repo = _repo;
+            RegionRecord current = repo.CurrentRegion;
             _renderedSceneVersion = -1;
-            Rebuild3DRegionScene();
+            if (!await PrepareAndShowCurrentRegionAsync(title + (current != null ? ": " + current.Name : "")))
+            {
+                if (_repo == repo) ReturnToMainMenu("[3D] World not shown: its 3D models are not ready. Load the save to try again.");
+                return false;
+            }
 
             RegionRecord reg = _repo.CurrentRegion;
             _narratorBanner = $"{reg?.Name} — {reg?.Summary}";
@@ -571,6 +651,177 @@ namespace EchoCradle.Rpg
 
             PlaySfx(_sfxTravel);
             if (_voiceEnabled) _ = SpeakTextAsync(_narratorBanner);
+            return true;
+        }
+
+        private void ReturnToMainMenu(string message)
+        {
+            if (_repo != null)
+            {
+                try { _repo.SaveToDisk(); }
+                catch (Exception error) { Debug.LogWarning("Save before menu failed: " + error.Message); }
+            }
+            if (_worldRoot != null) Destroy(_worldRoot);
+            _worldRoot = null;
+            _playerObject = null;
+            _spawnedViews.Clear();
+            _renderedRegionId = "";
+            _renderedSceneVersion = -1;
+            _selectedTarget = null;
+            _phase = GamePhase.MainMenu;
+            _openSaveDropdownSlotId = "";
+            RefreshSaveSlots();
+            if (!string.IsNullOrEmpty(message))
+            {
+                AppendFeed(message);
+                _companionStatus = message;
+            }
+        }
+
+        /// <summary>Retry or Back on the loading screen after a failed generation.</summary>
+        public void ChoosePreparation(PreparationChoice choice)
+        {
+            if (_prepFailure != null && choice != PreparationChoice.None) _prepChoice = choice;
+        }
+
+        /// <summary>
+        /// Shows the loading screen until every appearance of <paramref name="regionId"/> is
+        /// generated, stored and imported. On failure waits for Retry (prepare again) or Back
+        /// (returns false; the caller decides where Back leads and sets the next phase).
+        /// </summary>
+        private async Task<bool> PrepareRegionAsync(string regionId, string title)
+        {
+            if (_repo == null || string.IsNullOrEmpty(regionId)) return false;
+            // One preparation at a time: later requests wait for the running one.
+            while (IsPreparingRegion)
+            {
+                try { await Awaitable.NextFrameAsync(_appCts.Token); }
+                catch (OperationCanceledException) { return false; }
+            }
+            WorldRepository repo = _repo;
+            var done = new TaskCompletionSource<bool>();
+            _preparationTask = done.Task;
+            try
+            {
+                _sceneAssets.BindWorld(repo);
+                _prepTitle = title ?? "";
+                while (true)
+                {
+                    RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, regionId);
+                    _prepFailure = null;
+                    _prepChoice = PreparationChoice.None;
+                    _prepStartedAt = Time.realtimeSinceStartupAsDouble;
+                    _phase = GamePhase.PreparingRegion;
+                    int generatedBefore = _sceneAssets.GenerationsStarted;
+                    PreparationResult result;
+                    try
+                    {
+                        result = await _sceneAssets.PrepareRegionAsync(plan, _appCts.Token);
+                    }
+                    catch (OperationCanceledException) when (_appCts.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception error)
+                    {
+                        // Unexpected faults (disk, store) are shown like other environment problems.
+                        Debug.LogWarning("Region preparation fault: " + error);
+                        result = new PreparationResult { Failure = new PreparationFailure(null, error.GetType().Name + ": " + error.Message, 0) };
+                    }
+                    if (_repo != repo)
+                    {
+                        done.TrySetResult(false);
+                        return false; // Another world was loaded meanwhile.
+                    }
+                    double seconds = Time.realtimeSinceStartupAsDouble - _prepStartedAt;
+                    _lastPreparation = new PreparationReport(regionId, plan.EntityCount, plan.Unique.Count, result,
+                        _sceneAssets.GenerationsStarted - generatedBefore, seconds);
+                    Debug.Log("SCENE_ASSETS_PREPARED region=" + regionId + " entities=" + plan.EntityCount + " unique=" +
+                              plan.Unique.Count + " cached=" + result.Cached + " generated=" + result.Timings.Count +
+                              " attempts=" + (_sceneAssets.GenerationsStarted - generatedBefore) +
+                              " ok=" + result.Ok + " seconds=" + seconds.ToString("F1") +
+                              (result.Ok ? "" : " failure=\"" + result.Failure.Request?.DisplayName + ": " + result.Failure.Error + "\""));
+                    if (result.Ok)
+                    {
+                        done.TrySetResult(true);
+                        return true;
+                    }
+                    _prepFailure = result.Failure;
+                    while (_prepChoice == PreparationChoice.None)
+                        await Awaitable.NextFrameAsync(_appCts.Token);
+                    if (_prepChoice == PreparationChoice.Back)
+                    {
+                        done.TrySetResult(false);
+                        return false;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (_appCts.IsCancellationRequested)
+            {
+                done.TrySetResult(false);
+                return false;
+            }
+            catch (Exception error)
+            {
+                Debug.LogWarning("Region preparation failed: " + error);
+                done.TrySetResult(false);
+                return false;
+            }
+            finally
+            {
+                _prepFailure = null;
+                _prepChoice = PreparationChoice.None;
+                done.TrySetResult(false);
+            }
+        }
+
+        /// <summary>
+        /// Prepares and shows the current region. Entities added while preparing (director
+        /// beats, conversations) are prepared in another pass instead of being dropped.
+        /// </summary>
+        private async Task<bool> PrepareAndShowCurrentRegionAsync(string title)
+        {
+            WorldRepository repo = _repo;
+            for (int pass = 0; pass < 4; pass++)
+            {
+                RegionRecord current = repo?.CurrentRegion;
+                if (current == null || !await PrepareRegionAsync(current.Id, title)) return false;
+                if (_repo != repo) return false;
+                _phase = GamePhase.Exploring;
+                if (Rebuild3DRegionScene()) return true;
+            }
+            Debug.LogWarning("Region could not be built from its prepared 3D models after several passes.");
+            return false;
+        }
+
+        /// <summary>
+        /// The scene changed (God Mode spawn, new entity). Show it directly when every
+        /// appearance is already decoded; otherwise prepare first (Back = main menu).
+        /// </summary>
+        private void RequestSceneRefresh()
+        {
+            if (_repo == null || IsPreparingRegion) return;
+            RegionRecord reg = _repo.CurrentRegion;
+            if (reg == null) return;
+            RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, reg.Id);
+            if (_sceneAssets.IsReady(plan) && Rebuild3DRegionScene(plan)) return;
+            _ = PrepareAndRefreshAsync(reg.Id);
+        }
+
+        private async Task PrepareAndRefreshAsync(string regionId)
+        {
+            WorldRepository repo = _repo;
+            RegionRecord reg = repo.Regions.TryGetValue(regionId, out RegionRecord r) ? r : null;
+            try
+            {
+                if (!await PrepareAndShowCurrentRegionAsync("New things appeared in " + (reg?.Name ?? regionId)) && _repo == repo)
+                    ReturnToMainMenu("[3D] Region not shown: new 3D models are not ready. Load the save to try again.");
+            }
+            catch (Exception error)
+            {
+                Debug.LogWarning("Scene refresh failed: " + error);
+                if (_repo == repo) ReturnToMainMenu("[3D] Region not shown: " + error.Message);
+            }
         }
 
         public async Task SubmitInterviewOrChatAsync(string rawText)
@@ -617,7 +868,7 @@ namespace EchoCradle.Rpg
                 if (!string.IsNullOrEmpty(reply) && !mutations.Contains(reply))
                     AppendFeed("[GOD Architect] " + reply);
                 _narratorBanner = reply;
-                Rebuild3DRegionScene();
+                RequestSceneRefresh();
                 PlaySfx(_sfxSuccess);
             }
             finally
@@ -769,7 +1020,7 @@ namespace EchoCradle.Rpg
 
         public void TriggerPrimaryInteraction(WorldObjectView target)
         {
-            if (target == null || _busy || _repo == null) return;
+            if (target == null || IsBusy || _repo == null || _phase != GamePhase.Exploring) return;
             switch (target.Kind)
             {
                 case WorldObjectKind.Item:
@@ -882,12 +1133,30 @@ namespace EchoCradle.Rpg
                 {
                     _busyMessage = $"Narrator is generating frontier area '{exit.Label}'…";
                     await _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, m => _busyMessage = m, _appCts.Token);
+                    _repo.SaveToDisk();
+                }
+
+                // Every mesh of the destination is ready before travelling; Back stays here.
+                RegionRecord destination = _repo.Regions[exit.TargetRegionId];
+                bool ready = await PrepareRegionAsync(destination.Id, "Travelling to " + destination.Name);
+                _phase = GamePhase.Exploring;
+                if (!ready)
+                {
+                    const string stayed = "[3D] Travel cancelled: the destination's 3D models are not ready.";
+                    AppendFeed(stayed);
+                    _narratorBanner = stayed;
+                    return;
                 }
 
                 SimulationResult tr = RpgSimulation.TravelToRegion(_repo, exit.TargetRegionId);
                 _selectedTarget = null;
                 _activeNpcConversationId = "";
-                Rebuild3DRegionScene();
+                if (!Rebuild3DRegionScene() &&
+                    !await PrepareAndShowCurrentRegionAsync("Travelling to " + destination.Name))
+                {
+                    ReturnToMainMenu("[3D] Region not shown: its 3D models are not ready. Load the save to try again.");
+                    return;
+                }
                 RegionRecord arrived = _repo.CurrentRegion;
                 _narratorBanner = $"{arrived?.Name} — {arrived?.Summary}";
                 AppendFeed($"[Travel] {tr.Message} {arrived?.Summary}");
@@ -1036,11 +1305,38 @@ namespace EchoCradle.Rpg
 
         // ---------------- 3D World Scene Builder ----------------
 
-        private void Rebuild3DRegionScene()
+        private static readonly Quaternion FaceCamera = Quaternion.Euler(0f, 180f, 0f);
+        private static readonly Quaternion LyingDown = Quaternion.Euler(0f, 180f, 0f) * Quaternion.Euler(-90f, 0f, 0f);
+
+        private bool Rebuild3DRegionScene()
         {
-            if (_repo == null) return;
+            RegionRecord reg = _repo?.CurrentRegion;
+            return reg != null && Rebuild3DRegionScene(RegionAppearancePlan.Build(_repo, reg.Id));
+        }
+
+        /// <summary>
+        /// Builds the region from generated meshes only. Every entity needs a decoded
+        /// appearance (checked by the caller via SceneAssetLibrary.IsReady); if one is
+        /// missing the partial scene is discarded and false is returned. Never a box.
+        /// </summary>
+        private bool Rebuild3DRegionScene(RegionAppearancePlan plan)
+        {
+            try
+            {
+                return BuildRegionScene(plan);
+            }
+            catch (Exception error)
+            {
+                Debug.LogWarning("Region scene build failed: " + error);
+                return false;
+            }
+        }
+
+        private bool BuildRegionScene(RegionAppearancePlan plan)
+        {
+            if (_repo == null || plan == null) return false;
             RegionRecord reg = _repo.CurrentRegion;
-            if (reg == null) return;
+            if (reg == null || !string.Equals(reg.Id, plan.RegionId, StringComparison.OrdinalIgnoreCase)) return false;
 
             if (_worldRoot != null)
             {
@@ -1050,109 +1346,129 @@ namespace EchoCradle.Rpg
                     Vector3 p = _playerObject.transform.position;
                     _repo.Player.Position = new Vec3Data(p.x, p.y, p.z);
                 }
-                Destroy(_worldRoot);
             }
 
-            _spawnedViews.Clear();
-            _worldRoot = new GameObject("Region:" + reg.Id);
-            _renderedRegionId = reg.Id;
-            _renderedSceneVersion = _repo.SceneVersion;
-
-            if (_mainCamera != null)
-                _mainCamera.backgroundColor = new Color(reg.SkyColor.R, reg.SkyColor.G, reg.SkyColor.B, 1f);
-
-            // Ground floor grid box (clean checkerboard grid so object labels stand out sharply)
-            Color groundCol = new Color(reg.GroundColor.R, reg.GroundColor.G, reg.GroundColor.B, 1f);
-            GameObject floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            floor.name = "GroundFloor:" + reg.Name;
-            floor.transform.SetParent(_worldRoot.transform, false);
-            floor.transform.position = new Vector3(0f, -0.2f, 0f);
-            floor.transform.localScale = new Vector3(reg.Width, 0.4f, reg.Depth);
-            floor.GetComponent<Renderer>().sharedMaterial = LabeledBoxFactory.CreateFloorGridMaterial(groundCol, _worldRoot.transform);
-
-            // Low perimeter rails so boundaries are visually clear
-            CreatePerimeterWall(reg.Width, reg.Depth, groundCol * 0.7f);
-
-            // Props
-            foreach (PropRecord prop in reg.Props)
+            var root = new GameObject("Region:" + reg.Id);
+            bool published = false;
+            try
             {
-                string statusSuffix = prop.IsResolved ? " (Done)" : "";
-                Color c = new Color(prop.Color.R, prop.Color.G, prop.Color.B, 1f);
-                if (prop.IsResolved) c *= 0.65f;
-                GameObject go = LabeledBoxFactory.CreateLabeledBox(
-                    _worldRoot.transform, prop.Id, "PROP", prop.Label + statusSuffix,
-                    $"{prop.Description} | Hint: {prop.InteractionHint}",
-                    c, ToVector3(prop.Position), ToVector3(prop.Scale),
-                    WorldObjectKind.Prop, solidCollider: prop.IsSolid);
-                _spawnedViews[prop.Id] = go.GetComponent<WorldObjectView>();
-            }
+                var views = new Dictionary<string, WorldObjectView>(StringComparer.OrdinalIgnoreCase);
+                GameObject player = null;
+                string missing = null;
 
-            // Ground items
-            foreach (ItemRecord item in _repo.Items.Values)
-            {
-                if (!string.IsNullOrEmpty(item.OwnerEntityId) ||
-                    !string.Equals(item.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                Color c = new Color(item.Color.R, item.Color.G, item.Color.B, 1f);
-                GameObject go = LabeledBoxFactory.CreateLabeledBox(
-                    _worldRoot.transform, item.Id, "ITEM", item.Name, item.Description,
-                    c, ToVector3(item.Position), new Vector3(0.75f, 0.75f, 0.75f),
-                    WorldObjectKind.Item, solidCollider: false);
-                _spawnedViews[item.Id] = go.GetComponent<WorldObjectView>();
-            }
+                // Ground floor grid (clean checkerboard grid so object labels stand out sharply)
+                Color groundCol = new Color(reg.GroundColor.R, reg.GroundColor.G, reg.GroundColor.B, 1f);
+                GameObject floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                floor.name = "GroundFloor:" + reg.Name;
+                floor.transform.SetParent(root.transform, false);
+                floor.transform.position = new Vector3(0f, -0.2f, 0f);
+                floor.transform.localScale = new Vector3(reg.Width, 0.4f, reg.Depth);
+                floor.GetComponent<Renderer>().sharedMaterial = WorldSceneFactory.CreateFloorGridMaterial(groundCol, root.transform);
 
-            // Exits / Portals
-            foreach (RegionExit exit in reg.Exits)
-            {
-                string tag = exit.IsLocked ? "LOCKED EXIT" : (string.IsNullOrEmpty(exit.TargetRegionId) ? "NEW FRONTIER" : "TRAVEL EXIT");
-                Color c = exit.IsLocked ? new Color(0.75f, 0.28f, 0.22f) : new Color(0.28f, 0.78f, 0.68f);
-                GameObject go = LabeledBoxFactory.CreateLabeledBox(
-                    _worldRoot.transform, exit.ExitId, tag, exit.Label,
-                    $"Direction: {exit.Direction} -> {(string.IsNullOrEmpty(exit.TargetConcept) ? exit.Label : exit.TargetConcept)}",
-                    c, ToVector3(exit.Position), new Vector3(2.8f, 2.6f, 0.9f),
-                    WorldObjectKind.Exit, solidCollider: false);
-                _spawnedViews[exit.ExitId] = go.GetComponent<WorldObjectView>();
-            }
+                // Low perimeter rails so boundaries are visually clear
+                CreatePerimeterWall(root.transform, reg.Width, reg.Depth, groundCol * 0.7f);
 
-            // Characters & Monsters
-            foreach (CharacterRecord ch in _repo.Characters.Values)
-            {
-                if (!string.Equals(ch.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                if (ch.Kind == EntityKind.Player)
+                GameObject Spawn(string id, WorldObjectKind kind, string label, string subtitle, Vec3Data position,
+                    Vector3 footprint, Quaternion rotation, bool solid, AppearanceKind? fitAs = null)
                 {
-                    _playerObject = LabeledBoxFactory.CreateLabeledBox(
-                        _worldRoot.transform, ch.Id, "PLAYER", ch.Name, ch.Role,
-                        new Color(ch.Color.R, ch.Color.G, ch.Color.B, 1f),
-                        ToVector3(ch.Position), ToVector3(ch.Scale),
-                        WorldObjectKind.Player, solidCollider: false);
-                    _spawnedViews[ch.Id] = _playerObject.GetComponent<WorldObjectView>();
-                    continue;
+                    GameObject go = WorldSceneFactory.CreateEntity(root.transform, id, kind, label, subtitle,
+                        ToVector3(position), new Bounds(Vector3.up * 0.5f, Vector3.one), solid);
+                    if (!_sceneAssets.TrySpawn(plan, id, go.transform, footprint, rotation, fitAs, out Bounds fitted))
+                    {
+                        missing = missing ?? label;
+                        return go;
+                    }
+                    WorldSceneFactory.FitCollider(go, fitted);
+                    views[id] = go.GetComponent<WorldObjectView>();
+                    return go;
                 }
 
-                if (ch.IsDefeated)
+                foreach (PropRecord prop in reg.Props)
                 {
-                    GameObject downed = LabeledBoxFactory.CreateLabeledBox(
-                        _worldRoot.transform, ch.Id, "DOWNED", ch.Name, "Incapacitated",
-                        new Color(0.35f, 0.35f, 0.38f), ToVector3(ch.Position),
-                        new Vector3(1.2f, 0.45f, 0.9f), WorldObjectKind.Prop, solidCollider: false);
-                    _spawnedViews[ch.Id] = downed.GetComponent<WorldObjectView>();
-                    continue;
+                    string label = prop.IsResolved ? prop.Label + " (Done)" : prop.Label;
+                    Spawn(prop.Id, WorldObjectKind.Prop, label, $"{prop.Description} | Hint: {prop.InteractionHint}",
+                        prop.Position, Footprint(prop.Scale), FaceCamera, prop.IsSolid);
                 }
 
-                WorldObjectKind kind = ch.IsHostile ? WorldObjectKind.Monster : WorldObjectKind.Npc;
-                string top = ch.IsHostile ? "HOSTILE" : "NPC";
-                Color col = new Color(ch.Color.R, ch.Color.G, ch.Color.B, 1f);
-                GameObject npcGo = LabeledBoxFactory.CreateLabeledBox(
-                    _worldRoot.transform, ch.Id, top, ch.Name, $"{ch.Role} ({ch.Mood})",
-                    col, ToVector3(ch.Position), ToVector3(ch.Scale),
-                    kind, solidCollider: true);
-                _spawnedViews[ch.Id] = npcGo.GetComponent<WorldObjectView>();
+                foreach (ItemRecord item in _repo.Items.Values)
+                {
+                    if (!string.IsNullOrEmpty(item.OwnerEntityId) ||
+                        !string.Equals(item.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    Spawn(item.Id, WorldObjectKind.Item, item.Name, item.Description, item.Position,
+                        new Vector3(0.75f, 0.75f, 0.75f), FaceCamera, false);
+                }
+
+                foreach (RegionExit exit in reg.Exits)
+                {
+                    string tag = exit.IsLocked ? "Locked" : (string.IsNullOrEmpty(exit.TargetRegionId) ? "New frontier" : "Travel");
+                    string d = (exit.Direction ?? "").ToLowerInvariant();
+                    bool sideways = d.Contains("east") || d.Contains("west");
+                    // Gateways face into the region (north edge is +Z).
+                    Quaternion facing = Quaternion.Euler(0f,
+                        d.Contains("north") ? 180f : d.Contains("east") ? -90f : d.Contains("west") ? 90f : 0f, 0f);
+                    Spawn(exit.ExitId, WorldObjectKind.Exit, exit.Label + " (" + tag + ")",
+                        $"Direction: {exit.Direction} -> {(string.IsNullOrEmpty(exit.TargetConcept) ? exit.Label : exit.TargetConcept)}",
+                        exit.Position, sideways ? new Vector3(0.9f, 2.6f, 2.8f) : new Vector3(2.8f, 2.6f, 0.9f), facing, false);
+                }
+
+                foreach (CharacterRecord ch in _repo.Characters.Values)
+                {
+                    if (!string.Equals(ch.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (ch.Kind == EntityKind.Player)
+                    {
+                        // The player walks away from the camera, so its front faces +Z.
+                        player = Spawn(ch.Id, WorldObjectKind.Player, ch.Name, ch.Role, ch.Position,
+                            Footprint(ch.Scale), Quaternion.identity, false);
+                        continue;
+                    }
+
+                    if (ch.IsDefeated)
+                    {
+                        Spawn(ch.Id, WorldObjectKind.Prop, ch.Name + " (down)", "Incapacitated", ch.Position,
+                            new Vector3(0.9f, 0.5f, 1.9f), LyingDown, false, AppearanceKind.Object);
+                        continue;
+                    }
+
+                    WorldObjectKind kind = ch.IsHostile ? WorldObjectKind.Monster : WorldObjectKind.Npc;
+                    Spawn(ch.Id, kind, ch.Name, $"{ch.Role} ({ch.Mood})", ch.Position, Footprint(ch.Scale), FaceCamera, true);
+                }
+
+                if (missing != null)
+                {
+                    Debug.LogWarning("Region " + reg.Id + " not shown: no decoded 3D model for '" + missing + "'.");
+                    return false;
+                }
+
+                if (_worldRoot != null) Destroy(_worldRoot);
+                _worldRoot = root;
+                _playerObject = player;
+                _spawnedViews.Clear();
+                foreach (KeyValuePair<string, WorldObjectView> kv in views) _spawnedViews[kv.Key] = kv.Value;
+                _renderedRegionId = reg.Id;
+                _renderedSceneVersion = _repo.SceneVersion;
+                if (_selectedTarget == null || !_spawnedViews.ContainsKey(_selectedTarget.EntityId)) _selectedTarget = null;
+                else _selectedTarget = _spawnedViews[_selectedTarget.EntityId];
+                _sceneAssets.RetainOnly(plan);
+
+                if (_mainCamera != null)
+                    _mainCamera.backgroundColor = new Color(reg.SkyColor.R, reg.SkyColor.G, reg.SkyColor.B, 1f);
+                published = true;
+                return true;
+            }
+            finally
+            {
+                // A partial or failed build never stays in the scene (and never leaks materials).
+                if (!published) Destroy(root);
             }
         }
 
-        private void CreatePerimeterWall(float w, float d, Color c)
+        private static Vector3 Footprint(Vec3Data scale) => new Vector3(
+            Mathf.Max(0.25f, scale?.X ?? 1f), Mathf.Max(0.25f, scale?.Y ?? 1f), Mathf.Max(0.25f, scale?.Z ?? 1f));
+
+        private static void CreatePerimeterWall(Transform parent, float w, float d, Color c)
         {
             float hw = w * 0.5f;
             float hd = d * 0.5f;
@@ -1170,12 +1486,12 @@ namespace EchoCradle.Rpg
                 new Vector3(0.35f, 0.45f, d),
                 new Vector3(0.35f, 0.45f, d)
             };
-            Material sharedRailMat = LabeledBoxFactory.CreateSolidColorMaterial(c, _worldRoot.transform);
+            Material sharedRailMat = WorldSceneFactory.CreateSolidColorMaterial(c, parent);
             for (int i = 0; i < 4; i++)
             {
                 GameObject rail = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 rail.name = "BoundaryRail";
-                rail.transform.SetParent(_worldRoot.transform, false);
+                rail.transform.SetParent(parent, false);
                 rail.transform.position = positions[i] + new Vector3(0f, 0.22f, 0f);
                 rail.transform.localScale = scales[i];
                 Renderer r = rail.GetComponent<Renderer>();
@@ -1219,6 +1535,12 @@ namespace EchoCradle.Rpg
             if (_phase == GamePhase.Interview)
             {
                 DrawInterviewGui();
+                return;
+            }
+
+            if (_phase == GamePhase.PreparingRegion)
+            {
+                DrawPreparingGui();
                 return;
             }
 
@@ -1466,6 +1788,61 @@ namespace EchoCradle.Rpg
                 GUI.Label(new Rect(x + 180f, iy + 42f, w - 200f, 28f), _busyMessage, _feedStyle);
         }
 
+        /// <summary>Loading screen: honest progress while a region's 3D models are prepared.</summary>
+        private void DrawPreparingGui()
+        {
+            float w = Mathf.Min(760f, Screen.width - 40f);
+            float x = (Screen.width - w) * 0.5f;
+            float y = Screen.height * 0.30f;
+            GUI.Box(new Rect(x, y, w, 230f), "");
+            GUI.Label(new Rect(x + 16f, y + 12f, w - 32f, 40f), _prepTitle, _headerStyle);
+
+            PreparationStatus st = _sceneAssets.Status;
+            double now = _sceneAssets.Now;
+            string line1, line2 = "";
+            if (_prepFailure != null)
+            {
+                line1 = "3D models cannot be prepared: " + _prepFailure.Error;
+                line2 = (_prepFailure.Request != null ? "Affected: " + _prepFailure.Request.DisplayName + ". " : "") +
+                        "Fix the cause (local AI service, GPU, disk), then Retry.";
+            }
+            else if (_sceneAssets.CurrentStage == SceneAssetLibrary.Stage.Importing)
+            {
+                line1 = $"Loading 3D models {_sceneAssets.ImportIndex} of {_sceneAssets.ImportTotal}…";
+            }
+            else if (st != null && st.GenerateIndex > 0 && !string.IsNullOrEmpty(st.CurrentName))
+            {
+                string step = string.IsNullOrEmpty(st.CurrentStep) ? "" : st.CurrentStep + ", ";
+                line1 = $"Generating {st.GenerateIndex} of {st.ToGenerate}: {st.CurrentName}  ({step}{(int)(now - st.CurrentStartedAt)} s)";
+                line2 = !string.IsNullOrEmpty(st.WaitingReason)
+                    ? st.WaitingReason + (st.WaitUntil > now ? $", retrying in {Mathf.Max(0, (int)(st.WaitUntil - now))} s" : "")
+                    : (st.SeedAttempt > 1 ? $"Previous result was unusable; trying seed variant {st.SeedAttempt}." : "");
+            }
+            else if (st != null && !string.IsNullOrEmpty(st.WaitingReason))
+            {
+                line1 = $"Preparing {st.ToGenerate} 3D models";
+                line2 = st.WaitingReason + (st.WaitUntil > now ? $", retrying in {Mathf.Max(0, (int)(st.WaitUntil - now))} s" : "");
+            }
+            else
+            {
+                line1 = "Checking stored 3D models…";
+            }
+            GUI.Label(new Rect(x + 24f, y + 64f, w - 48f, 48f), line1, _bannerStyle);
+            if (line2.Length > 0) GUI.Label(new Rect(x + 24f, y + 114f, w - 48f, 40f), line2, _feedStyle);
+            if (st != null)
+            {
+                string totals = $"{st.UniqueCount} unique 3D models: {st.Cached} already stored, {st.Generated} generated now  |  elapsed {(int)(now - st.StartedAt) / 60}:{(int)(now - st.StartedAt) % 60:D2}";
+                GUI.Label(new Rect(x + 24f, y + 156f, w - 48f, 26f), totals, _feedStyle);
+            }
+            if (_prepFailure != null)
+            {
+                if (GUI.Button(new Rect(x + w * 0.5f - 170f, y + 186f, 160f, 34f), "Retry", _buttonStyle))
+                    ChoosePreparation(PreparationChoice.Retry);
+                if (GUI.Button(new Rect(x + w * 0.5f + 10f, y + 186f, 160f, 34f), "Back", _buttonStyle))
+                    ChoosePreparation(PreparationChoice.Back);
+            }
+        }
+
         private void DrawWorld3DFloatingLabels()
         {
             if (_mainCamera == null || _playerObject == null) return;
@@ -1476,7 +1853,7 @@ namespace EchoCradle.Rpg
                 Vector3 objPos = v.transform.position;
                 if ((playerPos - objPos).sqrMagnitude > 26f * 26f) continue;
 
-                Vector3 worldTop = objPos + new Vector3(0f, v.Kind == WorldObjectKind.Item ? 1.1f : 2.2f, 0f);
+                Vector3 worldTop = objPos + new Vector3(0f, v.LabelHeight, 0f);
                 Vector3 sp = _mainCamera.WorldToScreenPoint(worldTop);
                 if (sp.z <= 0.1f) continue;
 
@@ -1518,15 +1895,16 @@ namespace EchoCradle.Rpg
                 _repo.SaveToDisk();
                 AppendFeed("[Save] Saved to disk.");
             }
-            if (GUI.Button(new Rect(bx + 458f, 13f, 50f, 34f), "Menu"))
+            bool guiWasEnabled = GUI.enabled;
+            GUI.enabled = guiWasEnabled && !IsBusy;
+            bool menu = GUI.Button(new Rect(bx + 458f, 13f, 50f, 34f), "Menu");
+            GUI.enabled = guiWasEnabled;
+            if (menu)
             {
-                _repo.SaveToDisk();
                 StopVoiceCapture();
                 _speechCts?.Cancel();
                 ReleaseVoiceClip();
-                _openSaveDropdownSlotId = "";
-                RefreshSaveSlots();
-                _phase = GamePhase.MainMenu;
+                ReturnToMainMenu(""); // saves, and destroys the world so no clone outlives its template
                 return;
             }
 
@@ -1601,7 +1979,7 @@ namespace EchoCradle.Rpg
             if (target == null)
             {
                 GUI.Label(new Rect(rect.x + 8f, rect.y + 8f, rect.width - 16f, rect.height - 16f),
-                    "Walk near any labeled box or Left-Click it to inspect, talk, pick up, fight, or travel.", _feedStyle);
+                    "Walk near anything labelled or Left-Click it to inspect, talk, pick up, fight, or travel.", _feedStyle);
                 return;
             }
 
@@ -1888,8 +2266,8 @@ namespace EchoCradle.Rpg
                 ["agentic"] = "granite-4.2-8b-q4km:cuda",
                 ["tts"] = "kokoro-en-v0_19:cpu",
                 ["stt"] = "sensevoice-small:cpu",
-                ["image"] = "placeholder-image:cpu",
-                ["image_to_3d"] = "placeholder-box:cpu",
+                ["image"] = "dreamshaper-8:cuda",
+                // image_to_3d omitted = automatic: best eligible pipeline that fits the budget.
                 ["animation"] = "placeholder-motion:cpu"
             },
             ["storage"] = new JObject
@@ -1917,6 +2295,11 @@ namespace EchoCradle.Rpg
         private async Task ShutdownCompanionAsync()
         {
             _appCts.Cancel();
+            if (_preparationTask != null)
+            {
+                try { await _preparationTask; } // Completes promptly after cancellation.
+                catch (Exception) { }
+            }
             if (_companionBootstrapTask != null)
             {
                 try { await _companionBootstrapTask; }
