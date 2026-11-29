@@ -13,7 +13,7 @@ from orchestrator.config import OrchestratorConfig
 from orchestrator.resolution import ResolutionError
 from orchestrator.service import ServiceConfig, _Runtime
 from orchestrator.service_protocol import JobSpec
-from service_fakes import facade
+from service_fakes import FakeTicket, facade
 
 
 def test_selection_flags_removed_and_sources_exclusive(tmp_path: Path) -> None:
@@ -67,7 +67,7 @@ def test_start_resolves_off_loop_without_ensuring(monkeypatch, tmp_path, embedde
             assert status["kinds"]["text"]["loaded"] is False
             assert status["config"] == policy.to_dict()
             assert status["resolved"]["effective_residency"] == "staged"
-            job = runtime.submit(JobSpec.parse({"kind": "text", "text": "hello"}))
+            job = runtime.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "hello"}))
             assert runtime.job_snapshot(job)["selected_model"] == {"pipeline_id": "fixed-text"}
             assert calls == ["construct", "start"]
         finally:
@@ -77,7 +77,7 @@ def test_start_resolves_off_loop_without_ensuring(monkeypatch, tmp_path, embedde
     asyncio.run(run())
 
 
-def test_demand_wait_off_loop_and_cancel_does_not_publish() -> None:
+def test_model_load_off_loop_and_cancel_does_not_publish() -> None:
     async def run() -> None:
         runtime = _Runtime(ServiceConfig(), None, None)
         runtime.loop = asyncio.get_running_loop()
@@ -88,27 +88,31 @@ def test_demand_wait_off_loop_and_cancel_does_not_publish() -> None:
         calls = []
 
         @contextmanager
-        def request(capability):
+        def admitted(ticket):
+            # Loading a model under the job's ticket blocks a role executor, never the loop.
             assert threading.get_ident() != loop_thread
-            assert capability == "agentic"
-            calls.append(capability)
+            assert ticket.role == "agentic"
+            calls.append(ticket.role)
             runtime.loop.call_soon_threadsafe(entered.set)
-            assert release.wait(3)
-            yield
+            try:
+                assert release.wait(3)
+                yield
+            finally:
+                ticket.release()
 
         runtime.facade = facade(
-            request=request, text=SimpleNamespace(loaded_model_id="fixed"),
+            admitted=admitted, text=SimpleNamespace(loaded_model_id="fixed"),
             stop=lambda: None)
         runtime._infer = lambda job: pytest.fail("Cancelled job must not infer")
-        job = runtime.submit(JobSpec.parse({"kind": "text", "text": "hello"}))
-        runtime.workers = [asyncio.create_task(runtime.lane("text"))]
+        runtime.start_scheduler()
+        job = runtime.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "hello"}))
         try:
             await asyncio.wait_for(entered.wait(), 1)
             assert runtime.capabilities()["state"] == "ready"
             runtime.cancel_job(job)
             assert job.host_pending and job.state == "cancelled"
             release.set()
-            await asyncio.wait_for(runtime.queues["text"].join(), 1)
+            await runtime.idle(1)
             assert calls == ["agentic"]
             assert not job.host_pending and job.result is None
         finally:
@@ -169,23 +173,23 @@ def test_status_is_snapshot_only_and_redacts_provisioning_prose() -> None:
 
 
 @pytest.mark.parametrize("kind", ["text", "tts", "stt"])
-def test_native_inference_retains_full_request_admission(kind: str) -> None:
+def test_native_inference_retains_its_admission_ticket(kind: str) -> None:
     async def run() -> None:
         events = []
         runtime = _Runtime(ServiceConfig(), None, None)
         runtime.loop = asyncio.get_running_loop()
 
         @contextmanager
-        def request(capability):
-            events.append(("enter", capability))
+        def admitted(ticket):
+            events.append(("enter", ticket.role))
             try:
                 yield
             finally:
-                events.append(("exit", capability))
+                events.append(("exit", ticket.role))
 
         host = SimpleNamespace(loaded_model_id="fixed", sample_rate=16000,
                                speaker_id=0, num_speakers=1, is_streaming=True)
-        runtime.facade = facade(request=request, **{kind: host})
+        runtime.facade = facade(admitted=admitted, **{kind: host})
 
         def infer(job):
             assert len(events) == 1
@@ -194,10 +198,12 @@ def test_native_inference_retains_full_request_admission(kind: str) -> None:
 
         runtime._infer = infer
         job = SimpleNamespace(spec=SimpleNamespace(kind=kind), should_stop=lambda: False)
+        capability = "agentic" if kind == "text" else kind
+        ticket = FakeTicket(capability)
         try:
-            assert await asyncio.to_thread(runtime.infer, job) == "result"
-            capability = "agentic" if kind == "text" else kind
+            assert await asyncio.to_thread(runtime.infer, job, ticket) == "result"
             assert events == [("enter", capability), ("infer", kind), ("exit", capability)]
+            assert ticket.released
         finally:
             for executor in runtime.executors.values():
                 executor.shutdown(wait=True)

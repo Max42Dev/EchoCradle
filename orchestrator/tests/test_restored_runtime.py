@@ -142,7 +142,8 @@ def test_real_constructor_and_start_without_prefetch_reuse_cached_granite(
         assert mo.text.binary_dir == cached
         assert mo.text.n_gpu_layers == 99
         assert mo.text.provision_on_load is False
-        assert mo.resolved.selections["agentic"].resident_vram_gib is None
+        selection = mo.resolved.selections["agentic"]
+        assert selection.resident_vram_gib == selection.peak_vram_gib
         assert store.is_installed(model)
         assert mo._deployment.ready(RuntimeAssets.identity(runtime))
         assert all(a.is_ready() for a in mo.provisioning._assets.values())
@@ -153,7 +154,7 @@ def test_real_constructor_and_start_without_prefetch_reuse_cached_granite(
         ensure_model.assert_not_called()
         ensure_runtime.assert_not_called()
         report = json.loads(mo.resolved_path.read_text(encoding="utf-8"))
-        assert report["selections"]["agentic"]["resident_vram_gib"] is None
+        assert report["selections"]["agentic"]["resident_vram_gib"] == selection.peak_vram_gib
     finally:
         mo.stop()
     assert store.storage.snapshot()["assets"] == before

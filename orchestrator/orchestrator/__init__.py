@@ -13,7 +13,11 @@ operations for the standalone utility. Complete-stack eligibility is mandatory.
 
 from orchestrator.catalog import Catalog, ModelDescriptor, Modality
 from orchestrator.client_types import (
+        BatchJob,
+        BatchOutcome,
+        BatchProgress,
         Capabilities,
+        JobProgress,
         KindCapability,
         Message,
         PcmCapability,
@@ -45,11 +49,15 @@ from orchestrator.tools import JsonConfigTool, ToolCall, ToolRegistry, ToolSpec
 __all__ = [
     "AudioPlayer",
     "AudioRecorder",
+    "BatchJob",
+    "BatchOutcome",
+    "BatchProgress",
     "Capabilities",
     "Catalog",
     "ContinuousRecorder",
     "Conversation",
     "ConfigurationFacade",
+    "JobProgress",
     "JsonConfigTool",
     "KindCapability",
     "Message",

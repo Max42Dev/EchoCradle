@@ -388,7 +388,7 @@ def test_retained_input_reuses_id_without_upload_or_delete(make_client, kind: st
     assert service.spec["input_artifact_id"] == source.artifact_id
     assert not any(r.url.path == "/v1/artifacts" or r.method == "DELETE"
                    for r in service.requests)
-    assert set(service.spec) == {"kind", "seed", "deadline_ms", "input_artifact_id",
+    assert set(service.spec) == {"kind", "priority", "seed", "deadline_ms", "input_artifact_id",
                                  "idempotency_key"}
 
 

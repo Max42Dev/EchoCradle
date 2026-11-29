@@ -20,7 +20,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -32,11 +32,12 @@ from websockets.sync.client import connect
 from orchestrator.errors import OrchestratorError
 from orchestrator.paths import model_store_dir
 from orchestrator.service_protocol import (
-    JSON_LIMIT, PCM_LIMIT, PROTOCOL_VERSION, TERMINAL, TOOL_LIMIT,
-    JobSpec, ServiceError, decode, encode, envelope, uuid_string,
+    JSON_LIMIT, PCM_LIMIT, PHASES, PRIORITIES, PROTOCOL_VERSION, TERMINAL, TOOL_LIMIT,
+    BatchSpec, JobSpec, ServiceError, decode, encode, envelope, uuid_string,
 )
 from orchestrator.client_types import (
-    Capabilities, Message, TextResult, ToolOutcome, ToolRegistry, VisualResult, freeze_json,
+    BatchJob, BatchOutcome, BatchProgress, Capabilities, JobProgress, Message, TextResult,
+    ToolOutcome, ToolRegistry, VisualResult, freeze_json,
 )
 
 
@@ -645,11 +646,12 @@ class ServiceClient:
         self, messages: list[Message], *, max_tokens: int = 512,
         temperature: float = 0.7, json_schema: dict[str, Any] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
+        priority: str = "interactive",
     ) -> TextResult:
         _cancellation(cancellation)
         deadline = _deadline(timeout)
         job = self._submit({
-            "kind": "text", "messages": messages,
+            "kind": "text", "priority": priority, "messages": messages,
             "max_tokens": max_tokens, "temperature": temperature,
             "json_schema": json_schema,
         }, deadline=deadline)
@@ -740,11 +742,12 @@ class ServiceClient:
         self, messages: list[Message], registry: ToolRegistry, *, max_tokens: int = 512,
         temperature: float = 0.7, max_rounds: int = 4,
         cancellation: threading.Event | None = None, timeout: float = 120,
+        priority: str = "interactive",
     ) -> TextResult:
         return self.stream_chat_with_tools(
             messages, registry, max_tokens=max_tokens,
             temperature=temperature, max_rounds=max_rounds,
-            cancellation=cancellation, timeout=timeout,
+            cancellation=cancellation, timeout=timeout, priority=priority,
         )
 
     def stream_chat(
@@ -752,6 +755,7 @@ class ServiceClient:
         temperature: float = 0.7, json_schema: dict[str, Any] | None = None,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
+        priority: str = "interactive",
     ) -> TextResult:
         """Deliver deltas via caller-thread callback, return explicit final outcome."""
         _cancellation(cancellation)
@@ -760,7 +764,8 @@ class ServiceClient:
             "tools": [],
         }, identity=True, deadline=deadline)
         session_id = _identifier(session.get("session_id"))
-        turn = _Turn(self, session_id, str(uuid4()), None, [], on_text, cancellation, deadline)
+        turn = _Turn(self, session_id, str(uuid4()), None, [], on_text, cancellation, deadline,
+                     priority)
         try:
             return turn.run(messages, max_tokens, temperature, json_schema=json_schema)
         except ServiceClientError as exc:
@@ -793,6 +798,7 @@ class ServiceClient:
         temperature: float = 0.7, max_rounds: int = 4,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
+        priority: str = "interactive",
     ) -> TextResult:
         _cancellation(cancellation)
         if max_rounds != 4:
@@ -805,7 +811,8 @@ class ServiceClient:
         }, identity=True, deadline=deadline)
         session_id = _identifier(session.get("session_id"))
         turn_id = str(uuid4())
-        turn = _Turn(self, session_id, turn_id, registry, names, on_text, cancellation, deadline)
+        turn = _Turn(self, session_id, turn_id, registry, names, on_text, cancellation, deadline,
+                     priority)
         try:
             return turn.run(messages, max_tokens, temperature)
         except ServiceClientError as exc:
@@ -821,29 +828,33 @@ class ServiceClient:
 
     async def generate_image(
         self, text: str, *, seed: int, negative_prompt: str = "",
-        deadline_ms: int = 600_000,
+        deadline_ms: int = 600_000, priority: str = "blocking",
     ) -> VisualResult:
         """Generate an experimental PNG without blocking the event loop."""
         return await self._visual_async(
-            {"kind": "image", "text": text, "seed": seed, "negative_prompt": negative_prompt,
-             "deadline_ms": deadline_ms},
+            {"kind": "image", "priority": priority, "text": text, "seed": seed,
+             "negative_prompt": negative_prompt, "deadline_ms": deadline_ms},
         )
 
     async def generate_3d(
         self, image: bytes | VisualResult, *, seed: int, deadline_ms: int = 600_000,
+        priority: str = "blocking",
     ) -> VisualResult:
         """Generate a static GLB from PNG bytes or a retained PNG artifact."""
         return await self._visual_async(
-            {"kind": "image_to_3d", "seed": seed, "deadline_ms": deadline_ms},
+            {"kind": "image_to_3d", "priority": priority, "seed": seed,
+             "deadline_ms": deadline_ms},
             image, "image/png",
         )
 
     async def animate_3d(
         self, mesh: bytes | VisualResult, *, seed: int, deadline_ms: int = 600_000,
+        priority: str = "blocking",
     ) -> VisualResult:
         """Rig and animate GLB bytes or a retained GLB artifact."""
         return await self._visual_async(
-            {"kind": "animate_3d", "seed": seed, "deadline_ms": deadline_ms},
+            {"kind": "animate_3d", "priority": priority, "seed": seed,
+             "deadline_ms": deadline_ms},
             mesh, "model/gltf-binary",
         )
 
@@ -934,14 +945,18 @@ class ServiceClient:
             job, deadline=deadline, cancellation=cancellation, snapshot=True,
             expected_kind=spec["kind"],
         )
-        result = self._result(final)
-        media_type = "image/png" if spec["kind"] == "image" else "model/gltf-binary"
+        return self._fetch_visual(self._result(final), spec["kind"], spec["seed"], deadline)
+
+    def _fetch_visual(self, result: dict[str, Any], kind: str, seed: int,
+                      deadline: float) -> VisualResult:
+        """Download one visual job output and verify its descriptor, hash and container."""
+        media_type = "image/png" if kind == "image" else "model/gltf-binary"
         identifier = _identifier(result.get("artifact_id"))
         length, digest = result.get("byte_length"), result.get("sha256")
         if (result.get("media_type") != media_type or type(length) is not int
                 or not 0 < length <= _VISUAL_LIMIT or not isinstance(digest, str)
                 or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)
-                or type(result.get("seed")) is not int or result["seed"] != spec["seed"]
+                or type(result.get("seed")) is not int or result["seed"] != seed
                 or result.get("experimental") is not True):
             raise _failure("ARTIFACT_INVALID", "Invalid visual artifact descriptor.")
         self._request("GET", "/v1/health/live", identity=True, deadline=deadline)
@@ -957,13 +972,189 @@ class ServiceClient:
         # Unlike transient TTS audio, visual outputs are reusable stage artifacts.
         return VisualResult(identifier, media_type, length, digest, result["seed"], True, raw)
 
+    # -- job graphs ------------------------------------------------------------------
+
+    def submit_batch(self, jobs: list[BatchJob], *, timeout: float = 60) -> BatchProgress:
+        """Submit a job graph without waiting; the service decides what runs in parallel.
+
+        Visual ``input`` bytes are validated and uploaded first; a definite rejection
+        releases them again. Use ``poll_batch``/``run_batch`` to follow progress.
+        """
+        deadline = _deadline(timeout)
+        uploads: list[str] = []
+        specs: list[dict[str, Any]] = []
+        for job in jobs:
+            if not isinstance(job, BatchJob):
+                raise _failure("INVALID_SPEC", "Expected BatchJob entries.", phase="validation")
+            spec = {"ref": job.ref, "kind": job.kind, "priority": job.priority,
+                    **dict(job.fields)}
+            if job.depends_on:
+                spec["depends_on"] = list(job.depends_on)
+            if job.input_job is not None:
+                spec["input_job"] = job.input_job
+            specs.append(spec)
+        validation = [dict(spec, input_artifact_id=str(uuid4()))
+                      if job.input is not None else spec for spec, job in zip(specs, jobs)]
+        try:
+            BatchSpec.parse({"jobs": validation})
+        except ServiceError as exc:
+            raise _failure(exc.code, exc.message, phase="validation") from None
+        try:
+            for spec, job in zip(specs, jobs):
+                if job.input is None:
+                    continue
+                media = "image/png" if job.kind == "image_to_3d" else "model/gltf-binary"
+                if isinstance(job.input, VisualResult):
+                    self._validate_visual_payload(job.input.payload, media)
+                    spec["input_artifact_id"] = _identifier(job.input.artifact_id)
+                    continue
+                self._validate_visual_payload(job.input, media)
+                artifact = self._request("POST", "/v1/artifacts", content=job.input,
+                                         headers={"Content-Type": media}, deadline=deadline)
+                spec["input_artifact_id"] = _identifier(artifact.get("artifact_id"))
+                uploads.append(spec["input_artifact_id"])
+            data = self._request("POST", "/v1/batches", payload={
+                "jobs": specs, "idempotency_key": str(uuid4())}, identity=True,
+                deadline=deadline)
+            progress = self._batch_progress(data, [job.ref for job in jobs])
+        except ServiceClientError:
+            # As with single jobs, uncertain admission leaves inputs to the server TTL.
+            for identifier in uploads:
+                self._visual_cleanup(identifier, deadline)
+            raise
+        # Admission copied the inputs into job-owned storage.
+        for identifier in uploads:
+            self._visual_cleanup(identifier, deadline)
+        return progress
+
+    @staticmethod
+    def _batch_progress(data: dict[str, Any], refs: list[str] | None = None) -> BatchProgress:
+        try:
+            identifier = _identifier(data.get("batch_id"))
+            jobs = data.get("jobs")
+            counts = {name: data.get(name) for name in ("total", "done", "succeeded",
+                                                        "failed", "cancelled", "revision")}
+            phases = data.get("phases")
+            if (type(data.get("v")) is not int or data["v"] != PROTOCOL_VERSION
+                    or data.get("state") not in ("active", "succeeded", "failed", "cancelled")
+                    or any(type(value) is not int or value < 0 for value in counts.values())
+                    or not isinstance(jobs, list) or len(jobs) != counts["total"]
+                    or not isinstance(phases, dict)
+                    or set(phases) != {"queued", "waiting_dependency", "waiting_resources",
+                                       "running"}
+                    or any(type(value) is not int or value < 0 for value in phases.values())):
+                raise ValueError
+            entries = []
+            for job in jobs:
+                state, phase, wait = job.get("state"), job.get("phase"), job.get("wait")
+                if (not isinstance(job, dict) or job.get("kind") not in (
+                        "text", "tts", "stt", "image", "image_to_3d", "animate_3d")
+                        or job.get("priority") not in PRIORITIES
+                        or state not in ("queued", "running", "waiting_tool", *TERMINAL)
+                        or phase not in (*PHASES, *TERMINAL)
+                        or not (wait is None or isinstance(wait, dict))
+                        or not isinstance(job.get("ref"), str)
+                        or type(job.get("revision")) is not int):
+                    raise ValueError
+                entries.append(JobProgress(job["ref"], _identifier(job.get("job_id")),
+                                           job["kind"], job["priority"], state, phase,
+                                           freeze_json(wait)))
+            if refs is not None and [entry.ref for entry in entries] != refs:
+                raise ValueError
+        except (ValueError, ServiceClientError):
+            raise _failure("PROTOCOL_ERROR", "Invalid batch snapshot.") from None
+        return BatchProgress(identifier, data["state"], counts["revision"], counts["total"],
+                             counts["done"], counts["succeeded"], counts["failed"],
+                             counts["cancelled"], freeze_json(phases), tuple(entries))
+
+    def poll_batch(self, batch_id: str, *, timeout: float = 5) -> BatchProgress:
+        data = self._request("GET", f"/v1/batches/{_identifier(batch_id)}", identity=True,
+                             deadline=_deadline(timeout))
+        progress = self._batch_progress(data)
+        if progress.batch_id != batch_id:
+            raise _failure("PROTOCOL_ERROR", "Batch identity mismatch.")
+        return progress
+
+    def cancel_batch(self, batch_id: str, *, timeout: float = 5) -> BatchProgress:
+        data = self._request("POST", f"/v1/batches/{_identifier(batch_id)}/cancel",
+                             identity=True, deadline=_deadline(timeout))
+        return self._batch_progress(data)
+
+    def run_batch(
+        self, jobs: list[BatchJob], *,
+        on_progress: Callable[[BatchProgress], None] | None = None,
+        on_result: Callable[[str, Any], None] | None = None,
+        cancellation: threading.Event | None = None, timeout: float = 3600,
+        poll_interval: float = 0.25,
+    ) -> BatchOutcome:
+        """Submit a graph and follow it to the end; nothing is skipped or dropped.
+
+        ``on_progress`` receives every new batch revision (phases and wait reasons per
+        job). ``on_result(ref, result)`` receives each verified output as soon as its
+        job succeeds: ``VisualResult`` for visual kinds, the frozen result otherwise.
+        Cancellation, the deadline or a closing client cancel the whole batch.
+        """
+        _cancellation(cancellation)
+        if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
+                or not 0 < timeout <= 4 * 3600):
+            raise _failure("INVALID_CONFIG", "Batch timeout must be in (0, 14400] seconds.")
+        deadline = time.monotonic() + timeout
+        progress = self.submit_batch(jobs, timeout=min(60, timeout))
+        delivered: dict[str, Any] = {}
+        errors: dict[str, ServiceClientError] = {}
+        seeds = {job.ref: job.fields.get("seed") for job in jobs}
+        revision = -1
+        try:
+            while True:
+                if progress.revision != revision:
+                    revision = progress.revision
+                    if on_progress is not None:
+                        on_progress(progress)
+                for entry in progress.jobs:
+                    if entry.state not in TERMINAL or entry.ref in delivered or entry.ref in errors:
+                        continue
+                    snapshot = self._snapshot(entry.job_id, deadline=deadline)
+                    if entry.state != "succeeded":
+                        errors[entry.ref] = _wire_error(snapshot.get("error"),
+                                                        job_id=entry.job_id)
+                        continue
+                    result = self._result(snapshot)
+                    if entry.kind in ("image", "image_to_3d", "animate_3d"):
+                        result = self._fetch_visual(result, entry.kind, seeds[entry.ref],
+                                                    deadline)
+                    else:
+                        result = freeze_json(result)
+                    delivered[entry.ref] = result
+                    if on_result is not None:
+                        on_result(entry.ref, result)
+                if progress.state != "active":
+                    return BatchOutcome(progress, MappingProxyType(dict(delivered)),
+                                        MappingProxyType(dict(errors)))
+                if cancellation is not None and cancellation.is_set():
+                    raise _failure("CANCELLED", "Batch cancelled.")
+                if self._closing.is_set():
+                    raise _failure("CLIENT_CLOSED", "Batch cancelled.")
+                if time.monotonic() >= deadline:
+                    raise _failure("DEADLINE_EXCEEDED", "Total batch budget expired.",
+                                   phase="inference")
+                self._closing.wait(min(poll_interval, _remaining(deadline)))
+                progress = self.poll_batch(progress.batch_id,
+                                           timeout=min(5, _remaining(deadline)))
+        except BaseException:
+            try:
+                self.cancel_batch(progress.batch_id, timeout=1)
+            except OrchestratorError:
+                pass
+            raise
+
     def _visual_cleanup(self, identifier: str, deadline: float) -> None:
         try:
             self._request("DELETE", f"/v1/artifacts/{identifier}", deadline=deadline)
         except OrchestratorError:
             pass  # Retention TTL owns failed cleanup; preserve the primary outcome.
 
-    def _synthesize_samples(self, sentence: str) -> tuple[np.ndarray, int]:
+    def _synthesize_samples(self, sentence: str, *,
+                            priority: str = "interactive") -> tuple[np.ndarray, int]:
         """Whitespace-chunked TTS, bounded to 2400 characters / 120 seconds total."""
         if not isinstance(sentence, str) or not sentence.strip() or len(sentence) > 2400:
             raise _failure("INVALID_SPEC", "TTS requires 1..2400 characters.")
@@ -985,7 +1176,8 @@ class ServiceClient:
             if time.monotonic() >= deadline:
                 raise _failure("DEADLINE_EXCEEDED", "Combined TTS exceeded 120 seconds.")
             result = self._poll(
-                self._submit({"kind": "tts", "text": chunk}, deadline=deadline), deadline=deadline,
+                self._submit({"kind": "tts", "priority": priority, "text": chunk},
+                             deadline=deadline), deadline=deadline,
             )
             rate, count = result.get("sample_rate"), result.get("sample_count")
             if (type(rate) is not int or not 1 <= rate <= 192000
@@ -1015,7 +1207,8 @@ class ServiceClient:
             audio.append(np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768)
         return np.concatenate(audio), sample_rate
 
-    def transcribe_samples(self, samples: Any, *, rate: int = 16000) -> str:
+    def transcribe_samples(self, samples: Any, *, rate: int = 16000,
+                           priority: str = "interactive") -> str:
         """Upload complete native 16 kHz mono audio; never resample live capture."""
         if rate != 16000:
             raise _failure("INVALID_PCM", "Live PCM must already be 16000 Hz.")
@@ -1035,7 +1228,8 @@ class ServiceClient:
         )
         identifier = _identifier(artifact.get("artifact_id"))
         try:
-            job = self._submit({"kind": "stt", "input_artifact_id": identifier},
+            job = self._submit({"kind": "stt", "priority": priority,
+                                "input_artifact_id": identifier},
                                deadline=deadline)
         except ServiceClientError as exc:
             # Only a validated admission rejection proves no server owns the PCM.
@@ -1189,9 +1383,10 @@ class _Turn:
     def __init__(
         self, client: ServiceClient, session: str, turn: str, registry: ToolRegistry | None,
         names: list[str], on_text: Callable[[str], None] | None,
-        cancellation: threading.Event | None, deadline: float,
+        cancellation: threading.Event | None, deadline: float, priority: str = "interactive",
     ) -> None:
         self.client, self.session, self.turn = client, session, turn
+        self.priority = priority
         self.registry, self.names = registry, names
         self.on_text, self.cancellation = on_text, cancellation
         self.socket: Any = None
@@ -1463,7 +1658,8 @@ class _Turn:
         self.threads.append(self.client._thread(self.heartbeat, "service-heartbeat"))
         self.threads.append(self.client._thread(self.watch_cancel, "service-cancel"))
         submitted = self.client._submit({
-            "kind": "text", "session_id": self.session, "turn_id": self.turn,
+            "kind": "text", "priority": self.priority,
+            "session_id": self.session, "turn_id": self.turn,
             "messages": messages, "max_tokens": max_tokens,
             "temperature": temperature, "streaming": True,
             "json_schema": json_schema,

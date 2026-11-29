@@ -1,4 +1,4 @@
-"""Seed the proven TripoSR adapter inside its isolated GPU interpreter."""
+"""Seed Python/NumPy/torch RNGs, then run a reconstruction worker in its interpreter."""
 from __future__ import annotations
 
 import random

@@ -30,9 +30,9 @@ def test_client_forwards_schema() -> None:
 
 @pytest.mark.parametrize("options", [
     {"kind": "dialogue", "json_schema": SCHEMA},
-    {"kind": "text", "json_schema": []},
-    {"kind": "text", "json_schema": {"type": "invalid"}},
-    {"kind": "text", "json_schema": {"$ref": "https://example.com/schema"}},
+    {"kind": "text", "priority": "interactive", "json_schema": []},
+    {"kind": "text", "priority": "interactive", "json_schema": {"type": "invalid"}},
+    {"kind": "text", "priority": "interactive", "json_schema": {"$ref": "https://example.com/schema"}},
 ])
 def test_invalid_schema_specs_are_rejected(options: dict) -> None:
     with pytest.raises(ServiceError):
@@ -56,7 +56,7 @@ def test_server_constrains_and_validates_output(output: str, valid: bool) -> Non
         stream_chat=chat, _post=lambda *args: {"tokens": [1]},
     ))
     job = SimpleNamespace(
-        spec=JobSpec.parse({"kind": "text", "text": "Name?", "json_schema": SCHEMA}),
+        spec=JobSpec.parse({"kind": "text", "priority": "interactive", "text": "Name?", "json_schema": SCHEMA}),
         should_stop=lambda: False,
     )
     if valid:

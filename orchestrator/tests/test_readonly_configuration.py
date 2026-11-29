@@ -76,20 +76,20 @@ def test_explicit_save_creates_missing_parent(
     assert not (home / "models").exists()
 
 
-def test_catalog_visual_discovery_never_constructs_backend_or_host(
+def test_catalog_visual_discovery_is_read_only_and_never_constructs_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from orchestrator import visual_deployment
+    """Reconstruction rows read deployment metadata only: no hosts, git or directories."""
+    from orchestrator import visual, visual_deployment
 
     deployment = tmp_path / "absent" / "visual.json"
     monkeypatch.setenv("ECHOCRADLE_VISUAL_CONFIG", str(deployment))
 
     def forbidden(*args: object, **kwargs: object) -> None:
-        pytest.fail("Catalog inspection constructed a visual backend or host")
+        pytest.fail("Catalog inspection constructed a host, ran git or created a directory")
 
-    monkeypatch.setattr(visual_deployment, "visual_backend", forbidden)
-    monkeypatch.setattr(visual_deployment, "VisualBackend", forbidden)
     monkeypatch.setattr(visual_deployment, "VisualHost", forbidden)
+    monkeypatch.setattr(visual.subprocess, "check_output", forbidden)
     monkeypatch.setattr(Path, "mkdir", forbidden)
     options = ConfigurationFacade().describe_configuration_options()
     assert all(row["supported"] for row in options["capabilities"])

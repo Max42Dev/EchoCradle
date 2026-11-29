@@ -18,5 +18,20 @@
     "motion_revision": "94a6636c9c463b7a9414c3401a6f1b67e6c51824",
     "motion_models": "C:/Users/Administrator/AppData/Local/EchoCradle/models/momask-character",
     "bvh_addon": "C:/Program Files/Blender Foundation/Blender 5.2/5.2/scripts/addons_core",
-    "animation_spec": "C:/projects/EchoCradle/experiments/three-d-generation/0110-text-to-animated-character/animations.json"
+    "animation_spec": "C:/projects/EchoCradle/experiments/three-d-generation/0110-text-to-animated-character/animations.json",
+    "three_d_python": "C:/Users/Administrator/AppData/Local/EchoCradle/cache/0111-workers/venv/Scripts/python.exe",
+    "triposg_checkout": "C:/Users/Administrator/AppData/Local/EchoCradle/cache/3d-workers/TripoSG",
+    "triposg_revision": "fc5c40990181e2a756c4e0b1c2f4d6b5202faf8c",
+    "triposg_model": "C:/Users/Administrator/AppData/Local/EchoCradle/models/triposg",
+    "triposg_model_revision": "2c1c516d22d58db486a058d98d31bb6177344e06",
+    "birefnet_model": "C:/Users/Administrator/AppData/Local/EchoCradle/models/birefnet",
+    "birefnet_revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+    "trellis_checkout": "C:/Users/Administrator/AppData/Local/EchoCradle/cache/3d-workers/TRELLIS",
+    "trellis_revision": "193e0502b5cb3eb5997ec457d5340e95d09b158e",
+    "trellis_model": "C:/Users/Administrator/AppData/Local/EchoCradle/models/trellis-image-large",
+    "trellis_model_revision": "25e0d31ffbebe4b5a97464dd851910efc3002d96",
+    "dinov2_hub": "C:/Users/Administrator/AppData/Local/EchoCradle/models/torch-hub",
+    "dinov2_revision": "7764ea0f912e53c92e82eb78a2a1631e92725fc8",
+    "nvdiffrast_plugin": "C:/Users/Administrator/AppData/Local/EchoCradle/cache/3d-workers/nvdiffrast-plugin/nvdiffrast_plugin.pyd",
+    "nvdiffrast_plugin_sha256": "f336810bbd6c90111044d70f58586e0f490a212ee9f8411483b308a51536a3fa"
 }

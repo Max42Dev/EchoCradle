@@ -125,3 +125,67 @@ class TextResult:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "calls", tuple(self.calls))
+
+Priority = Literal["interactive", "blocking", "background"]
+
+
+@dataclass(frozen=True)
+class BatchJob:
+    """One node of a job graph submitted with ``ServiceClient.run_batch``.
+
+    ``fields`` are the kind's ordinary job fields (``text``, ``seed``, ``messages``...).
+    ``depends_on`` names earlier refs (or job IDs); ``input_job`` makes another job's
+    output this job's input (image -> image_to_3d -> animate_3d). ``input`` supplies
+    the visual input directly instead (bytes are uploaded, a ``VisualResult`` reused).
+    """
+
+    ref: str
+    kind: str
+    priority: Priority
+    fields: Mapping[str, Any]
+    depends_on: tuple[str, ...] = ()
+    input_job: str | None = None
+    input: bytes | VisualResult | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
+        object.__setattr__(self, "depends_on", tuple(self.depends_on))
+
+
+@dataclass(frozen=True)
+class JobProgress:
+    ref: str
+    job_id: str
+    kind: str
+    priority: str
+    #: queued, running, waiting_tool or a terminal state.
+    state: str
+    #: queued, waiting_dependency, waiting_resources, running, waiting_tool or terminal.
+    phase: str
+    #: Why a queued job waits (reason: dependency, model_busy, provisioning,
+    #: resources with required/available GiB, queued_behind), else None.
+    wait: JsonValue
+
+
+@dataclass(frozen=True)
+class BatchProgress:
+    batch_id: str
+    #: active, succeeded, failed or cancelled.
+    state: str
+    revision: int
+    total: int
+    done: int
+    succeeded: int
+    failed: int
+    cancelled: int
+    phases: JsonValue
+    jobs: tuple[JobProgress, ...]
+
+
+@dataclass(frozen=True)
+class BatchOutcome:
+    """Final batch state, verified results by ref and the error of every failed job."""
+
+    progress: BatchProgress
+    results: Mapping[str, Any]
+    errors: Mapping[str, Any]

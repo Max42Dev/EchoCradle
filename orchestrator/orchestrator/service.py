@@ -8,8 +8,14 @@ Selected dependencies are provisioned by ModelOrchestrator's background queue.
 The service instance lock is independent of short-lived store coordination.
 This bounded slice intentionally has no device I/O, conversation
 history, delivery reconciliation or binary WebSocket audio. PCM uses artifacts.
-Native inference is not forcibly interrupted: its lane stays reserved until
-the call returns. Native crashes still affect the entire service process.
+
+Jobs (single or batched) carry a caller priority and dependencies and are started by
+``orchestrator.scheduler.Scheduler`` as soon as runtime admission says their model
+fits; each role has its own single-thread executor, so different stages overlap
+when memory allows while one model instance never runs two jobs at once. Native
+inference is not forcibly interrupted except for resident visual workers, whose
+process tree is killed on cancellation. Native crashes in-process still affect the
+entire service process.
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -38,15 +45,28 @@ from orchestrator.catalog import Catalog
 from orchestrator.config import ConfigurationError, OrchestratorConfig
 from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog
+from orchestrator.scheduler import Scheduler
 from orchestrator.service_protocol import (
-    ARTIFACT_LIMIT, JSON_LIMIT, PCM_LIMIT,
+    ARTIFACT_LIMIT, BATCH_LIMIT, INPUT_KINDS, JSON_LIMIT, PCM_LIMIT, PRIORITIES,
     PROTOCOL_VERSION, TERMINAL, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS, VISUAL_LIMIT,
-    JobSpec, ServiceError,
+    BatchSpec, JobSpec, ServiceError,
     decode, decode_value, encode, envelope, fields, session_spec, string, uuid_string,
 )
 from orchestrator.store import ModelStore
 
 log = logging.getLogger(__name__)
+#: Wire job kind -> admission role (one executor and one model instance per role).
+KIND_ROLES = {"text": "agentic", "tts": "tts", "stt": "stt", "image": "image",
+              "image_to_3d": "image_to_3d", "animate_3d": "animation"}
+ROLES = tuple(KIND_ROLES.values())
+QUEUED_PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources"})
+ACTIVE_LIMIT = 64
+RETAINED_LIMIT = 256
+_ORIGIN = time.monotonic()
+
+
+def _ms(moment: float | None) -> int | None:
+    return None if moment is None else int((moment - _ORIGIN) * 1000)
 
 
 class _ServiceLogFormatter(logging.Formatter):
@@ -265,11 +285,16 @@ class _Artifact:
 
 @dataclass
 class _Job:
+    """``deadline`` is infinite until the job starts; it then bounds the run time."""
+
     id: str
     spec: JobSpec
     request_hash: str
-    deadline: float
+    deadline: float = math.inf
     state: str = "queued"
+    #: Scheduler phase while queued: queued, waiting_dependency or waiting_resources.
+    phase: str = "queued"
+    wait: dict[str, Any] | None = None
     revision: int = 1
     host_pending: bool = False
     result: Any = None
@@ -278,6 +303,15 @@ class _Job:
     cancel: threading.Event = field(default_factory=threading.Event)
     input_pcm: bytes | None = None
     input_visual: bytes | None = None
+    batch_id: str | None = None
+    depends_on: tuple[str, ...] = ()
+    input_job: str | None = None
+    queued_at: float = field(default_factory=time.monotonic)
+    started_at: float | None = None
+
+    @property
+    def role(self) -> str:
+        return KIND_ROLES[self.spec.kind]
 
     def should_stop(self) -> bool:
         return self.cancel.is_set() or time.monotonic() >= self.deadline
@@ -288,7 +322,22 @@ class _Job:
             "turn_id": self.spec.turn_id, "kind": self.spec.kind, "state": self.state,
             "revision": self.revision, "host_pending": self.host_pending,
             "result": self.result, "error": self.error,
+            "priority": self.spec.priority,
+            "phase": self.phase if self.state == "queued" else self.state,
+            "wait": self.wait if self.state == "queued" else None,
+            "batch_id": self.batch_id, "ref": self.spec.ref,
+            "depends_on": list(self.depends_on), "input_job": self.input_job,
+            "timing": {"queued_ms": _ms(self.queued_at), "started_ms": _ms(self.started_at),
+                       "finished_ms": _ms(self.completed)},
         }
+
+
+@dataclass
+class _Batch:
+    id: str
+    job_ids: tuple[str, ...]
+    request_hash: str
+    idempotency_key: str | None = None
 
 
 @dataclass
@@ -441,17 +490,19 @@ class _Runtime:
         self.idempotency: dict[tuple[str | None, str], str] = {}
         self.artifacts: dict[str, _Artifact] = {}
         self.artifact_bytes = 0
+        self.batches: dict[str, _Batch] = {}
+        self.batch_idempotency: dict[str, str] = {}
         self.loop: asyncio.AbstractEventLoop
         self.facade: Any = None
         self.model_store: ModelStore | None = None
         self.store_lock = store_lock
-        self.queues = {name: asyncio.Queue(maxsize=16)
-                   for name in ("text", "tts", "stt", "visual")}
+        # One executor per role: one model instance never runs two jobs at once,
+        # different roles may overlap whenever admission says they fit.
         self.executors = {
             name: concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
-            for name in self.queues
+            for name in (*ROLES, "control")
         }
-        self.workers: list[asyncio.Task[Any]] = []
+        self.scheduler: Scheduler | None = None
         self.startup_task: asyncio.Task[Any] | None = None
         self.housekeeping: asyncio.Task[Any] | None = None
         self.socket_cleanup: set[asyncio.Task[Any]] = set()
@@ -491,10 +542,11 @@ class _Runtime:
         if self.ownership_cleanup is None:
             async def release() -> None:
                 if self.facade is not None:
-                    await self.loop.run_in_executor(self.executors["text"], self.facade.stop)
+                    await self.loop.run_in_executor(self.executors["control"], self.facade.stop)
                     self.facade = None
                 if self.model_store is not None:
-                    await self.loop.run_in_executor(self.executors["text"], self.model_store.close)
+                    await self.loop.run_in_executor(self.executors["control"],
+                                                    self.model_store.close)
                     self.model_store = None
                 if self.store_lock:
                     self.store_lock.release()
@@ -504,9 +556,33 @@ class _Runtime:
 
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
-        self.workers = [asyncio.create_task(self.lane(name)) for name in self.queues]
         self.startup_task = asyncio.create_task(self.load_profile())
         self.housekeeping = asyncio.create_task(self.reaper())
+
+    def _new_scheduler(self) -> Scheduler:
+        """The job scheduler over the facade's admission; its thread starts separately."""
+        if self.scheduler is None:
+            def post(callback: Callable[..., Any], *args: Any) -> None:
+                self.loop.call_soon_threadsafe(callback, *args)
+
+            self.scheduler = Scheduler(
+                roles=ROLES,
+                admit=lambda role, reserve, protected, keep: self.facade.admit(
+                    role, reserve=reserve, protected=protected, keep=keep),
+                prepare=lambda role: self.facade.prepare(role),
+                start=self._scheduled,
+                fail=lambda entry, error: post(self._rejected, entry.key, error),
+                changed=lambda entry: post(self._phase, entry.key, entry.phase,
+                                           dict(entry.wait) if entry.wait else None),
+                warm=self._warm,
+            )
+        return self.scheduler
+
+    def start_scheduler(self) -> Scheduler:
+        """Start admitting queued jobs (after startup; requires the event loop)."""
+        scheduler = self._new_scheduler()
+        scheduler.start()
+        return scheduler
 
     def _load_profile(self) -> dict[str, Any]:
         from orchestrator.orchestrator import ModelOrchestrator
@@ -566,11 +642,12 @@ class _Runtime:
                             "Local orchestrator failed.", 503 if startup else 500)
 
     async def load_profile(self) -> None:
-        native = self.native_call("text", self._load_profile)
+        native = self.native_call("control", self._load_profile)
         try:
             diagnostics = await asyncio.shield(native)
             self.diagnostics = diagnostics
             if self.state == "starting":
+                self.start_scheduler()
                 self.state = "ready"
         except Exception as exc:
             error = self.service_error(exc, startup=True)
@@ -641,7 +718,8 @@ class _Runtime:
             "provisioning": snapshot.get("provisioning", {}),
             "kinds": kinds, **self.diagnostics,
             "limits": {
-                "sessions": 4, "queued_active_jobs": 16, "retained_jobs": 256,
+                "sessions": 4, "queued_active_jobs": ACTIVE_LIMIT,
+                "retained_jobs": RETAINED_LIMIT, "batch_jobs": BATCH_LIMIT,
                 "json_bytes": JSON_LIMIT, "tool_bytes": TOOL_LIMIT,
                 "pcm_upload_bytes": PCM_LIMIT, "artifact_bytes": ARTIFACT_LIMIT,
                 "visual_upload_bytes": VISUAL_LIMIT,
@@ -652,8 +730,15 @@ class _Runtime:
             "features": {"client_tools": True, "response_schema": True,
                          "binary_websocket": False, "history": False,
                          "delivery_reconciliation": False, "provisioning": True,
-                         "joint_resource_admission": True},
+                         "joint_resource_admission": True, "job_graphs": True,
+                         "resident_visual_workers": True},
+            "priorities": list(PRIORITIES),
             "startup_error": self.startup_error,
+            # Loaded/active roles, evictions and each resident worker's self-measured
+            # memory and load count: lock-protected copies, no probing.
+            "residency": (self.facade.residency()
+                          if self.state == "ready" and callable(
+                              getattr(self.facade, "residency", None)) else None),
         }
 
     def visual_availability(self) -> dict[str, dict[str, Any]]:
@@ -707,12 +792,26 @@ class _Runtime:
             if now - artifact.created >= TTL_SECONDS:
                 self.artifact_bytes -= len(artifact.pcm)
                 del self.artifacts[identifier]
+        def expired(job: _Job) -> bool:
+            return (not job.host_pending and job.completed is not None
+                    and now - job.completed >= TTL_SECONDS)
+
+        # A batch expires as a unit: every member stays until all of them have expired,
+        # so its snapshot always lists every job of a running graph.
+        held = {identifier for batch in self.batches.values()
+                if not all(identifier not in self.jobs or expired(self.jobs[identifier])
+                           for identifier in batch.job_ids)
+                for identifier in batch.job_ids}
         for identifier, job in list(self.jobs.items()):
-            if (not job.host_pending and job.completed is not None
-                    and now - job.completed >= TTL_SECONDS):
+            if identifier not in held and expired(job):
                 del self.jobs[identifier]
                 if job.spec.idempotency_key:
                     self.idempotency.pop((job.spec.session_id, job.spec.idempotency_key), None)
+        for identifier, batch in list(self.batches.items()):
+            if not any(job_id in self.jobs for job_id in batch.job_ids):
+                del self.batches[identifier]
+                if batch.idempotency_key:
+                    self.batch_idempotency.pop(batch.idempotency_key, None)
 
     def publish(self, pcm: bytes, sample_rate: int) -> dict[str, Any]:
         self.prune()
@@ -756,6 +855,8 @@ class _Runtime:
     def submit(self, spec: JobSpec) -> _Job:
         self.require_ready()
         self.prune()
+        if spec.ref is not None:
+            raise ServiceError("INVALID_SPEC", "Refs are only valid inside a batch.")
         fingerprint = hashlib.sha256(encode(asdict(spec))).hexdigest()
         if spec.idempotency_key:
             identifier = self.idempotency.get((spec.session_id, spec.idempotency_key))
@@ -766,8 +867,70 @@ class _Runtime:
                         "IDEMPOTENCY_CONFLICT", "Key was used for another request.", 409,
                     )
                 return prior
+        self._check_quota(1)
+        job = self._prepare(spec, fingerprint, {}, None)
+        self._register(job)
+        return job
+
+    def submit_batch(self, batch: BatchSpec) -> _Batch:
+        """All-or-nothing: every job is validated before any is queued."""
+        self.require_ready()
+        self.prune()
+        fingerprint = hashlib.sha256(encode([asdict(spec) for spec in batch.jobs])).hexdigest()
+        if batch.idempotency_key:
+            identifier = self.batch_idempotency.get(batch.idempotency_key)
+            if identifier:
+                prior = self.batches[identifier]
+                if prior.request_hash != fingerprint:
+                    raise ServiceError(
+                        "IDEMPOTENCY_CONFLICT", "Key was used for another request.", 409,
+                    )
+                return prior
+        self._check_quota(len(batch.jobs))
+        batch_id = str(uuid4())
+        refs: dict[str, _Job] = {}
+        prepared: list[_Job] = []
+        for spec in batch.jobs:
+            job = self._prepare(spec, hashlib.sha256(encode(asdict(spec))).hexdigest(),
+                                refs, batch_id)
+            refs[spec.ref or ""] = job
+            prepared.append(job)
+        visual_input = sum(len(job.input_visual or b"") for job in prepared)
+        self.check_artifact_quota(visual_input, new_artifact=False)
+        record = _Batch(batch_id, tuple(job.id for job in prepared), fingerprint,
+                        batch.idempotency_key)
+        registered: list[_Job] = []
+        try:
+            for job in prepared:
+                self._register(job)
+                registered.append(job)
+        except ServiceError:
+            for job in registered:  # All or nothing.
+                self.cancel_job(job)
+                self.jobs.pop(job.id, None)
+            raise
+        self.batches[batch_id] = record
+        if batch.idempotency_key:
+            self.batch_idempotency[batch.idempotency_key] = batch_id
+        return record
+
+    def _check_quota(self, count: int) -> None:
+        active = sum(j.state not in TERMINAL or j.host_pending for j in self.jobs.values())
+        if active + count > ACTIVE_LIMIT or len(self.jobs) + count > RETAINED_LIMIT:
+            raise ServiceError("RESOURCE_BUSY", "Job admission quota exhausted.", 429)
+
+    def _reference(self, reference: str, refs: dict[str, _Job]) -> _Job:
+        job = refs.get(reference) or self.jobs.get(reference)
+        if job is None:
+            raise ServiceError("JOB_NOT_FOUND", "Unknown or expired dependency.", 404)
+        if job.state in ("failed", "cancelled"):
+            raise ServiceError("DEPENDENCY_FAILED", "A dependency already failed.", 409)
+        return job
+
+    def _prepare(self, spec: JobSpec, fingerprint: str, refs: dict[str, _Job],
+                 batch_id: str | None) -> _Job:
+        """Validate one job against current state; nothing is registered or queued."""
         visual = spec.kind in VISUAL_KINDS
-        lane = "visual" if visual else spec.kind
         if self.capabilities()["kinds"][spec.kind]["state"] in (
             "unsupported", "disabled", "unavailable",
         ):
@@ -778,17 +941,29 @@ class _Runtime:
         if spec.turn_id and session is None:
             raise ServiceError("INVALID_SPEC", "Turn IDs require a session.")
         connection = session.connection if session else None
-        if (spec.streaming or (lane == "text" and session and session.permitted_tools)) and (
+        if (spec.streaming or (spec.kind == "text" and session and session.permitted_tools)) and (
                 connection is None or not connection.accepted or connection.closed):
             raise ServiceError("SOCKET_REQUIRED", "An attached negotiated socket is required.", 409)
         if session and any(j.spec.session_id == session.id and j.state not in TERMINAL
                            for j in self.jobs.values()):
             raise ServiceError("SESSION_BUSY", "Only one active job per session is permitted.", 409)
-        active = sum(j.state not in TERMINAL or j.host_pending for j in self.jobs.values())
-        if active >= 16 or len(self.jobs) >= 256:
-            raise ServiceError("RESOURCE_BUSY", "Job admission quota exhausted.", 429)
+        depends_on = tuple(dict.fromkeys(self._reference(ref, refs).id
+                                         for ref in spec.depends_on))
         pcm = None
         visual_input = None
+        input_job = None
+        if spec.input_job is not None:
+            source = self._reference(spec.input_job, refs)
+            if source.spec.kind != INPUT_KINDS.get(spec.kind):
+                raise ServiceError("INVALID_SPEC", "input_job has the wrong kind for this job.")
+            input_job = source.id
+            if input_job in depends_on:
+                raise ServiceError("INVALID_SPEC", "input_job is already a dependency.")
+            if source.state == "succeeded":
+                artifact = self.artifacts.get(source.result["artifact_id"])
+                if artifact is None:
+                    raise ServiceError("ARTIFACT_NOT_FOUND", "Input job output expired.", 404)
+                visual_input = memoryview(artifact.pcm).tobytes()
         if spec.input_artifact_id:
             artifact = self.artifacts.get(spec.input_artifact_id)
             if artifact is None:
@@ -805,36 +980,78 @@ class _Runtime:
                         or artifact.sample_rate != 16000 or len(artifact.pcm) > PCM_LIMIT):
                     raise ServiceError("INVALID_SPEC", "STT requires bounded 16 kHz PCM input.")
                 pcm = artifact.pcm
-        job = _Job(str(uuid4()), spec, fingerprint,
-                   time.monotonic() + spec.deadline_ms / 1000, input_pcm=pcm,
-                   input_visual=visual_input)
+        return _Job(str(uuid4()), spec, fingerprint, input_pcm=pcm, input_visual=visual_input,
+                    batch_id=batch_id, depends_on=depends_on, input_job=input_job)
+
+    def _register(self, job: _Job, pending_refs: dict[str, _Job] | None = None) -> None:
+        spec = job.spec
+        known = {**self.jobs, **(pending_refs or {})}
+        pending = [identifier for identifier in (
+            *job.depends_on, *((job.input_job,) if job.input_job else ()))
+            if known[identifier].state not in TERMINAL]
+        try:
+            # Scheduler first: a dependency it already withdrew (failed a moment ago)
+            # refuses the job before anything is registered.
+            entry = self._new_scheduler().submit(job.id, job.role, spec.priority, pending)
+        except ValueError as exc:
+            raise ServiceError("DEPENDENCY_FAILED", "A dependency already failed.", 409) from exc
         self.jobs[job.id] = job
         if spec.idempotency_key:
             self.idempotency[(spec.session_id, spec.idempotency_key)] = job.id
-        if spec.input_artifact_id and not visual:
+        if spec.input_artifact_id and spec.kind == "stt":
             consumed = self.artifacts.pop(spec.input_artifact_id)
             self.artifact_bytes -= len(consumed.pcm)
-        self.queues[lane].put_nowait(job)
-        return job
+        job.phase = entry.phase
+        if pending:
+            job.wait = {"reason": "dependency", "jobs": sorted(pending)}
+
+    def batch_snapshot(self, batch: _Batch) -> dict[str, Any]:
+        jobs = [self.jobs[identifier] for identifier in batch.job_ids
+                if identifier in self.jobs]
+        states = [job.state for job in jobs]
+        phases = {phase: 0 for phase in ("queued", "waiting_dependency", "waiting_resources",
+                                         "running")}
+        for job in jobs:
+            phase = job.phase if job.state == "queued" else job.state
+            if phase in phases:
+                phases[phase] += 1
+            elif phase == "waiting_tool":
+                phases["running"] += 1
+        if any(state not in TERMINAL for state in states):
+            state = "active"
+        elif states and all(state == "succeeded" for state in states):
+            state = "succeeded"
+        elif "failed" in states:
+            state = "failed"
+        else:
+            state = "cancelled"
+        snapshot = {
+            "v": PROTOCOL_VERSION, "protocol_version": PROTOCOL_VERSION,
+            "service_instance_id": self.instance_id, "batch_id": batch.id,
+            "state": state, "revision": sum(job.revision for job in jobs),
+            "total": len(batch.job_ids), "done": sum(s in TERMINAL for s in states),
+            "succeeded": states.count("succeeded"), "failed": states.count("failed"),
+            "cancelled": states.count("cancelled"), "phases": phases,
+            "jobs": [{"job_id": job.id, "ref": job.spec.ref, "kind": job.spec.kind,
+                      "priority": job.spec.priority, "state": job.state,
+                      "phase": job.phase if job.state == "queued" else job.state,
+                      "wait": job.wait if job.state == "queued" else None,
+                      "revision": job.revision} for job in jobs],
+        }
+        encode(snapshot)
+        return snapshot
+
+    def cancel_batch(self, batch: _Batch) -> None:
+        for identifier in batch.job_ids:
+            job = self.jobs.get(identifier)
+            if job is not None:
+                self.cancel_job(job)
 
     def cancel_job(self, job: _Job, *, deadline: bool = False) -> None:
         if job.state in TERMINAL:
             return
         job.cancel.set()
-        # Remove queued jobs physically as well as logically. Otherwise repeated
-        # submit/cancel cycles could exhaust the bounded lane queue despite the
-        # active admission count dropping to zero.
         if not job.host_pending:
-            lane = "visual" if job.spec.kind in VISUAL_KINDS else job.spec.kind
-            queue = self.queues[lane]
-            retained = []
-            while not queue.empty():
-                item = queue.get_nowait()
-                queue.task_done()
-                if item is not job:
-                    retained.append(item)
-            for item in retained:
-                queue.put_nowait(item)
             job.input_pcm = None
             job.input_visual = None
         job.state = "failed" if deadline else "cancelled"
@@ -851,6 +1068,31 @@ class _Runtime:
                     pending.future.set_exception(
                         ServiceError("CANCELLED", "Tool outcome is unknown.", 409),
                     )
+        if self.scheduler is not None:
+            for identifier in self.scheduler.cancel(job.id):
+                self._cancel_dependent(identifier, job)
+
+    def _cancel_dependent(self, identifier: str, cause: _Job) -> None:
+        """Failure/cancellation propagates: a dependent never runs without its input."""
+        job = self.jobs.get(identifier)
+        if job is None or job.state in TERMINAL:
+            return
+        job.cancel.set()
+        job.input_pcm = None
+        job.input_visual = None
+        job.state = "cancelled"
+        job.completed = time.monotonic()
+        job.revision += 1
+        code = "DEPENDENCY_CANCELLED" if cause.state == "cancelled" else "DEPENDENCY_FAILED"
+        job.error = _IntegrationError(code, 409, {"dependency_job_id": cause.id}).body(
+            job.id)["error"]
+        self._notify_soon(job)
+
+    def _notify_soon(self, job: _Job) -> None:
+        if job.spec.session_id and self.sessions.get(job.spec.session_id):
+            task = asyncio.ensure_future(self.notify(job, "job.state", self.job_snapshot(job)))
+            self.socket_cleanup.add(task)
+            task.add_done_callback(self.socket_cleanup.discard)
 
     def disconnect(self, session: _Session, connection: _Connection) -> None:
         connection.closed = True
@@ -945,36 +1187,40 @@ class _Runtime:
             raise ServiceError("SOCKET_LOST", "Streaming socket disconnected.", 409)
         await connection.emit("text.delta", {"text": text}, job)
 
-    def infer(self, job: _Job) -> Any:
-        # Blocking demand promotion/installation runs only on this lane's executor.
-        # Never hold the inference GPU lock while waiting for provisioning.
-        if job.should_stop():
-            return None
-        if job.spec.kind in VISUAL_KINDS:
-            return self._infer(job)
-        capability = "agentic" if job.spec.kind == "text" else job.spec.kind
-        # Direct host calls must retain admission/load leases through the entire
-        # inference, not merely ensure_model(). Staged requests can otherwise
-        # unload another lane's host between its load and native invocation.
-        with self.facade.request(capability):
+    def infer(self, job: _Job, ticket: Any) -> Any:
+        """Run on the role's executor under the job's admission ticket (always released)."""
+        try:
             if job.should_stop():
                 return None
-            host = getattr(self.facade, job.spec.kind)
-            actual = {"model_id": host.loaded_model_id}
-            if job.spec.kind == "tts":
-                if self.config.speaker_id is not None:
-                    if self.config.speaker_id >= host.num_speakers:
-                        raise ServiceError("INVALID_CONFIG", "Speaker ID is outside model range.")
-                    host.speaker_id = self.config.speaker_id
-                actual.update(sample_rate=host.sample_rate, speaker_id=host.speaker_id)
-            elif job.spec.kind == "stt":
-                actual.update(sample_rate=host.sample_rate, partials=host.is_streaming)
-            self.loop.call_soon_threadsafe(
-                self.diagnostics["actual"].__setitem__, job.spec.kind, actual,
-            )
-            return self._infer(job)
+            if job.spec.kind in VISUAL_KINDS:
+                return self._infer_visual(job, ticket)
+            # The ticket keeps the admission reservation and load lease for the
+            # entire inference, so no other job can unload this host meanwhile.
+            with self.facade.admitted(ticket):
+                if job.should_stop():
+                    return None
+                return self._infer_admitted(job)
+        finally:
+            ticket.release()
 
-    def _infer_visual(self, job: _Job) -> tuple[bytes, str]:
+    def _infer_admitted(self, job: _Job) -> Any:
+        """Record the serving host's facts, then run the text/speech inference."""
+        host = getattr(self.facade, job.spec.kind)
+        actual = {"model_id": host.loaded_model_id}
+        if job.spec.kind == "tts":
+            if self.config.speaker_id is not None:
+                if self.config.speaker_id >= host.num_speakers:
+                    raise ServiceError("INVALID_CONFIG", "Speaker ID is outside model range.")
+                host.speaker_id = self.config.speaker_id
+            actual.update(sample_rate=host.sample_rate, speaker_id=host.speaker_id)
+        elif job.spec.kind == "stt":
+            actual.update(sample_rate=host.sample_rate, partials=host.is_streaming)
+        self.loop.call_soon_threadsafe(
+            self.diagnostics["actual"].__setitem__, job.spec.kind, actual,
+        )
+        return self._infer(job)
+
+    def _infer_visual(self, job: _Job, ticket: Any = None) -> tuple[bytes, str]:
         spec = job.spec
         media_type = "image/png" if spec.kind == "image" else "model/gltf-binary"
         with tempfile.TemporaryDirectory(prefix="echocradle-visual-") as directory:
@@ -983,14 +1229,15 @@ class _Runtime:
             if spec.kind == "image":
                 self.facade.generate_image(
                     spec.text, output, seed=spec.seed, negative_prompt=spec.negative_prompt,
-                    should_stop=job.should_stop,
+                    should_stop=job.should_stop, ticket=ticket,
                 )
             else:
                 source = root / ("input.png" if spec.kind == "image_to_3d" else "input.glb")
                 source.write_bytes(job.input_visual or b"")
                 generate = (self.facade.generate_3d if spec.kind == "image_to_3d"
                             else self.facade.animate_3d)
-                generate(source, output, seed=spec.seed, should_stop=job.should_stop)
+                generate(source, output, seed=spec.seed, should_stop=job.should_stop,
+                         ticket=ticket)
             if job.should_stop():
                 return b"", media_type
             # Bound the read, even if a native worker produced an oversized file.
@@ -1107,101 +1354,173 @@ class _Runtime:
         string(text, 16_384)
         return {"text": text}
 
-    async def lane(self, name: str) -> None:
-        queue = self.queues[name]
-        while True:
-            job = await queue.get()
-            try:
-                if job is None:
-                    return
-                if job.state in TERMINAL:
-                    continue
-                if job.should_stop():
-                    self.cancel_job(job, deadline=True)
-                    continue
-                job.host_pending = True
-                job.state = "running"
-                job.revision += 1
-                native: asyncio.Future[Any] | None = None
-                try:
-                    await self.notify(job, "job.state", self.job_snapshot(job))
-                    native = self.native_call(name, self.infer, job)
-                    try:
-                        result = await asyncio.shield(native)
-                    except asyncio.CancelledError:
-                        self.cancel_job(job)
-                        # Keep host_pending honest until native code actually exits.
-                        try:
-                            await asyncio.shield(native)
-                        except Exception:
-                            pass
-                        raise
-                    # Native inference has returned and no longer owns these buffers.
-                    # Publication must charge retained artifacts and other jobs, not
-                    # this completed input. Pending/cancelled natives keep theirs.
-                    job.input_pcm = None
-                    job.input_visual = None
-                    if job.should_stop():
-                        self.cancel_job(job, deadline=not job.cancel.is_set())
-                    elif job.state not in TERMINAL:
-                        if name == "visual":
-                            published = {**self.publish_visual(*result),
-                                         "seed": job.spec.seed, "experimental": True}
-                        else:
-                            published = self.publish(*result) if name == "tts" else result
-                        try:
-                            self.validate_success(job, published)
-                        except ServiceError:
-                            if name in ("tts", "visual"):
-                                artifact = self.artifacts.pop(published["artifact_id"])
-                                self.artifact_bytes -= len(artifact.pcm)
-                            raise ServiceError("OUTPUT_LIMIT", "Result exceeds its wire budget.")
-                        job.result = published
-                        job.state = "succeeded"
-                        job.completed = time.monotonic()
-                        job.revision += 1
-                        if name == "text" and job.spec.streaming:
-                            await self.notify(job, "text.end", {"text": job.result["text"]})
-                except Exception as exc:
-                    if not isinstance(exc, ServiceError):
-                        log.exception("Local inference failed: kind=%s job=%s", job.spec.kind, job.id)
-                    if job.state not in TERMINAL:
-                        error = self.service_error(exc)
-                        job.state = "failed"
-                        # Do not let an invalid partial result poison every GET.
-                        try:
-                            self.job_snapshot(job)
-                        except ServiceError:
-                            job.result = None
-                        job.error = error.body(job.id)["error"]
-                        job.completed = time.monotonic()
-                        job.revision += 1
-                        await self.notify(job, "error", {"error": job.error})
-                finally:
-                    # Never free the lane because an HTTP request was cancelled.
-                    if native is not None and not native.done():
-                        # Repeated task cancellation can interrupt even the
-                        # shielded drain. Native completion still owns its input.
-                        def returned(future: asyncio.Future[Any], job: _Job = job) -> None:
-                            if not future.cancelled():
-                                future.exception()
-                            job.host_pending = False
-                            job.input_pcm = None
-                            job.input_visual = None
-                            job.revision += 1
+    # -- scheduler callbacks (posted onto the event loop) ---------------------------
 
-                        native.add_done_callback(returned)
-                    else:
-                        job.host_pending = False
-                        job.input_pcm = None
-                        job.input_visual = None
-                    job.revision += 1
-                    await self.notify(job, "job.state", self.job_snapshot(job))
+    def _scheduled(self, entry: Any, ticket: Any) -> None:
+        """Scheduler thread: the job was admitted; run it on the event loop."""
+        asyncio.run_coroutine_threadsafe(self.run_job(entry.key, ticket), self.loop)
+
+    def _phase(self, identifier: str, phase: str, wait: dict[str, Any] | None) -> None:
+        job = self.jobs.get(identifier)
+        # "running" is set by run_job itself; a late queued-phase note never overrides it.
+        if (job is None or job.state != "queued" or phase not in QUEUED_PHASES
+                or (job.phase, job.wait) == (phase, wait)):
+            return
+        job.phase, job.wait = phase, wait
+        job.revision += 1
+        self._notify_soon(job)
+
+    def _rejected(self, identifier: str, error: BaseException) -> None:
+        """The scheduler can never admit this job (e.g. a failed dependency install)."""
+        job = self.jobs.get(identifier)
+        if job is not None and job.state not in TERMINAL:
+            job.state = "failed"
+            job.error = self.service_error(error).body(job.id)["error"]
+            job.completed = time.monotonic()
+            job.input_pcm = None
+            job.input_visual = None
+            job.revision += 1
+            self._notify_soon(job)
+        self._finished(identifier, ok=False)
+
+    def _warm(self, role: str, ticket: Any) -> None:
+        """Scheduler thread: reload an interactive model evicted for preparation."""
+        def run() -> None:
+            try:
+                ticket.should_stop = lambda: self.state in ("draining", "stopped")
+                with self.facade.admitted(ticket):
+                    pass
+            except Exception:  # noqa: BLE001 - restoring is best effort
+                log.warning("Restoring %s after preparation failed", role)
             finally:
-                if job is not None and not job.host_pending:
+                ticket.release()
+                if self.scheduler is not None:
+                    self.scheduler.warm_done(role)
+
+        self.executors[role].submit(run)
+
+    def _deliver(self, job: _Job) -> None:
+        """Hand a succeeded visual output to the jobs that consume it (before any await)."""
+        artifact = self.artifacts.get((job.result or {}).get("artifact_id", ""))
+        for other in self.jobs.values():
+            if other.input_job == job.id and other.state not in TERMINAL:
+                if artifact is None:
+                    self._cancel_dependent(other.id, job)
+                else:
+                    other.input_visual = memoryview(artifact.pcm).tobytes()
+
+    def _finished(self, identifier: str, *, ok: bool) -> None:
+        if self.scheduler is None:
+            return
+        cause = self.jobs.get(identifier)
+        for dependent in self.scheduler.finish(identifier, ok):
+            if cause is not None:
+                self._cancel_dependent(dependent, cause)
+
+    async def run_job(self, identifier: str, ticket: Any) -> None:
+        """Run one admitted job to its terminal state (the former per-lane loop body)."""
+        job = self.jobs.get(identifier)
+        if job is None or job.state in TERMINAL:
+            ticket.release()
+            self._finished(identifier, ok=False)
+            return
+        name = "visual" if job.spec.kind in VISUAL_KINDS else job.spec.kind
+        job.deadline = time.monotonic() + job.spec.deadline_ms / 1000
+        job.started_at = time.monotonic()
+        job.host_pending = True
+        job.state = "running"
+        job.phase, job.wait = "running", None
+        job.revision += 1
+        native: asyncio.Future[Any] | None = None
+        try:
+            await self.notify(job, "job.state", self.job_snapshot(job))
+            # A model load under this ticket stops when the job is cancelled.
+            ticket.should_stop = job.should_stop
+            native = self.native_call(job.role, self.infer, job, ticket)
+            try:
+                result = await asyncio.shield(native)
+            except asyncio.CancelledError:
+                self.cancel_job(job)
+                # Keep host_pending honest until native code actually exits.
+                try:
+                    await asyncio.shield(native)
+                except Exception:
+                    pass
+                raise
+            # Native inference has returned and no longer owns these buffers.
+            # Publication must charge retained artifacts and other jobs, not
+            # this completed input. Pending/cancelled natives keep theirs.
+            job.input_pcm = None
+            job.input_visual = None
+            if job.should_stop():
+                self.cancel_job(job, deadline=not job.cancel.is_set())
+            elif job.state not in TERMINAL:
+                if name == "visual":
+                    published = {**self.publish_visual(*result),
+                                 "seed": job.spec.seed, "experimental": True}
+                else:
+                    published = self.publish(*result) if name == "tts" else result
+                try:
+                    self.validate_success(job, published)
+                except ServiceError:
+                    if name in ("tts", "visual"):
+                        artifact = self.artifacts.pop(published["artifact_id"])
+                        self.artifact_bytes -= len(artifact.pcm)
+                    raise ServiceError("OUTPUT_LIMIT", "Result exceeds its wire budget.")
+                job.result = published
+                job.state = "succeeded"
+                job.completed = time.monotonic()
+                job.revision += 1
+                if name == "visual":
+                    self._deliver(job)
+                if name == "text" and job.spec.streaming:
+                    await self.notify(job, "text.end", {"text": job.result["text"]})
+        except Exception as exc:
+            if not isinstance(exc, ServiceError):
+                log.exception("Local inference failed: kind=%s job=%s", job.spec.kind, job.id)
+            if job.state not in TERMINAL:
+                error = self.service_error(exc)
+                job.state = "failed"
+                # Do not let an invalid partial result poison every GET.
+                try:
+                    self.job_snapshot(job)
+                except ServiceError:
+                    job.result = None
+                job.error = error.body(job.id)["error"]
+                job.completed = time.monotonic()
+                job.revision += 1
+                await self.notify(job, "error", {"error": job.error})
+        finally:
+            if native is not None and not native.done():
+                # Repeated task cancellation can interrupt even the shielded drain.
+                # Native completion still owns its input and its model instance.
+                def returned(future: asyncio.Future[Any], job: _Job = job) -> None:
+                    if not future.cancelled():
+                        future.exception()
+                    job.host_pending = False
                     job.input_pcm = None
                     job.input_visual = None
-                queue.task_done()
+                    job.revision += 1
+                    self._finished(job.id, ok=job.state == "succeeded")
+
+                native.add_done_callback(returned)
+            else:
+                if native is None:
+                    ticket.release()
+                job.host_pending = False
+                job.input_pcm = None
+                job.input_visual = None
+                self._finished(job.id, ok=job.state == "succeeded")
+            job.revision += 1
+            await self.notify(job, "job.state", self.job_snapshot(job))
+
+    async def idle(self, timeout: float = 5.0) -> None:
+        """Wait until every job is terminal and no native call is pending (tests, drain)."""
+        deadline = self.loop.time() + timeout
+        while any(job.state not in TERMINAL or job.host_pending for job in self.jobs.values()):
+            if self.loop.time() >= deadline:
+                raise asyncio.TimeoutError
+            await asyncio.sleep(0.01)
 
     async def reaper(self) -> None:
         while True:
@@ -1228,8 +1547,10 @@ class _Runtime:
         if self.state in ("draining", "stopped"):
             return
         self.state = "draining"
-        for job in self.jobs.values():
+        for job in list(self.jobs.values()):
             self.cancel_job(job)
+        if self.scheduler is not None:
+            self.scheduler.stop(wait=False)
         # Lane natives can be blocked in provisioning Future.result(). Signal
         # first; facade.stop() joins adapters and releases leases only after drain.
         self._request_provisioning_stop()
@@ -1248,9 +1569,7 @@ class _Runtime:
             connection = session.connection
             if connection:
                 self.close_connection(connection, code=1001)
-        for queue in self.queues.values():
-            queue.put_nowait(None)
-        pending = [*self.workers]
+        pending = []
         if self.startup_task:
             pending.append(self.startup_task)
         async def drain() -> None:
@@ -1377,6 +1696,28 @@ def create_app(
     async def submit_job(request: Request) -> dict[str, Any]:
         job = runtime.submit(JobSpec.parse(await body(request)))
         return runtime.job_snapshot(job)
+
+    @app.post("/v1/batches", status_code=202)
+    async def submit_batch(request: Request) -> dict[str, Any]:
+        batch = runtime.submit_batch(BatchSpec.parse(await body(request)))
+        return runtime.batch_snapshot(batch)
+
+    def get_batch(identifier: str) -> _Batch:
+        runtime.prune()
+        batch = runtime.batches.get(uuid_string(identifier))
+        if batch is None:
+            raise ServiceError("BATCH_NOT_FOUND", "Unknown or expired batch.", 404)
+        return batch
+
+    @app.get("/v1/batches/{batch_id}")
+    async def batch_state(batch_id: str) -> dict[str, Any]:
+        return runtime.batch_snapshot(get_batch(batch_id))
+
+    @app.post("/v1/batches/{batch_id}/cancel")
+    async def cancel_batch(batch_id: str) -> dict[str, Any]:
+        batch = get_batch(batch_id)
+        runtime.cancel_batch(batch)
+        return runtime.batch_snapshot(batch)
 
     @app.get("/v1/jobs/{job_id}")
     async def get_job(job_id: str) -> dict[str, Any]:

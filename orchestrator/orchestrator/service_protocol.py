@@ -1,9 +1,18 @@
-"""Strict, bounded wire contracts for the local service (protocol version 1)."""
+"""Strict, bounded wire contracts for the local service (protocol version 1).
+
+Every job names a caller priority (``interactive`` > ``blocking`` > ``background``)
+and may depend on other jobs. Its input can be a finished artifact
+(``input_artifact_id``) or the output of another job (``input_job``), which is then
+an implicit dependency. A batch (``BatchSpec``) submits up to ``BATCH_LIMIT`` jobs at
+once; inside it jobs refer to each other by a caller ``ref`` (earlier entries only,
+so a batch is acyclic by construction) or to existing jobs by ID.
+"""
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
@@ -21,6 +30,15 @@ VISUAL_KINDS = frozenset({"image", "image_to_3d", "animate_3d"})
 ARTIFACT_LIMIT = 64 * 1024 * 1024
 TTL_SECONDS = 600
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
+PRIORITIES = ("interactive", "blocking", "background")
+#: Progress phases of a nonterminal job (terminal jobs report their state).
+PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources", "running",
+                    "waiting_tool"})
+BATCH_LIMIT = 32
+DEPENDENCY_LIMIT = 16
+#: Visual input kinds: the job kind whose output a job may consume via ``input_job``.
+INPUT_KINDS = {"image_to_3d": "image", "animate_3d": "image_to_3d"}
+_REF = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 class ServiceError(Exception):
@@ -146,13 +164,36 @@ def session_spec(data: dict[str, Any]) -> list[dict[str, Any]]:
         schema = function["parameters"]
         if not isinstance(schema, dict) or schema.get("type") != "object":
             raise ServiceError("INVALID_SPEC", "Tool parameters must be an object schema.")
-        JobSpec.parse({"kind": "text", "text": "validate", "json_schema": schema})
+        JobSpec.parse({"kind": "text", "priority": "interactive", "text": "validate",
+                       "json_schema": schema})
     return tools
+
+
+def _reference(value: Any, batch: bool) -> str:
+    """A job reference: an existing job ID, or (inside a batch) an earlier entry's ref."""
+    if batch and isinstance(value, str) and _REF.fullmatch(value) and not _is_uuid(value):
+        return value
+    return uuid_string(value)
+
+
+def _references(data: dict[str, Any], batch: bool) -> tuple[tuple[str, ...], str | None]:
+    depends = data.get("depends_on", [])
+    if not isinstance(depends, list) or len(depends) > DEPENDENCY_LIMIT:
+        raise ServiceError("INVALID_SPEC", "At most sixteen dependencies are permitted.")
+    resolved = tuple(_reference(item, batch) for item in depends)
+    if len(set(resolved)) != len(resolved):
+        raise ServiceError("INVALID_SPEC", "Duplicate dependency.")
+    source = data.get("input_job")
+    return resolved, _reference(source, batch) if source is not None else None
 
 
 @dataclass(frozen=True)
 class JobSpec:
+    """``deadline_ms`` bounds a job's run time from the moment it starts; how long it
+    waits for dependencies and resources is unbounded (callers cancel)."""
+
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
+    priority: str = "interactive"
     session_id: str | None = None
     turn_id: str | None = None
     messages: list[dict[str, str]] = field(default_factory=list)
@@ -166,33 +207,62 @@ class JobSpec:
     json_schema: dict[str, Any] | None = None
     seed: int | None = None
     negative_prompt: str = ""
+    depends_on: tuple[str, ...] = ()
+    input_job: str | None = None
+    ref: str | None = None
 
     @classmethod
-    def parse(cls, data: dict[str, Any]) -> JobSpec:
+    def parse(cls, data: dict[str, Any], *, batch: bool = False) -> JobSpec:
+        """Validate one job. ``batch`` requires a ``ref`` and allows refs as references
+        (resolved by the service) and forbids sessions and per-job idempotency."""
+        if not isinstance(data, dict):
+            raise ServiceError("INVALID_SPEC", "Expected a job object.")
+        common = {"priority", "depends_on"} | ({"ref"} if batch else set())
+        if data.get("priority") not in PRIORITIES:
+            raise ServiceError("INVALID_SPEC", "Priority must be interactive, blocking or "
+                                               "background.")
+        if batch and (not isinstance(data.get("ref"), str) or not _REF.fullmatch(data["ref"])
+                      or _is_uuid(data["ref"])):
+            raise ServiceError("INVALID_SPEC", "Batch jobs require a ref of 1..64 "
+                                               "[A-Za-z0-9_.-] characters.")
+        depends_on, input_job = _references(data, batch)
+        meta = dict(priority=data["priority"], depends_on=depends_on,
+                    ref=data["ref"] if batch else None)
         if isinstance(data.get("kind"), str) and data["kind"] in VISUAL_KINDS:
             kind = data["kind"]
-            allowed = {"kind", "seed", "deadline_ms", "idempotency_key"}
-            required = {"kind", "seed"}
+            allowed = {"kind", "seed", "deadline_ms", *common}
+            required = {"kind", "seed", *common - {"depends_on"}}
+            if not batch:
+                allowed.add("idempotency_key")
             if kind == "image":
                 allowed.update({"text", "negative_prompt"})
                 required.add("text")
             else:
-                allowed.add("input_artifact_id")
-                required.add("input_artifact_id")
+                allowed.update({"input_artifact_id", "input_job"})
+                if ("input_artifact_id" in data) == ("input_job" in data):
+                    raise ServiceError("INVALID_SPEC", "Give exactly one of input_artifact_id "
+                                                       "and input_job.")
             fields(data, allowed, required)
+            if input_job is not None and input_job in depends_on:
+                raise ServiceError("INVALID_SPEC", "input_job is already a dependency.")
             return cls(
-                kind=kind,
+                kind=kind, **meta,
                 text=string(data["text"], 16_384, empty=False) if kind == "image" else None,
                 negative_prompt=string(data.get("negative_prompt", ""), 16_384),
                 seed=integer(data["seed"], 0, 2**32 - 1),
                 input_artifact_id=(uuid_string(data["input_artifact_id"])
-                                   if kind != "image" else None),
+                                   if "input_artifact_id" in data else None),
+                input_job=input_job,
                 deadline_ms=integer(data.get("deadline_ms", 600_000), 1000, 3_600_000),
                 idempotency_key=(string(data["idempotency_key"], 128, empty=False)
                                  if "idempotency_key" in data else None),
             )
         # New visual fields must not relax the existing text/audio parser.
-        fields(data, set(cls.__dataclass_fields__) - {"seed", "negative_prompt"}, {"kind"})
+        allowed = (set(cls.__dataclass_fields__) - {"seed", "negative_prompt", "input_job",
+                                                     "ref"}) | common
+        if batch:
+            allowed -= {"session_id", "turn_id", "streaming", "idempotency_key"}
+        fields(data, allowed, {"kind", "priority"} | ({"ref"} if batch else set()))
         kind = data["kind"]
         if kind not in ("text", "tts", "stt"):
             raise ServiceError("UNSUPPORTED_KIND", "Unsupported job kind.")
@@ -246,7 +316,7 @@ class JobSpec:
         if kind == "text" and not messages and not text:
             raise ServiceError("INVALID_SPEC", "Text jobs require messages or text.")
         return cls(
-            kind=kind,
+            kind=kind, **meta,
             session_id=(uuid_string(data["session_id"])
                         if data.get("session_id") is not None else None),
             turn_id=(uuid_string(data["turn_id"])
@@ -260,6 +330,42 @@ class JobSpec:
                              if data.get("idempotency_key") is not None else None),
             streaming=streaming, json_schema=schema,
         )
+
+
+@dataclass(frozen=True)
+class BatchSpec:
+    """A job graph: references point to EARLIER refs in the same batch or to job IDs."""
+
+    jobs: tuple[JobSpec, ...]
+    idempotency_key: str | None = None
+
+    @classmethod
+    def parse(cls, data: dict[str, Any]) -> BatchSpec:
+        fields(data, {"jobs", "idempotency_key"}, {"jobs"})
+        jobs = data["jobs"]
+        if not isinstance(jobs, list) or not 1 <= len(jobs) <= BATCH_LIMIT:
+            raise ServiceError("INVALID_SPEC", "A batch holds 1..32 jobs.")
+        parsed: list[JobSpec] = []
+        refs: set[str] = set()
+        for item in jobs:
+            spec = JobSpec.parse(item, batch=True)
+            if spec.ref in refs:
+                raise ServiceError("INVALID_SPEC", "Duplicate batch ref.")
+            for reference in (*spec.depends_on, *((spec.input_job,) if spec.input_job else ())):
+                if reference not in refs and not _is_uuid(reference):
+                    raise ServiceError("INVALID_SPEC", "A batch ref may only name an earlier "
+                                                       "job of the same batch.")
+            refs.add(spec.ref)  # type: ignore[arg-type]
+            parsed.append(spec)
+        key = data.get("idempotency_key")
+        return cls(tuple(parsed), string(key, 128, empty=False) if key is not None else None)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
 
 
 def envelope(data: dict[str, Any], expected_seq: int) -> tuple[str, dict[str, Any]]:

@@ -60,7 +60,7 @@ def test_budget_cards_identify_all_resident_and_independent_staged_loads() -> No
     from dataclasses import replace
 
     text_model = replace(catalog.get("granite-4.2-8b-q4km:cuda"),
-                         label="Granite", peak_vram_gib=3.8)
+                         label="Granite", peak_vram_gib=3.8, resident_vram_gib=3.8)
     image_model = replace(catalog.get("dreamshaper-8:cuda"),
                           label="DreamShaper", peak_vram_gib=6.0)
     facade = ConfigurationFacade(PipelineCatalog([text_model, image_model]))

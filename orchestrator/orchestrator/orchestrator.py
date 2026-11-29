@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from orchestrator.catalog import Catalog, Modality
-from orchestrator.admission import AdmissionError, RuntimeAdmission
+from orchestrator.admission import AdmissionError, RuntimeAdmission, Ticket
 from orchestrator.config import (ConfigurationError, OrchestratorConfig,
                                  config_path as configuration_path, load_configuration)
 from orchestrator.deployment import RuntimeAssets
@@ -197,7 +197,6 @@ class ModelOrchestrator:
 
         self._admission = RuntimeAdmission(self.resolved, self.storage, self._hosts,
                                            snapshot, self._load)
-        self.gpu_lock = self._admission.gpu_lock
         self._lifecycle = threading.RLock()
         self._stopped = False
 
@@ -255,47 +254,57 @@ class ModelOrchestrator:
         value = capability.value if isinstance(capability, Modality) else capability
         return {"text": "agentic", "animate_3d": "animation"}.get(value, value)
 
-    @contextmanager
-    def request(self, capability: str | Modality) -> Iterator[Any]:
-        """Own admission for direct host calls, including full generator lifetime."""
-        role = self._role(capability)
+    def _provisioned(self, role: str) -> Any:
         with self._lifecycle:
             if self._stopped:
                 raise AdmissionError(role, code="ORCHESTRATOR_STOPPED")
             if role not in self.resolved.selections:
                 raise AdmissionError(role, code="UNSUPPORTED_CAPABILITY")
-            future = self.provisioning.request(role)
+            return self.provisioning.request(role)
+
+    @staticmethod
+    def _dependency_error(role: str, exc: ProvisioningFailed) -> AdmissionError:
+        error = AdmissionError(role, code=exc.error.code, resource="dependency")
+        error.retryable = exc.error.retryable
+        return error
+
+    def prepare(self, capability: str | Modality) -> Any:
+        """Non-blocking: the provisioning future a job must wait for before admission."""
+        return self._provisioned(self._role(capability))
+
+    def admit(self, capability: str | Modality, *, reserve: tuple[str, ...] = (),
+              protected: tuple[str, ...] = (), keep: tuple[str, ...] = ()) -> Ticket:
+        """Non-blocking reservation for one job (see ``RuntimeAdmission.admit``).
+
+        The caller must have waited for ``prepare``; a failed dependency raises here.
+        """
+        role = self._role(capability)
+        future = self._provisioned(role)
+        if not future.done():
+            raise AdmissionError(role, code="ASSET_NOT_READY", resource="dependency")
         try:
             future.result()
         except ProvisioningFailed as exc:
-            error = AdmissionError(role, code=exc.error.code, resource="dependency")
-            error.retryable = exc.error.retryable
-            raise error from exc
-        if role in VISUAL_STAGES and self.resolved.selections[role].peak_vram_gib:
-            with self.gpu_lock:
-                self._release_text_for_visual(role)
-                with self._admission.request(role) as host:
-                    yield host
-        else:
-            with self._admission.request(role) as host:
-                yield host
+            raise self._dependency_error(role, exc) from exc
+        return self._admission.admit(role, reserve=reserve, protected=protected, keep=keep)
 
-    def _release_text_for_visual(self, role: str) -> None:
-        """Even resident portfolios cannot leave a text server on the worker GPU."""
-        if self.text is None:
-            return
-        with self._admission._condition:
-            if "agentic" in self._admission._active:
-                raise AdmissionError(role, code="CONCURRENCY_NOT_SUPPORTED")
-            if getattr(self.text, "base_url", None) is not None:
-                raise AdmissionError(role, code="UNLOAD_FAILED")
-            if "agentic" in self._admission._leases:
-                self._admission._unload("agentic")
-            elif self.text.loaded_model_id is not None:
-                self.text.unload()
-            if (self.text.loaded_model_id is not None
-                    or getattr(self.text, "_process", None) is not None):
-                raise AdmissionError(role, code="UNLOAD_FAILED")
+    @contextmanager
+    def admitted(self, ticket: Ticket) -> Iterator[Any]:
+        """Run one job under an admitted ticket: load if needed, then yield the host."""
+        with self._admission.use(ticket) as host:
+            yield host
+
+    @contextmanager
+    def request(self, capability: str | Modality) -> Iterator[Any]:
+        """Own admission for direct host calls, including full generator lifetime."""
+        role = self._role(capability)
+        future = self._provisioned(role)
+        try:
+            future.result()
+        except ProvisioningFailed as exc:
+            raise self._dependency_error(role, exc) from exc
+        with self._admission.request(role) as host:
+            yield host
 
     def ensure_model(self, capability: str | Modality):
         """Prepare selection only; direct inference must still hold request()."""
@@ -305,10 +314,14 @@ class ModelOrchestrator:
                 return self.resolved.selections[role]
             return self.catalog.get(self.resolved.selections[role].model_ids[0])
 
-    def _load(self, role: str) -> None:
+    def _load(self, role: str, should_stop: Callable[[], bool] | None = None) -> None:
         pipeline = self.resolved.selections[role]
         if role in VISUAL_STAGES:
-            self._hosts[role].load()
+            host = self._hosts[role]
+            if should_stop is not None and isinstance(host, VisualHost):
+                host.load(should_stop=should_stop)
+            else:
+                host.load()
             return
         model = self.catalog.get(pipeline.model_ids[0])
         installed = self.store.installed(model)
@@ -335,32 +348,46 @@ class ModelOrchestrator:
 
     # -- cached visual workers ---------------------------------------------
 
-    def _visual_call(self, role: str, method: str, *args: Any, **kwargs: Any) -> Path:
+    def _visual_call(self, role: str, method: str, *args: Any, ticket: Ticket | None = None,
+                     **kwargs: Any) -> Path:
         should_stop = kwargs.get("should_stop")
         if should_stop is not None and should_stop():
+            if ticket is not None:
+                ticket.release()
             raise VisualCancelled("Visual generation cancelled")
-        with self.request(role):
+        with (self.admitted(ticket) if ticket is not None else self.request(role)):
             if should_stop is not None and should_stop():
                 raise VisualCancelled("Visual generation cancelled")
             host = self._visual_hosts[role]
             host.require_cached()
-            return getattr(host.backend, method)(*args, **kwargs)
+            # The resolved pipeline (not the role) picks the worker, e.g. triposg vs triposr.
+            return getattr(host.backend, method)(*args, pipeline_id=host.pipeline_id, **kwargs)
 
     def generate_image(self, text: str, output: Path, *, seed: int,
                        negative_prompt: str = "",
-                       should_stop: Callable[[], bool] | None = None) -> Path:
+                       should_stop: Callable[[], bool] | None = None,
+                       ticket: Ticket | None = None) -> Path:
         return self._visual_call("image", "generate_image", text, output, seed=seed,
-                                 negative_prompt=negative_prompt, should_stop=should_stop)
+                                 negative_prompt=negative_prompt, should_stop=should_stop,
+                                 ticket=ticket)
 
     def generate_3d(self, image: Path, output: Path, *, seed: int,
-                    should_stop: Callable[[], bool] | None = None) -> Path:
+                    should_stop: Callable[[], bool] | None = None,
+                    ticket: Ticket | None = None) -> Path:
         return self._visual_call("image_to_3d", "generate_3d", image, output, seed=seed,
-                                 should_stop=should_stop)
+                                 should_stop=should_stop, ticket=ticket)
 
     def animate_3d(self, mesh: Path, output: Path, *, seed: int,
-                   should_stop: Callable[[], bool] | None = None) -> Path:
+                   should_stop: Callable[[], bool] | None = None,
+                   ticket: Ticket | None = None) -> Path:
         return self._visual_call("animation", "animate_3d", mesh, output, seed=seed,
-                                 should_stop=should_stop)
+                                 should_stop=should_stop, ticket=ticket)
+
+    def residency(self) -> dict[str, Any]:
+        """Snapshot of loaded/active roles and each visual worker's measured figures."""
+        return {**self._admission.status(),
+                "visual": {role: host.resident_status()
+                           for role, host in self._visual_hosts.items()}}
 
     # -- text --------------------------------------------------------------
 

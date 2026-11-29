@@ -43,19 +43,22 @@ def test_placeholder_backend_roundtrips_valid_png_static_glb_and_animated_glb(
     backend = PlaceholderVisualBackend()
     assert all(state["available"] for state in backend.availability().values())
 
-    png_path = backend.generate_image("Sci-Fi Medic Drone", tmp_path / "drone.png", seed=42)
+    png_path = backend.generate_image("Sci-Fi Medic Drone", tmp_path / "drone.png", seed=42,
+                                      pipeline_id=PLACEHOLDER_PIPELINES["image"])
     png_bytes = png_path.read_bytes()
     validate_visual(png_bytes, "image/png")
 
     png_other = render_labeled_png("Medieval Blacksmith", seed=42)
     assert png_bytes != png_other
 
-    glb_path = backend.generate_3d(png_path, tmp_path / "drone.glb", seed=42)
+    glb_path = backend.generate_3d(png_path, tmp_path / "drone.glb", seed=42,
+                                   pipeline_id=PLACEHOLDER_PIPELINES["image_to_3d"])
     glb_bytes = glb_path.read_bytes()
     validate_visual(glb_bytes, "model/gltf-binary")
     assert extract_embedded_png(glb_bytes) == png_bytes
 
-    anim_path = backend.animate_3d(glb_path, tmp_path / "drone_anim.glb", seed=99)
+    anim_path = backend.animate_3d(glb_path, tmp_path / "drone_anim.glb", seed=99,
+                                   pipeline_id=PLACEHOLDER_PIPELINES["animation"])
     anim_bytes = anim_path.read_bytes()
     validate_visual(anim_bytes, "model/gltf-binary")
 

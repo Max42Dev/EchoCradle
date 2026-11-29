@@ -47,7 +47,6 @@ class FakeFacade:
     def __init__(self) -> None:
         snapshot = snapshot_facade()
         self.__dict__.update(vars(snapshot))
-        self._gpu_lock = threading.RLock()
         self.visual = SimpleNamespace(availability=lambda: {
             kind: {"available": True, "reasons": []}
             for kind in ("image", "image_to_3d", "animate_3d")
@@ -62,19 +61,18 @@ class FakeFacade:
 
     def generate_image(
         self, text: str, output: Path, *, seed: int, negative_prompt: str,
-        should_stop: object,
+        should_stop: object, ticket: object = None,
     ) -> None:
-        with self._gpu_lock:
-            self.calls.append(("image", text, seed, negative_prompt))
-            self.paths.append(output)
-            self.entered.set()
-            if self.block:
-                self.release.wait(3)
-            self.text.loaded_model_id = None
-            output.write_bytes(b"invalid" if self.bad_output else png())
+        self.calls.append(("image", text, seed, negative_prompt))
+        self.paths.append(output)
+        self.entered.set()
+        if self.block:
+            self.release.wait(3)
+        output.write_bytes(b"invalid" if self.bad_output else png())
 
     def generate_3d(
         self, source: Path, output: Path, *, seed: int, should_stop: object,
+        ticket: object = None,
     ) -> None:
         self.calls.append(("image_to_3d", source.read_bytes(), seed))
         self.paths.extend([source, output])
@@ -82,6 +80,7 @@ class FakeFacade:
 
     def animate_3d(
         self, source: Path, output: Path, *, seed: int, should_stop: object,
+        ticket: object = None,
     ) -> None:
         self.calls.append(("animate_3d", source.read_bytes(), seed))
         self.paths.extend([source, output])
@@ -89,10 +88,8 @@ class FakeFacade:
 
     @contextmanager
     def request(self, capability: str):
-        with getattr(self, "_gpu_lock", getattr(self, "gpu_lock", threading.RLock())):
-            self.calls.append(("reload", "selected-text"))
-            self.text.loaded_model_id = "selected-text"
-            yield self.text
+        self.calls.append(("reload", "selected-text"))
+        yield self.text
 
 
 def runtime() -> _Runtime:
@@ -104,9 +101,8 @@ def runtime() -> _Runtime:
 
 
 async def finish(service: _Runtime) -> None:
-    for worker in service.workers:
-        worker.cancel()
-    await asyncio.gather(*service.workers, return_exceptions=True)
+    if service.scheduler is not None:
+        service.scheduler.stop()
     for executor in service.executors.values():
         executor.shutdown(wait=True)
 
@@ -121,12 +117,12 @@ async def finish(service: _Runtime) -> None:
 ])
 def test_strict_visual_fields(changes: dict) -> None:
     with pytest.raises(ServiceError):
-        JobSpec.parse({"kind": "image", "text": "portrait", "seed": 0, **changes})
+        JobSpec.parse({"kind": "image", "priority": "interactive", "text": "portrait", "seed": 0, **changes})
 
 
 @pytest.mark.parametrize("kind", ["image", "image_to_3d", "animate_3d"])
 def test_visual_required_fields_and_limits(kind: str) -> None:
-    data = {"kind": kind, "seed": 2**32 - 1}
+    data = {"kind": kind, "priority": "blocking", "seed": 2**32 - 1}
     data.update({"text": "portrait"} if kind == "image" else
                 {"input_artifact_id": str(uuid4())})
     assert JobSpec.parse(data).deadline_ms == 600_000
@@ -142,8 +138,8 @@ def test_visual_required_fields_and_limits(kind: str) -> None:
 
 @pytest.mark.parametrize("kind", ["text", "tts", "stt"])
 def test_visual_fields_do_not_relax_existing_parser(kind: str) -> None:
-    data = {"kind": kind, "text": "hello"} if kind != "stt" else {
-        "kind": kind, "input_artifact_id": str(uuid4()),
+    data = {"kind": kind, "priority": "interactive", "text": "hello"} if kind != "stt" else {
+        "kind": kind, "priority": "interactive", "input_artifact_id": str(uuid4()),
     }
     for extra in ({"seed": 1}, {"negative_prompt": ""}):
         with pytest.raises(ServiceError):
@@ -154,20 +150,20 @@ def test_chaining_reuse_idempotency_integrity_and_deleted_input() -> None:
     async def run() -> None:
         service = runtime()
         service.loop = asyncio.get_running_loop()
-        service.workers = [asyncio.create_task(service.lane("visual"))]
+        service.start_scheduler()
         try:
-            spec = JobSpec.parse({"kind": "image", "text": "portrait", "seed": 7,
+            spec = JobSpec.parse({"kind": "image", "priority": "interactive", "text": "portrait", "seed": 7,
                                   "negative_prompt": "blur", "idempotency_key": "first"})
             first = service.submit(spec)
             assert service.submit(spec) is first
-            await asyncio.wait_for(service.queues["visual"].join(), 2)
+            await service.idle(2)
             assert first.state == "succeeded" and first.result["seed"] == 7
             assert first.result["experimental"] is True
             assert first.result["byte_length"] == len(png())
             assert first.result["sha256"] == hashlib.sha256(png()).hexdigest()
             image_id = first.result["artifact_id"]
             second = service.submit(JobSpec.parse({
-                "kind": "image_to_3d", "input_artifact_id": image_id, "seed": 8,
+                "kind": "image_to_3d", "priority": "interactive", "input_artifact_id": image_id, "seed": 8,
             }))
             reused = service.submit(second.spec)
             assert image_id in service.artifacts
@@ -175,13 +171,13 @@ def test_chaining_reuse_idempotency_integrity_and_deleted_input() -> None:
             assert second.input_visual is not service.artifacts[image_id].pcm
             removed = service.artifacts.pop(image_id)
             service.artifact_bytes -= len(removed.pcm)
-            await asyncio.wait_for(service.queues["visual"].join(), 2)
+            await service.idle(2)
             assert second.state == reused.state == "succeeded"
             mesh_id = second.result["artifact_id"]
             final = service.submit(JobSpec.parse({
-                "kind": "animate_3d", "input_artifact_id": mesh_id, "seed": 9,
+                "kind": "animate_3d", "priority": "interactive", "input_artifact_id": mesh_id, "seed": 9,
             }))
-            await asyncio.wait_for(service.queues["visual"].join(), 2)
+            await service.idle(2)
             assert final.state == "succeeded"
             assert final.result["media_type"] == "model/gltf-binary"
             assert mesh_id in service.artifacts
@@ -191,7 +187,7 @@ def test_chaining_reuse_idempotency_integrity_and_deleted_input() -> None:
             ]
             assert not any(path.exists() for path in service.facade.paths)
             with pytest.raises(ServiceError) as caught:
-                service.submit(JobSpec.parse({"kind": "image", "text": "different", "seed": 7,
+                service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "different", "seed": 7,
                                                "idempotency_key": "first"}))
             assert caught.value.code == "IDEMPOTENCY_CONFLICT"
         finally:
@@ -209,7 +205,7 @@ def test_unavailable_and_shippable_are_independent_of_text_startup() -> None:
         assert service.capabilities()["kinds"]["text"]["state"] == "ready"
         assert service.capabilities()["kinds"]["image"]["state"] == "unsupported"
         with pytest.raises(ServiceError) as caught:
-            service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 0}))
+            service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 0}))
         assert caught.value.code == "UNSUPPORTED_KIND"
     finally:
         for executor in service.executors.values():
@@ -223,8 +219,8 @@ def test_cancelled_native_completion_never_publishes(deadline: bool) -> None:
         service.loop = asyncio.get_running_loop()
         facade = service.facade
         facade.block = True
-        job = service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
-        service.workers = [asyncio.create_task(service.lane("visual"))]
+        job = service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
+        service.start_scheduler()
         try:
             assert await asyncio.to_thread(facade.entered.wait, 1)
             service.cancel_job(job, deadline=deadline)
@@ -233,7 +229,7 @@ def test_cancelled_native_completion_never_publishes(deadline: bool) -> None:
             service.prune()
             assert job.id in service.jobs
             facade.release.set()
-            await asyncio.wait_for(service.queues["visual"].join(), 2)
+            await service.idle(2)
             assert not service.artifacts and not job.host_pending and job.result is None
             assert job.state == ("failed" if deadline else "cancelled")
             assert not any(path.exists() for path in facade.paths)
@@ -252,12 +248,12 @@ def test_bad_output_and_wrong_input_mime() -> None:
         pcm = service.publish(b"\0\0", 16000)
         try:
             with pytest.raises(ServiceError, match="media type"):
-                service.submit(JobSpec.parse({"kind": "image_to_3d", "seed": 1,
+                service.submit(JobSpec.parse({"kind": "image_to_3d", "priority": "interactive", "seed": 1,
                                                "input_artifact_id": pcm["artifact_id"]}))
             assert pcm["artifact_id"] in service.artifacts
-            job = service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
-            service.workers = [asyncio.create_task(service.lane("visual"))]
-            await asyncio.wait_for(service.queues["visual"].join(), 2)
+            job = service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
+            service.start_scheduler()
+            await service.idle(2)
             assert job.state == "failed" and job.error["code"] == "INVALID_OUTPUT"
             assert len(service.artifacts) == 1
             assert not any(path.exists() for path in service.facade.paths)
@@ -271,7 +267,7 @@ def test_input_copies_share_aggregate_quota_and_queued_cancel_releases() -> None
     service = runtime()
     try:
         artifact = service.publish_visual(png(), "image/png")
-        spec = JobSpec.parse({"kind": "image_to_3d", "seed": 1,
+        spec = JobSpec.parse({"kind": "image_to_3d", "priority": "interactive", "seed": 1,
                               "input_artifact_id": artifact["artifact_id"]})
         job = service.submit(spec)
         service.artifact_bytes = ARTIFACT_LIMIT - len(png())
@@ -279,7 +275,7 @@ def test_input_copies_share_aggregate_quota_and_queued_cancel_releases() -> None
             service.submit(spec)
         assert caught.value.code == "RESOURCE_EXHAUSTED"
         service.cancel_job(job)
-        assert job.input_visual is None and service.queues["visual"].empty()
+        assert job.input_visual is None and not service.scheduler.snapshot()["queued"]
         assert service.submit(spec).input_visual == png()
     finally:
         for executor in service.executors.values():
@@ -300,18 +296,18 @@ def test_completed_visual_input_is_released_before_publication() -> None:
         output = sized_glb(20 * 1024 * 1024)
         artifact = service.publish_visual(source, "model/gltf-binary")
         job = service.submit(JobSpec.parse({
-            "kind": "animate_3d", "seed": 1, "input_artifact_id": artifact["artifact_id"],
+            "kind": "animate_3d", "priority": "interactive", "seed": 1, "input_artifact_id": artifact["artifact_id"],
         }))
         assert service.artifact_bytes + len(job.input_visual) + len(output) > ARTIFACT_LIMIT
 
-        def infer(current: object) -> tuple[bytes, str]:
+        def infer(current: object, ticket: object) -> tuple[bytes, str]:
             assert current.host_pending and current.input_visual == source
             return output, "model/gltf-binary"
 
         service.infer = infer
-        service.workers = [asyncio.create_task(service.lane("visual"))]
+        service.start_scheduler()
         try:
-            await asyncio.wait_for(service.queues["visual"].join(), 3)
+            await service.idle(3)
             assert job.state == "succeeded", job.error
             assert job.input_visual is None and not job.host_pending
             assert artifact["artifact_id"] in service.artifacts
@@ -369,35 +365,34 @@ def test_artifact_routes_preserve_pcm_and_validate_visuals() -> None:
     asyncio.run(run())
 
 
-def test_text_retains_facade_admission_after_visual_work() -> None:
+def test_text_runs_beside_a_running_visual_job_when_admission_fits() -> None:
     async def run() -> None:
         service = runtime()
         service.loop = asyncio.get_running_loop()
         service.diagnostics["actual"]["text"] = {"model_id": "selected-text"}
         service.facade.block = True
-        image = service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
-        service.workers = [asyncio.create_task(service.lane("visual")),
-                           asyncio.create_task(service.lane("text"))]
-        original = service._infer
+        image = service.submit(JobSpec.parse({"kind": "image", "priority": "background",
+                                              "text": "x", "seed": 1}))
+        service.start_scheduler()
 
         def infer(job: object) -> object:
-            if job.spec.kind == "text":
-                assert service.facade.text.loaded_model_id == "selected-text"
-                service.facade.calls.append(("text",))
-                return {"text": "ok", "calls": []}
-            return original(job)
+            service.facade.calls.append(("text",))
+            return {"text": "ok", "calls": []}
 
         service._infer = infer
         try:
             assert await asyncio.to_thread(service.facade.entered.wait, 1)
-            text = service.submit(JobSpec.parse({"kind": "text", "text": "hello"}))
-            await asyncio.sleep(0)
-            assert not any(call[0] == "text" for call in service.facade.calls)
+            # Different roles have their own executors: the interactive chat does not
+            # wait for the long visual job when admission says both fit.
+            text = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive",
+                                                 "text": "hello"}))
+            while text.state != "succeeded":
+                await asyncio.sleep(0.01)
+            assert image.state == "running"
             service.facade.release.set()
-            await asyncio.wait_for(asyncio.gather(service.queues["visual"].join(),
-                                                  service.queues["text"].join()), 2)
+            await service.idle(2)
             assert image.state == text.state == "succeeded"
-            assert [call[0] for call in service.facade.calls] == ["image", "reload", "text"]
+            assert [call[0] for call in service.facade.calls] == ["image", "text"]
         finally:
             service.facade.release.set()
             await finish(service)
@@ -462,8 +457,8 @@ def test_startup_inspection_is_off_loop_and_requests_use_cached_checks(
                 assert kinds["image"]["state"] == "ready"
                 assert kinds["image_to_3d"]["state"] == "ready"
                 assert kinds["animate_3d"]["state"] == "ready"
-                service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
-            await asyncio.wait_for(service.queues["visual"].join(), 2)
+                service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
+            await service.idle(2)
             assert all(job.state == "succeeded" for job in service.jobs.values())
             assert len(inspections) == 1
         finally:
@@ -484,7 +479,7 @@ def test_selected_uninstalled_visual_is_admitted(state: str) -> None:
     service.facade.capabilities = lambda: {"capabilities": {"image": {"state": state}}}
     try:
         assert service.visual_availability()["image"]["state"] == state
-        job = service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
+        job = service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
         assert job.state == "queued"
     finally:
         for executor in service.executors.values():
@@ -503,12 +498,12 @@ def test_cancelled_native_keeps_input_until_return(kind: str, deadline: bool) ->
         data = glb() if visual else b"\0\0"
         artifact = (service.publish_visual(data, "model/gltf-binary") if visual else
                     service.publish(data, 16000))
-        spec = {"kind": kind, "input_artifact_id": artifact["artifact_id"]}
+        spec = {"kind": kind, "priority": "blocking", "input_artifact_id": artifact["artifact_id"]}
         if visual:
             spec["seed"] = 1
         job = service.submit(JobSpec.parse(spec))
 
-        def infer(current: object) -> object:
+        def infer(current: object, ticket: object) -> object:
             entered.set()
             assert release.wait(3)
             assert (current.input_visual if visual else current.input_pcm) == data
@@ -516,14 +511,14 @@ def test_cancelled_native_keeps_input_until_return(kind: str, deadline: bool) ->
 
         service.infer = infer
         lane = "visual" if visual else kind
-        service.workers = [asyncio.create_task(service.lane(lane))]
+        service.start_scheduler()
         try:
             assert await asyncio.to_thread(entered.wait, 1)
             service.cancel_job(job, deadline=deadline)
             assert job.host_pending
             assert (job.input_visual if visual else job.input_pcm) == data
             release.set()
-            await asyncio.wait_for(service.queues[lane].join(), 2)
+            await service.idle(2)
             assert job.input_visual is None and job.input_pcm is None
             assert not job.host_pending and job.result is None
             assert job.state == ("failed" if deadline else "cancelled")
@@ -535,17 +530,18 @@ def test_cancelled_native_keeps_input_until_return(kind: str, deadline: bool) ->
     asyncio.run(run())
 
 
-def test_one_visual_lane_retains_input_until_native_completion() -> None:
+def test_waiting_dependent_retains_input_until_native_completion() -> None:
     async def run() -> None:
         service = runtime()
         service.loop = asyncio.get_running_loop()
         facade = service.facade
         facade.block = True
-        image = service.submit(JobSpec.parse({"kind": "image", "text": "x", "seed": 1}))
+        image = service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
         artifact = service.publish_visual(png(), "image/png")
-        mesh = service.submit(JobSpec.parse({"kind": "image_to_3d", "seed": 2,
-                                            "input_artifact_id": artifact["artifact_id"]}))
-        service.workers = [asyncio.create_task(service.lane("visual"))]
+        mesh = service.submit(JobSpec.parse({"kind": "image_to_3d", "priority": "interactive", "seed": 2,
+                                            "input_artifact_id": artifact["artifact_id"],
+                                            "depends_on": [image.id]}))
+        service.start_scheduler()
         try:
             assert await asyncio.to_thread(facade.entered.wait, 1)
             assert mesh.state == "queued" and mesh.input_visual == png()
@@ -553,7 +549,7 @@ def test_one_visual_lane_retains_input_until_native_completion() -> None:
             service.prune()
             assert artifact["artifact_id"] not in service.artifacts
             facade.release.set()
-            await asyncio.wait_for(service.queues["visual"].join(), 2)
+            await service.idle(2)
             assert image.state == mesh.state == "succeeded"
             assert mesh.input_visual is None
             assert facade.calls[1] == ("image_to_3d", png(), 2)

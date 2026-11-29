@@ -539,11 +539,13 @@ class PlaceholderVisualBackend:
     def __init__(self) -> None:
         self.config_path = Path(__file__).resolve()
 
+    def pipeline_availability(self, stage: str, pipeline_id: str, *,
+                              pins: bool = True) -> dict[str, Any]:
+        return {"available": True, "reasons": []}
+
     def availability(self) -> dict[str, dict[str, Any]]:
-        return {
-            stage: {"available": True, "reasons": []}
-            for stage in ("image", "image_to_3d", "animate_3d")
-        }
+        return {pipeline: {"available": True, "reasons": []}
+                for pipeline in PLACEHOLDER_PIPELINES.values()}
 
     def generate_image(
         self,
@@ -551,6 +553,7 @@ class PlaceholderVisualBackend:
         output: Path,
         *,
         seed: int,
+        pipeline_id: str,
         negative_prompt: str = "",
         should_stop: Stop = None,
     ) -> Path:
@@ -568,6 +571,7 @@ class PlaceholderVisualBackend:
         output: Path,
         *,
         seed: int,
+        pipeline_id: str,
         should_stop: Stop = None,
     ) -> Path:
         _check_stop(should_stop)
@@ -585,6 +589,7 @@ class PlaceholderVisualBackend:
         output: Path,
         *,
         seed: int,
+        pipeline_id: str,
         should_stop: Stop = None,
     ) -> Path:
         _check_stop(should_stop)

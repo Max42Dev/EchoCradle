@@ -1,6 +1,10 @@
-"""Cached experimental 0110 workers; no inference libraries enter this interpreter.
+"""Cached visual workers; no inference libraries enter this interpreter.
 
-``availability()`` returns per-stage ``{available: bool, reasons: list[str]}``.
+Stages ``image`` and ``animate_3d`` and the ``triposr:cuda`` reconstruction run
+the experiment 0110 workers. Further ``image_to_3d`` pipelines (TripoSG, TRELLIS)
+are packaged workers under ``visual_workers/`` described by ``RECONSTRUCTIONS``;
+adding a backend means adding a worker, a registry entry and its deployment keys.
+``availability()`` returns per-pipeline ``{available: bool, reasons: list[str]}``.
 Configuration is trusted, server-owned automatic.local.json, not request data.
 """
 from __future__ import annotations
@@ -8,7 +12,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import queue
 import re
+import hashlib
 import shutil
 import signal
 import struct
@@ -19,12 +25,172 @@ import time
 import zlib
 from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .visual_workers import mesh_contract
+
 MAX_VISUAL_BYTES = 32 * 1024 * 1024
 Stop = Callable[[], bool] | None
+WORKERS = Path(__file__).with_name("visual_workers")
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class SupportModel:
+    """Extra pinned Hugging Face snapshot a packaged worker needs.
+
+    Deployment keys ``<key>_model`` (directory) and ``<key>_revision`` (40-hex).
+    The worker receives ``<flag>-model`` and ``<flag>-revision``. ``code_sha256``
+    pins files that run as ``trust_remote_code``: the snapshot metadata alone
+    would not notice a locally edited module.
+    """
+
+    key: str
+    flag: str
+    files: tuple[str, ...]
+    code_sha256: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class TorchHub:
+    """Offline ``TORCH_HOME`` holding one pinned torch.hub repository and its weight.
+
+    Deployment keys ``<key>_hub`` (the TORCH_HOME directory) and ``<key>_revision``
+    (40-hex commit of the git checkout at ``hub/<repo>``, verified clean like any
+    checkout). ``weight`` lives in ``hub/checkpoints`` and must have its published
+    byte size; the worker also checks ``weight_sha256`` before loading it with
+    ``weights_only=True``. The worker runs with ``TORCH_HOME`` set to the hub and
+    gets ``<flag>-repo``, ``<flag>-weights``, ``<flag>-sha256``, ``<flag>-revision``.
+    """
+
+    key: str
+    flag: str
+    repo: str
+    repo_files: tuple[str, ...]
+    weight: str
+    weight_size: int
+    weight_sha256: str
+
+
+@dataclass(frozen=True)
+class NativePlugin:
+    """Prebuilt native extension a worker preloads instead of JIT-compiling it.
+
+    Deployment keys ``<key>`` (file path) and ``<key>_sha256`` (64-hex, checked on
+    every deployment check: the file is small and runs as native code). The worker
+    gets ``<flag> <path>`` and ``<flag>-sha256`` and checks the hash again on load.
+    """
+
+    key: str
+    flag: str
+    filename: str
+
+
+@dataclass(frozen=True)
+class Reconstruction:
+    """One packaged image_to_3d backend; the worker writes a mesh_contract GLB.
+
+    Deployment keys: ``<key>_checkout`` + ``<key>_revision`` (pinned git source,
+    including submodules), ``<key>_model`` + ``<key>_model_revision``
+    (snapshot_download(local_dir=...) of the model repo; its download metadata must
+    name that revision), plus the keys of each support model, torch hub and native
+    plugin, and the shared ``three_d_python`` interpreter. Resource figures are
+    measured on the L4 (nvidia-smi over baseline, worker working set): peaks with
+    headroom, and what the resident worker keeps between jobs (weights, BiRefNet and
+    the CUDA context; see the 0113 experiment's orchestration results).
+    """
+
+    pipeline_id: str
+    key: str
+    worker: str
+    checkout_files: tuple[str, ...]
+    model_files: tuple[str, ...]
+    support: tuple[SupportModel, ...]
+    quality: float
+    peak_vram_gib: float
+    peak_ram_gib: float
+    label: str
+    resident_vram_gib: float = 0.0
+    resident_ram_gib: float = 0.0
+    hub: TorchHub | None = None
+    plugins: tuple[NativePlugin, ...] = ()
+
+
+BIREFNET = SupportModel("birefnet", "--rmbg", (
+    "config.json", "BiRefNet_config.py", "birefnet.py", "model.safetensors"), code_sha256=(
+    ("birefnet.py", "208771ae626f653d64128fbf2d6ac9f8e645c5cc5e286258a73ec3322bbfe5ef"),
+    ("BiRefNet_config.py", "e7b8c2a74f6cea6a59553d517f71d47f2c1d90e670a13416af17c25fe2f3dc52"),
+))
+# Apache-2.0 source and weights (dl.fbaipublicfiles.com, anonymous); TRELLIS conditioning.
+DINOV2 = TorchHub("dinov2", "--dinov2", "facebookresearch_dinov2_main",
+                  ("hubconf.py", "dinov2/hub/backbones.py",
+                   "dinov2/models/vision_transformer.py"),
+                  "dinov2_vitl14_reg4_pretrain.pth", 1_217_607_321,
+                  "36e4deffbaef061a2576705b0c36f93621e2ae20bf6274694821b0b492551b51")
+# nvdiffrast 0.3.3 JIT-compiles on every run (needs cl.exe); the build is preloaded.
+NVDIFFRAST = NativePlugin("nvdiffrast_plugin", "--nvdiffrast-plugin", "nvdiffrast_plugin.pyd")
+RECONSTRUCTIONS: dict[str, Reconstruction] = {spec.pipeline_id: spec for spec in (
+    Reconstruction(
+        pipeline_id="triposg:cuda", key="triposg", worker="triposg_worker.py",
+        checkout_files=("triposg/pipelines/pipeline_triposg.py",
+                        "triposg/inference_utils.py"),
+        model_files=("model_index.json", "scheduler/scheduler_config.json",
+                     "transformer/config.json",
+                     "transformer/diffusion_pytorch_model.safetensors",
+                     "vae/config.json", "vae/diffusion_pytorch_model.safetensors",
+                     "image_encoder_dinov2/config.json",
+                     "image_encoder_dinov2/model.safetensors",
+                     "feature_extractor_dinov2/preprocessor_config.json"),
+        # L4, 2026-11-28 (0113): nvidia-smi peak 12.2 GiB over baseline during flash
+        # decoding (torch reserved 8.7 GiB); worker peak working set 6.8 GiB.
+        # Resident worker, 2026-11-29: 4.8 GiB VRAM and 2.1 GiB working set between
+        # jobs (TripoSG fp16 + BiRefNet + context); job peak 9.9 GiB VRAM sampled,
+        # load peak working set 6.1 GiB.
+        support=(BIREFNET,), quality=2.0, peak_vram_gib=12.0, resident_vram_gib=4.8,
+        peak_ram_gib=8.5, resident_ram_gib=2.2,
+        label="TripoSG + BiRefNet, projected albedo",
+    ),
+    Reconstruction(
+        pipeline_id="trellis-image-large:cuda", key="trellis", worker="trellis_worker.py",
+        checkout_files=("trellis/pipelines/trellis_image_to_3d.py",
+                        "trellis/utils/postprocessing_utils.py",
+                        "trellis/representations/mesh/flexicubes/flexicubes.py"),
+        model_files=("pipeline.json", *(f"ckpts/{name}.{suffix}" for name in (
+            "ss_flow_img_dit_L_16l8_fp16", "ss_dec_conv3d_16l8_fp16",
+            "slat_flow_img_dit_L_64l8p2_fp16", "slat_dec_gs_swin8_B_64l8gs32_fp16",
+            "slat_dec_mesh_swin8_B_64l8m256c_fp16") for suffix in ("json", "safetensors"))),
+        # L4, 2026-11-28 (0113): nvidia-smi peak 16.0 GiB over baseline (chest, 1.24 M
+        # raw faces; torch reserved 15.8 GiB in the mesh decoder), 12.3 GiB (lantern);
+        # worker peak working set 7.7 GiB.
+        # Resident worker, 2026-11-29: 6.3 GiB VRAM and 2.7 GiB working set between
+        # jobs; job peak 17.4 GiB VRAM sampled (weights stay loaded during the bake),
+        # load peak working set 7.1 GiB.
+        support=(BIREFNET,), quality=3.0, peak_vram_gib=19.0, resident_vram_gib=6.3,
+        peak_ram_gib=10.0, resident_ram_gib=2.8,
+        label="TRELLIS v1 + BiRefNet, native texture bake",
+        hub=DINOV2, plugins=(NVDIFFRAST,),
+    ),
+)}
+TRIPOSR = "triposr:cuda"
+DREAMSHAPER = "dreamshaper-8:cuda"
+VISUAL_PIPELINES: dict[str, tuple[str, ...]] = {
+    "image": (DREAMSHAPER,),
+    "image_to_3d": (TRIPOSR, *RECONSTRUCTIONS),
+    "animate_3d": ("unirig-retarget:cuda",),
+}
+#: Pipelines whose weights stay loaded in a long-lived worker (``resident.py``) between
+#: jobs. TripoSR (experiment 0110 worker) and the Blender animation chain stay per-job.
+RESIDENT_PIPELINES = frozenset({DREAMSHAPER, *RECONSTRUCTIONS})
+#: DreamShaper resident worker on the L4, 2026-11-29: 2.2 GiB VRAM resident (fp16
+#: UNet/VAE/CLIP + context), job peak 3.4 GiB (512 px, 35 steps); 1.6 GiB working set
+#: between jobs, load peak 2.3 GiB. VRAM figures are the measured values without extra
+#: headroom: admission already applies the configured safety margin once, and a second
+#: margin here kept a picture from ever running beside a TripoSG mesh on a 23 GB card.
+DREAMSHAPER_PROFILE = {"peak_vram_gib": 3.4, "resident_vram_gib": 2.2,
+                       "peak_ram_gib": 3.0, "resident_ram_gib": 1.8}
 
 
 class VisualError(RuntimeError):
@@ -415,6 +581,205 @@ def _run_worker(command: list[str], *, cwd: Path, env: dict[str, str],
                     ) from exc
 
 
+_RESIDENT_PREFIX = b"@@echocradle-resident@@ "
+
+
+class ResidentWorker:
+    """One long-lived worker process tree serving jobs one at a time over its pipes.
+
+    The tree runs in a kill-on-close job object assigned before the launcher gate
+    opens, exactly like per-job workers. Requests go to stdin as JSON lines; only
+    prefixed stdout lines are protocol, everything else (library prints) is ignored.
+    stderr goes to a trusted debug log or DEVNULL, never to an undrained pipe.
+    A cancelled, timed-out, crashed or unhealthy job kills the whole tree; the
+    owning host then reports itself unloaded and admission reloads it for the next job.
+    """
+
+    def __init__(self, command: list[str], *, cwd: Path, env: dict[str, str],
+                 scratch: Path, log: Path | None = None) -> None:
+        self.command = list(command)
+        self.cwd, self.env, self.scratch, self.log = cwd, env, scratch, log
+        self.load_seconds: float | None = None
+        self.memory: dict[str, int] = {}
+        self.jobs = 0
+        self._call = threading.Lock()
+        self._state = threading.Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+        self._job: _WindowsJob | None = None
+        self._reader: threading.Thread | None = None
+        self._stderr: Any = None
+        self._messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._next = 0
+
+    @property
+    def alive(self) -> bool:
+        process = self._process
+        return process is not None and process.poll() is None
+
+    def start(self, *, timeout: float, should_stop: Stop = None) -> None:
+        _stop(should_stop)
+        launcher = Path(__file__).with_name("visual_workers") / "launch.py"
+        args = [self.env["ECHOCRADLE_VISUAL_PYTHON"], str(launcher), "--resident", *self.command]
+        flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {
+            "start_new_session": True}
+        with self._state:
+            self._stderr = self.log.open("wb") if self.log is not None else None
+            try:
+                self._process = subprocess.Popen(
+                    args, cwd=self.cwd, env=self.env, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=self._stderr if self._stderr is not None else subprocess.DEVNULL,
+                    **flags)
+            except BaseException:
+                if self._stderr is not None:
+                    self._stderr.close()
+                    self._stderr = None
+                raise
+        try:
+            if os.name == "nt":
+                self._job = _WindowsJob(self._process.pid)
+            self._reader = threading.Thread(target=self._read, args=(self._process.stdout,),
+                                            name="visual-resident-reader", daemon=True)
+            self._reader.start()
+            assert self._process.stdin is not None
+            self._process.stdin.write(b"go\n")
+            self._process.stdin.flush()
+            message = self._wait(lambda m: m.get("event") == "ready", timeout, should_stop)
+            seconds = message.get("seconds")
+            if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+                raise VisualError("Invalid resident worker ready message")
+            self.load_seconds = float(seconds)
+            self.memory = _memory_figures(message.get("memory"))
+        except BaseException:
+            self.kill()
+            raise
+
+    def _read(self, stream: Any) -> None:
+        try:
+            for raw in iter(stream.readline, b""):
+                if not raw.startswith(_RESIDENT_PREFIX) or len(raw) > 1024 * 1024:
+                    continue  # Library output; the channel itself is redirected away.
+                try:
+                    message = _json(raw[len(_RESIDENT_PREFIX):].strip())
+                except ValueError:
+                    message = {"event": "invalid"}
+                self._messages.put(message if isinstance(message, dict) else {"event": "invalid"})
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._messages.put(None)
+
+    def _wait(self, accept: Callable[[dict[str, Any]], bool], timeout: float,
+              should_stop: Stop) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        while True:
+            _stop(should_stop)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Resident visual worker deadline exceeded")
+            try:
+                message = self._messages.get(timeout=min(0.1, remaining))
+            except queue.Empty:
+                continue
+            if message is None:
+                raise VisualError("Resident visual worker exited")
+            if not accept(message):
+                raise VisualError("Unexpected resident visual worker message")
+            return message
+
+    def call(self, argv: list[str], *, seed: int, tmp: Path, timeout: float,
+             should_stop: Stop = None) -> dict[str, Any]:
+        """Run one job; any failure other than an orderly job error kills the tree."""
+        with self._call:
+            if not self.alive:
+                raise VisualError("Resident visual worker is not running")
+            self._next += 1
+            identifier = self._next
+            request = json.dumps({"op": "run", "id": identifier, "seed": seed,
+                                  "argv": list(argv), "tmp": str(tmp)}).encode() + b"\n"
+            try:
+                try:
+                    process = self._process
+                    if process is None or process.stdin is None:
+                        raise OSError("worker killed")
+                    process.stdin.write(request)
+                    process.stdin.flush()
+                except (OSError, ValueError) as exc:  # ValueError: pipe closed by kill()
+                    raise VisualError("Resident visual worker exited") from exc
+                message = self._wait(lambda m: m.get("event") == "done"
+                                     and m.get("id") == identifier, timeout, should_stop)
+                ok, healthy = message.get("ok"), message.get("healthy")
+                error = message.get("error")
+                if (type(ok) is not bool or type(healthy) is not bool
+                        or not (error is None or (isinstance(error, str)
+                                                  and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}",
+                                                                   error)))):
+                    raise VisualError("Invalid resident visual worker reply")
+            except BaseException:
+                self.kill()
+                raise
+            self.jobs += 1
+            self.memory = _memory_figures(message.get("memory"))
+            if not healthy:
+                self.kill()
+            if not ok:
+                raise VisualError(f"Visual worker job failed: {error}")
+            return message
+
+    def kill(self) -> None:
+        """Terminate the whole tree and wait for it; idempotent and thread-safe."""
+        with self._state:
+            process, job, stderr = self._process, self._job, self._stderr
+            self._process = self._job = self._stderr = None
+            if process is None:
+                return
+            try:
+                try:
+                    if process.stdin is not None:
+                        process.stdin.close()
+                except OSError:
+                    pass
+                if job is not None:
+                    job.close()
+                elif os.name != "nt":
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                elif process.poll() is None:
+                    process.kill()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired as exc:
+                    raise VisualError("Resident worker tree did not terminate") from exc
+            finally:
+                if process.stdout is not None:
+                    try:
+                        process.stdout.close()
+                    except OSError:
+                        pass
+                if stderr is not None:
+                    stderr.close()
+                if self._reader is not None:
+                    self._reader.join(5)
+                shutil.rmtree(self.scratch, ignore_errors=True)
+
+
+def _memory_figures(value: Any) -> dict[str, int]:
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in value.items()
+            if isinstance(key, str) and type(item) is int and item >= 0}
+
+
+def _start_resident(command: list[str], *, cwd: Path, env: dict[str, str], scratch: Path,
+                    log: Path | None, timeout: float, should_stop: Stop) -> ResidentWorker:
+    """Seam for tests: start a resident worker and wait until its weights are loaded."""
+    worker = ResidentWorker(command, cwd=cwd, env=env, scratch=scratch, log=log)
+    worker.start(timeout=timeout, should_stop=should_stop)
+    return worker
+
+
 class VisualBackend:
     """Blocking cached-only 0110 stages. Missing deployment is diagnostic, not startup failure."""
 
@@ -422,7 +787,9 @@ class VisualBackend:
         self.config_path = Path(config).resolve()
         self.source = self.config_path.parent / "src"
         self.shippable_only = shippable_only
-        self._lock = threading.RLock()
+        #: Loaded resident workers by pipeline (opened/closed by the admission hosts).
+        self.workers: dict[str, ResidentWorker] = {}
+        self._workers_lock = threading.Lock()
         self._config: dict[str, Any] = {}
         self._config_error = ""
         try:
@@ -430,9 +797,15 @@ class VisualBackend:
             if not isinstance(config_data, dict):
                 raise ValueError("Visual config must be an object")
             self._config = config_data
+            packaged = [name for spec in RECONSTRUCTIONS.values() for name in (
+                f"{spec.key}_checkout", f"{spec.key}_model",
+                *(f"{support.key}_model" for support in spec.support),
+                *((f"{spec.hub.key}_hub",) if spec.hub else ()),
+                *(plugin.key for plugin in spec.plugins))]
             for key in ("python", "blender", "image_model", "tripo_model", "tripo_checkout",
                         "rig_checkout", "rig_checkpoint", "hf_home", "foreground_model",
-                        "motion_checkout", "motion_models", "bvh_addon", "animation_spec"):
+                        "motion_checkout", "motion_models", "bvh_addon", "animation_spec",
+                        "three_d_python", *packaged):
                 value = self._config.get(key)
                 if isinstance(value, str) and value:
                     path = Path(value)
@@ -470,7 +843,106 @@ class VisualBackend:
                 raise ValueError("Invalid motion specification")
         return clips
 
-    def _deployment(self, stage: str) -> None:
+    def _worker_python(self) -> Path:
+        """Interpreter for packaged 3D workers (required: the 0110 venv lacks their stack)."""
+        return self._path("three_d_python")
+
+    def _verify_checkout(self, key: str, checkout: Path | None = None) -> None:
+        """Require HEAD == ``<key>_revision``, no tracked changes and every submodule
+        initialised at its recorded commit (regardless of local ignore settings)."""
+        checkout = checkout or self._path(f"{key}_checkout")
+        revision = self._config.get(f"{key}_revision")
+        if not isinstance(revision, str) or not _SHA.fullmatch(revision):
+            raise ValueError(f"Missing pinned revision: {key}")
+        actual = subprocess.check_output(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"], timeout=10,
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        dirty = subprocess.check_output(
+            ["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=no",
+             "--ignore-submodules=none"],
+            timeout=10, text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        # "-" uninitialised (a plain folder would pass file checks), "+" moved, "U" conflict.
+        submodules = subprocess.check_output(
+            ["git", "-C", str(checkout), "submodule", "status", "--recursive"],
+            timeout=10, text=True, stderr=subprocess.DEVNULL,
+        )
+        if any(line[:1] in ("-", "+", "U") for line in submodules.splitlines()):
+            dirty = dirty or "submodule"
+        if actual != revision or dirty:
+            raise ValueError(f"Pinned source mismatch or tracked modifications: {key}")
+
+    def _snapshot(self, directory: Path, revision_key: str, files: tuple[str, ...]) -> None:
+        """Require each file plus its snapshot_download metadata naming the pinned commit."""
+        revision = self._config.get(revision_key)
+        if not isinstance(revision, str) or not _SHA.fullmatch(revision):
+            raise ValueError(f"Missing pinned revision: {revision_key}")
+        for name in files:
+            path = directory / name
+            if not path.is_file() or path.stat().st_size == 0:
+                raise ValueError(f"Missing provisioned file: {path}")
+            metadata = directory / ".cache/huggingface/download" / f"{name}.metadata"
+            try:
+                with metadata.open("r", encoding="utf-8") as stream:
+                    pinned = stream.readline().strip()
+            except OSError as exc:
+                raise ValueError(f"Unpinned model snapshot file: {path}") from exc
+            if pinned != revision:
+                raise ValueError(f"Model snapshot revision mismatch: {path}")
+
+    def _packaged(self, spec: Reconstruction, pins: bool) -> None:
+        files = [self._worker_python(), WORKERS / "launch.py", WORKERS / "sitecustomize.py",
+                 WORKERS / "resident.py", WORKERS / "mesh_contract.py",
+                 WORKERS / "foreground.py", WORKERS / "projection_bake.py",
+                 WORKERS / spec.worker,
+                 *(self._path(f"{spec.key}_checkout") / name for name in spec.checkout_files)]
+        checkouts: list[tuple[str, Path | None]] = [(spec.key, None)]
+        if spec.hub is not None:
+            repo = self._path(f"{spec.hub.key}_hub") / "hub" / spec.hub.repo
+            files += [repo / name for name in spec.hub.repo_files]
+            checkouts.append((spec.hub.key, repo))
+        for path in files:
+            if not path.is_file() or path.stat().st_size == 0:
+                raise ValueError(f"Missing provisioned file: {path}")
+        if spec.hub is not None:
+            weight = self._hub_weight(spec.hub)
+            if not weight.is_file() or weight.stat().st_size != spec.hub.weight_size:
+                raise ValueError(f"Missing or wrong-size hub weight: {weight}")
+        for plugin in spec.plugins:
+            path = self._path(plugin.key)
+            digest = self._config.get(f"{plugin.key}_sha256")
+            if path.name != plugin.filename or not path.is_file():
+                raise ValueError(f"Missing provisioned file: {path}")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError(f"Missing pinned hash: {plugin.key}_sha256")
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"Native plugin differs from its pinned hash: {path.name}")
+        self._snapshot(self._path(f"{spec.key}_model"), f"{spec.key}_model_revision",
+                       spec.model_files)
+        for support in spec.support:
+            directory = self._path(f"{support.key}_model")
+            self._snapshot(directory, f"{support.key}_revision", support.files)
+            for name, digest in support.code_sha256:
+                if hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
+                    raise ValueError(f"Remote-code file differs from its pinned hash: {name}")
+        for key, checkout in checkouts:
+            if pins:
+                self._verify_checkout(key, checkout)
+            elif not _SHA.fullmatch(str(self._config.get(f"{key}_revision", ""))):
+                raise ValueError(f"Missing pinned revision: {key}")
+
+    def _hub_weight(self, hub: TorchHub) -> Path:
+        return self._path(f"{hub.key}_hub") / "hub" / "checkpoints" / hub.weight
+
+    def _deployment(self, stage: str, pipeline_id: str, *, pins: bool = True) -> None:
+        """Raise ValueError/OSError/SubprocessError when a pipeline is not deployed.
+
+        ``pins=False`` skips git execution (catalog discovery); every other key,
+        file and snapshot revision is still checked.
+        """
+        if pipeline_id not in VISUAL_PIPELINES.get(stage, ()):
+            raise ValueError(f"Unknown {stage} pipeline: {pipeline_id}")
         if self.shippable_only:
             raise ValueError("Experimental visual stages forbidden in shippable_only mode")
         if self._config_error:
@@ -478,14 +950,16 @@ class VisualBackend:
         timeout = self._config.get("timeout_seconds", 600)
         if type(timeout) is not int or not 1 <= timeout <= 1800:
             raise ValueError("timeout_seconds must be 1..1800 (whole stage budget)")
-        files = [self._path("python"),
-                 Path(__file__).with_name("visual_workers") / "launch.py",
-                 Path(__file__).with_name("visual_workers") / "sitecustomize.py"]
+        if pipeline_id in RECONSTRUCTIONS:
+            self._packaged(RECONSTRUCTIONS[pipeline_id], pins)
+            return
+        files = [self._path("python"), WORKERS / "launch.py", WORKERS / "sitecustomize.py"]
         directories = [self._path("hf_home"), self._path("foreground_model")]
         checkouts = []
         if stage == "image":
             model = self._path("image_model")
-            files += [self.source / "image_worker.py", model / "model_index.json",
+            files += [WORKERS / "resident.py", WORKERS / "dreamshaper_worker.py",
+                      model / "model_index.json",
                       model / "scheduler/scheduler_config.json", model / "tokenizer/vocab.json",
                       model / "tokenizer/merges.txt", model / "tokenizer/tokenizer_config.json",
                       model / "unet/config.json", model / "vae/config.json",
@@ -503,7 +977,7 @@ class VisualBackend:
             # TripoSR constructs ViT from config; its own checkpoint contains DINO weights.
             if not any((p / "config.json").is_file() for p in cache.glob("*")):
                 raise ValueError("Missing cached TripoSR DINO dependency")
-        elif stage == "animate_3d":
+        else:  # animate_3d; membership was checked against VISUAL_PIPELINES above.
             files += [self._path("blender"), self._path("rig_checkpoint"),
                       *[self.source / name for name in (
                           "rig_worker.py", "inspect_render.py", "texture_bake.py",
@@ -530,8 +1004,6 @@ class VisualBackend:
             if self._config.get("texture_resolution", 1024) not in (512, 1024, 2048):
                 raise ValueError("Unsupported texture_resolution")
             self._clips()
-        else:
-            raise ValueError("Unknown visual stage")
         for path in files:
             if not path.is_file() or path.stat().st_size == 0:
                 raise ValueError(f"Missing provisioned file: {path}")
@@ -539,37 +1011,34 @@ class VisualBackend:
             if not path.is_dir():
                 raise ValueError(f"Missing provisioned directory: {path}")
         for key in checkouts:
-            checkout = self._path(f"{key}_checkout")
-            revision = self._config.get(f"{key}_revision")
-            if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            if pins:
+                self._verify_checkout(key)
+            elif not _SHA.fullmatch(str(self._config.get(f"{key}_revision", ""))):
                 raise ValueError(f"Missing pinned revision: {key}")
-            actual = subprocess.check_output(
-                ["git", "-C", str(checkout), "rev-parse", "HEAD"], timeout=10,
-                text=True, stderr=subprocess.DEVNULL,
-            ).strip()
-            dirty = subprocess.check_output(
-                ["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=no"],
-                timeout=10, text=True, stderr=subprocess.DEVNULL,
-            ).strip()
-            if actual != revision or dirty:
-                raise ValueError(f"Pinned source mismatch or tracked modifications: {key}")
+
+    def pipeline_availability(self, stage: str, pipeline_id: str, *,
+                              pins: bool = True) -> dict[str, Any]:
+        """Non-inferencing deployment check of one pipeline; never raises for absence."""
+        try:
+            self._deployment(stage, pipeline_id, pins=pins)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {"available": False, "reasons": [str(exc)]}
+        return {"available": True, "reasons": []}
 
     def availability(self) -> dict[str, dict[str, Any]]:
-        """Non-inferencing deployment checks. Does not certify CUDA/ABI or model licenses."""
-        result = {}
-        for stage in ("image", "image_to_3d", "animate_3d"):
-            try:
-                self._deployment(stage)
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                result[stage] = {"available": False, "reasons": [str(exc)]}
-            else:
-                result[stage] = {"available": True, "reasons": []}
-        return result
+        """Per-pipeline checks. Does not certify CUDA/ABI or model licenses."""
+        return {pipeline: self.pipeline_availability(stage, pipeline)
+                for stage, pipelines in VISUAL_PIPELINES.items() for pipeline in pipelines}
 
-    def _environment(self, scratch: Path, seed: int) -> dict[str, str]:
+    def _environment(self, scratch: Path, seed: int, *, python: Path,
+                     hf_home: Path) -> dict[str, str]:
         env = dict(os.environ)
+        # Inherited cache overrides would redirect remote-code/module copies away
+        # from the configured (or per-job) HF home.
         for key in ("PYTHONPATH", "PYTHONHOME", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN",
-                    "ECHOCRADLE_VISUAL_LOG"):
+                    "ECHOCRADLE_VISUAL_LOG", "HF_MODULES_CACHE", "HF_HUB_CACHE",
+                    "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE", "HF_DATASETS_CACHE",
+                    "TORCH_HOME", "XDG_CACHE_HOME"):
             env.pop(key, None)
         for key in list(env):
             if key.lower() in ("http_proxy", "https_proxy", "all_proxy"):
@@ -577,128 +1046,266 @@ class VisualBackend:
         env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", DIFFUSERS_OFFLINE="1",
                    HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
                    DO_NOT_TRACK="1", GRADIO_ANALYTICS_ENABLED="False", WANDB_MODE="disabled",
-                   NO_PROXY="localhost,127.0.0.1,::1",
-                   HF_HOME=str(self._path("hf_home")),
-                   U2NET_HOME=str(self._path("foreground_model")),
+                   NO_PROXY="localhost,127.0.0.1,::1", HF_HOME=str(hf_home),
                    PYTHONNOUSERSITE="1", PYTHONHASHSEED=str(seed),
-                   ECHOCRADLE_VISUAL_PYTHON=str(self._path("python")),
-                   PYTHONPATH=str(Path(__file__).with_name("visual_workers")),
+                   ECHOCRADLE_VISUAL_PYTHON=str(python), PYTHONPATH=str(WORKERS),
                    TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch))
+        if "foreground_model" in self._config:
+            env["U2NET_HOME"] = str(self._path("foreground_model"))
         return env
 
-    def _execute(self, stage: str, output: Path, seed: int, should_stop: Stop,
-                 build: Callable[[Path, Callable[..., None]], Path]) -> Path:
-        if type(seed) is not int or not 0 <= seed < 2 ** 32:
-            raise ValueError("seed must be an unsigned 32-bit integer")
-        with self._lock:
-            _stop(should_stop)
-            debug = None
+    def _resident_command(self, pipeline_id: str) -> tuple[list[str], Path, bool]:
+        """(resident.py command, interpreter, packaged?) with only load-time arguments."""
+        if pipeline_id == DREAMSHAPER:
+            python = self._path("python")
+            return ([str(python), str(WORKERS / "resident.py"),
+                     str(WORKERS / "dreamshaper_worker.py"),
+                     "--model", str(self._path("image_model"))], python, False)
+        spec = RECONSTRUCTIONS[pipeline_id]
+        python = self._worker_python()
+        command = [str(python), str(WORKERS / "resident.py"), str(WORKERS / spec.worker),
+                   "--checkout", str(self._path(f"{spec.key}_checkout")),
+                   "--model", str(self._path(f"{spec.key}_model")),
+                   "--pipeline-id", spec.pipeline_id,
+                   "--model-revision", self._config[f"{spec.key}_model_revision"],
+                   "--source-revision", self._config[f"{spec.key}_revision"]]
+        for support in spec.support:
+            command += [f"{support.flag}-model", str(self._path(f"{support.key}_model")),
+                        f"{support.flag}-revision", self._config[f"{support.key}_revision"]]
+        if spec.hub is not None:
+            hub = spec.hub
+            command += [f"{hub.flag}-repo",
+                        str(self._path(f"{hub.key}_hub") / "hub" / hub.repo),
+                        f"{hub.flag}-weights", str(self._hub_weight(hub)),
+                        f"{hub.flag}-sha256", hub.weight_sha256,
+                        f"{hub.flag}-revision", self._config[f"{hub.key}_revision"]]
+        for plugin in spec.plugins:  # The worker re-checks the hash before loading.
+            command += [plugin.flag, str(self._path(plugin.key)), f"{plugin.flag}-sha256",
+                        self._config[f"{plugin.key}_sha256"]]
+        return command, python, True
+
+    def close_worker(self, pipeline_id: str) -> None:
+        """Kill a pipeline's resident worker tree (its memory is released on return)."""
+        with self._workers_lock:
+            worker = self.workers.pop(pipeline_id, None)
+        if worker is not None:
+            worker.kill()
+
+    def open_worker(self, stage: str, pipeline_id: str,
+                    should_stop: Stop = None) -> ResidentWorker:
+        """(Re)start a pipeline's resident worker; blocks until its weights are loaded.
+
+        The deployment (including git pins) is verified first and again before every
+        job. The worker gets a private scratch directory for its lifetime (TMP, and
+        for packaged workers an empty HF home for pinned remote code), removed when
+        the tree is killed. PYTHONHASHSEED is fixed; RNGs are reset per job.
+        """
+        if pipeline_id not in RESIDENT_PIPELINES:
+            raise VisualError(f"{pipeline_id} has no resident worker")
+        self.close_worker(pipeline_id)
+        try:
+            self._deployment(stage, pipeline_id)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise VisualError(f"Visual stage unavailable: {exc}") from exc
+        command, python, packaged = self._resident_command(pipeline_id)
+        scratch = Path(tempfile.mkdtemp(prefix="echocradle-resident-")).resolve()
+        try:
+            if packaged:
+                hf_home = scratch / "hf-home"
+                hf_home.mkdir()
+            else:
+                hf_home = self._path("hf_home")
+            env = self._environment(scratch, 0, python=python, hf_home=hf_home)
+            spec = RECONSTRUCTIONS.get(pipeline_id)
+            if spec is not None and spec.hub is not None:
+                # Read-only offline hub; anything absent from it would need a download,
+                # which the network guard refuses.
+                env["TORCH_HOME"] = str(self._path(f"{spec.hub.key}_hub"))
+            log = None
             debug_root = os.environ.get("ECHOCRADLE_VISUAL_DEBUG_DIR")
             if debug_root:
                 root = Path(debug_root).resolve()
                 root.mkdir(parents=True, exist_ok=True)
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-                debug = Path(tempfile.mkdtemp(prefix=f"{stamp}-{stage}-", dir=root))
-            status, error = "failed", None
-            worker_count = 0
+                log = root / f"{stamp}-{pipeline_id.replace(':', '-')}-resident.stderr.log"
+                env["PYTHONUNBUFFERED"] = "1"
+            worker = _start_resident(command, cwd=scratch, env=env, scratch=scratch, log=log,
+                                     timeout=self._config.get("timeout_seconds", 600),
+                                     should_stop=should_stop)
+        except BaseException:
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
+        with self._workers_lock:
+            previous = self.workers.get(pipeline_id)
+            self.workers[pipeline_id] = worker
+        if previous is not None:
+            previous.kill()
+        return worker
+
+    def _execute(self, stage: str, pipeline_id: str, output: Path, seed: int,
+                 should_stop: Stop, build: Callable[..., Path]) -> Path:
+        """Run one job in a private scratch folder; validate, then publish atomically.
+
+        ``build(scratch, run, call)``: ``run(command)`` starts a per-job worker tree,
+        ``call(argv)`` sends one job to the loaded resident worker. Both share the
+        stage deadline and the cancellation callback.
+        """
+        if type(seed) is not int or not 0 <= seed < 2 ** 32:
+            raise ValueError("seed must be an unsigned 32-bit integer")
+        worker = self.workers.get(pipeline_id) if pipeline_id in RESIDENT_PIPELINES else None
+        _stop(should_stop)
+        debug = None
+        debug_root = os.environ.get("ECHOCRADLE_VISUAL_DEBUG_DIR")
+        if debug_root:
+            root = Path(debug_root).resolve()
+            root.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+            debug = Path(tempfile.mkdtemp(prefix=f"{stamp}-{stage}-", dir=root))
+        status, error = "failed", None
+        worker_count = 0
+        resident_report: dict[str, Any] = {}
+        try:
             try:
+                self._deployment(stage, pipeline_id)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise VisualError(f"Visual stage unavailable: {exc}") from exc
+            if pipeline_id in RESIDENT_PIPELINES and (worker is None or not worker.alive):
+                raise VisualError(f"Resident visual worker for {pipeline_id} is not loaded")
+            output = Path(output).absolute()
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".visual-", dir=output.parent) as folder:
+                scratch = Path(folder).resolve()
                 try:
-                    self._deployment(stage)
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                    raise VisualError(f"Visual stage unavailable: {exc}") from exc
-                output = Path(output).absolute()
-                output.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.TemporaryDirectory(prefix=".visual-", dir=output.parent) as folder:
-                    scratch = Path(folder).resolve()
-                    try:
-                        env = self._environment(scratch, seed)
-                        deadline = time.monotonic() + self._config.get("timeout_seconds", 600)
+                    if pipeline_id in RECONSTRUCTIONS:
+                        # Packaged workers get an empty per-job HF home (remote
+                        # code module cache); models come from explicit paths.
+                        hf_home = scratch / "hf-home"
+                        hf_home.mkdir()
+                        env = self._environment(scratch, seed, hf_home=hf_home,
+                                                python=self._worker_python())
+                    else:
+                        env = self._environment(scratch, seed, python=self._path("python"),
+                                                hf_home=self._path("hf_home"))
+                    deadline = time.monotonic() + self._config.get("timeout_seconds", 600)
 
-                        def run(command: list[str], cwd: Path | None = None) -> None:
-                            nonlocal worker_count
-                            _stop(should_stop)
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
-                                raise TimeoutError("Visual stage deadline exceeded")
-                            worker_count += 1
-                            worker_env = env
-                            if debug is not None:
-                                worker_env = dict(env, PYTHONUNBUFFERED="1")
-                                worker_env["ECHOCRADLE_VISUAL_LOG"] = str(
-                                    debug / f"worker-{worker_count:03d}"
-                                )
-                            _run_process(command, cwd=cwd or scratch, env=worker_env,
-                                         timeout=remaining, should_stop=should_stop)
-
-                        artifact = build(scratch, run)
-                        media = "image/png" if stage == "image" else "model/gltf-binary"
-                        _read_visual(artifact, media)
+                    def remaining() -> float:
                         _stop(should_stop)
-                        if time.monotonic() >= deadline:
+                        left = deadline - time.monotonic()
+                        if left <= 0:
                             raise TimeoutError("Visual stage deadline exceeded")
-                        if debug is not None:
-                            # Snapshot before atomic publication moves the final artifact.
-                            shutil.copytree(scratch, debug / "scratch")
-                        artifact.replace(output)
-                        status = "success"
-                    finally:
-                        if debug is not None and status != "success":
-                            shutil.copytree(scratch, debug / "scratch", dirs_exist_ok=True)
-            except BaseException as exc:
-                status = "cancelled" if isinstance(exc, VisualCancelled) else "failed"
-                # Never serialize commands, environment, exception text or tracebacks:
-                # these can contain credentials. Preserve the chain for service logging.
-                error = {"type": type(exc).__name__}
-                raise
-            finally:
-                if debug is not None:
-                    manifest = dict(stage=stage, seed=seed, status=status, error=error,
-                                    workers=worker_count)
-                    (debug / "manifest.json").write_text(
-                        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-                    )
-            return output
+                        return left
 
-    def generate_image(self, text: str, output: Path, *, seed: int,
+                    def run(command: list[str], cwd: Path | None = None) -> None:
+                        nonlocal worker_count
+                        left = remaining()
+                        worker_count += 1
+                        worker_env = env
+                        if debug is not None:
+                            worker_env = dict(env, PYTHONUNBUFFERED="1")
+                            worker_env["ECHOCRADLE_VISUAL_LOG"] = str(
+                                debug / f"worker-{worker_count:03d}"
+                            )
+                        _run_process(command, cwd=cwd or scratch, env=worker_env,
+                                     timeout=left, should_stop=should_stop)
+
+                    def call(argv: list[str]) -> dict[str, Any]:
+                        nonlocal worker_count, resident_report
+                        left = remaining()
+                        worker_count += 1
+                        assert worker is not None
+                        reply = worker.call(argv, seed=seed, tmp=scratch, timeout=left,
+                                            should_stop=should_stop)
+                        report = reply.get("report")
+                        resident_report = report if isinstance(report, dict) else {}
+                        return reply
+
+                    artifact = build(scratch, run, call)
+                    media = "image/png" if stage == "image" else "model/gltf-binary"
+                    _read_visual(artifact, media)
+                    _stop(should_stop)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Visual stage deadline exceeded")
+                    if debug is not None:
+                        # Snapshot before atomic publication moves the final artifact.
+                        shutil.copytree(scratch, debug / "scratch")
+                    artifact.replace(output)
+                    status = "success"
+                finally:
+                    if debug is not None and status != "success":
+                        shutil.copytree(scratch, debug / "scratch", dirs_exist_ok=True)
+        except BaseException as exc:
+            status = "cancelled" if isinstance(exc, VisualCancelled) else "failed"
+            # Never serialize commands, environment, exception text or tracebacks:
+            # these can contain credentials. Preserve the chain for service logging.
+            error = {"type": type(exc).__name__}
+            raise
+        finally:
+            if debug is not None:
+                manifest = dict(stage=stage, pipeline_id=pipeline_id, seed=seed,
+                                status=status, error=error, workers=worker_count,
+                                resident=worker is not None, report=resident_report)
+                (debug / "manifest.json").write_text(
+                    json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+                )
+        return output
+
+    def generate_image(self, text: str, output: Path, *, seed: int, pipeline_id: str,
                        negative_prompt: str = "", should_stop: Stop = None) -> Path:
         if not isinstance(text, str) or not 1 <= len(text) <= 24576:
             raise ValueError("text must contain 1..24576 characters")
         if not isinstance(negative_prompt, str) or len(negative_prompt) > 24576:
             raise ValueError("negative_prompt must contain at most 24576 characters")
 
-        def build(scratch: Path, run: Callable[..., None]) -> Path:
+        def build(scratch: Path, run: Callable[..., None], call: Callable[..., Any]) -> Path:
             spec = scratch / "spec.json"
             spec.write_text(json.dumps(dict(prompt=text, negative_prompt=negative_prompt,
                                            seed=seed, width=512, height=512, steps=35,
                                            guidance=8.0)), encoding="utf-8")
             result = scratch / "reference.png"
-            run([str(self._path("python")), str(self.source / "image_worker.py"),
-                 "--spec", str(spec), "--model", str(self._path("image_model")),
-                 "--output", str(result)])
+            call(["--spec", str(spec), "--output", str(result)])
             return result
 
-        return self._execute("image", output, seed, should_stop, build)
+        return self._execute("image", pipeline_id, output, seed, should_stop, build)
 
-    def generate_3d(self, image: Path, output: Path, *, seed: int,
+    def generate_3d(self, image: Path, output: Path, *, seed: int, pipeline_id: str,
                     should_stop: Stop = None) -> Path:
-        def build(scratch: Path, run: Callable[..., None]) -> Path:
+        """Reconstruct one object PNG with the pipeline selected for this host."""
+        spec = RECONSTRUCTIONS.get(pipeline_id)
+
+        def build(scratch: Path, run: Callable[..., None], call: Callable[..., Any]) -> Path:
             source = scratch / "input.png"
             source.write_bytes(_read_visual(Path(image), "image/png"))
             result = scratch / "mesh.glb"
-            seeded = Path(__file__).with_name("visual_workers") / "seed_worker.py"
-            run([str(self._path("python")), str(seeded), str(seed),
-                 str(self.source / "triposr_worker.py"),
-                 "--checkout", str(self._path("tripo_checkout")), "--model",
-                 str(self._path("tripo_model")), "--input", str(source), "--output", str(result)])
+            if spec is None:
+                seeded = WORKERS / "seed_worker.py"
+                run([str(self._path("python")), str(seeded), str(seed),
+                     str(self.source / "triposr_worker.py"),
+                     "--checkout", str(self._path("tripo_checkout")), "--model",
+                     str(self._path("tripo_model")), "--input", str(source),
+                     "--output", str(result)])
+                return result
+            call(["--input", str(source), "--output", str(result), "--seed", str(seed)])
+            data = _read_visual(result, "model/gltf-binary")
+            try:
+                mesh_contract.check_glb(data, pipeline_id=spec.pipeline_id)
+            except mesh_contract.ContractError as exc:
+                raise VisualError(f"Reconstruction broke the mesh contract: {exc}") from exc
             return result
 
-        return self._execute("image_to_3d", output, seed, should_stop, build)
+        return self._execute("image_to_3d", pipeline_id, output, seed, should_stop, build)
 
-    def animate_3d(self, mesh: Path, output: Path, *, seed: int,
+    def animate_3d(self, mesh: Path, output: Path, *, seed: int, pipeline_id: str,
                    should_stop: Stop = None) -> Path:
-        def build(scratch: Path, run: Callable[..., None]) -> Path:
+        def build(scratch: Path, run: Callable[..., None], call: Callable[..., Any]) -> Path:
             source = scratch / "input.glb"
-            source.write_bytes(_read_visual(Path(mesh), "model/gltf-binary"))
+            data = _read_visual(Path(mesh), "model/gltf-binary")
+            extras = _glb(data)["asset"].get("extras")
+            if isinstance(extras, dict) and extras.get("contract") == mesh_contract.CONTRACT:
+                # The rig/retarget chain is proven only on TripoSR's Z-up character
+                # output; a normalised scene-asset mesh would be rotated and mis-scaled.
+                raise VisualError("animate_3d requires a triposr:cuda character mesh, not "
+                                  f"a normalised scene asset from {extras.get('pipeline_id')}")
+            source.write_bytes(data)
             py = str(self._path("python"))
             rigged = scratch / "rigged.glb"
             run([py, str(self.source / "rig_worker.py"), "--checkout",
@@ -748,7 +1355,7 @@ class VisualBackend:
                 raise VisualError("Playback validation did not produce a report")
             return result
 
-        return self._execute("animate_3d", output, seed, should_stop, build)
+        return self._execute("animate_3d", pipeline_id, output, seed, should_stop, build)
 
     @staticmethod
     def _validate_animation(doc: dict[str, Any], names: list[str]) -> None:

@@ -1,9 +1,36 @@
 """Offline implementation of the new startup snapshot contract for boundary tests."""
 
+from concurrent.futures import Future
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
-from contextlib import nullcontext
 
 from orchestrator.config import OrchestratorConfig
+
+
+class FakeTicket:
+    """Admission ticket stand-in: records its release, like admission.Ticket."""
+
+    def __init__(self, role: str) -> None:
+        self.role = role
+        self.evicted: tuple[str, ...] = ()
+        self.released = False
+
+    def release(self) -> None:
+        self.released = True
+
+
+def ready_future() -> Future:
+    future: Future = Future()
+    future.set_result(None)
+    return future
+
+
+@contextmanager
+def admitted(ticket: FakeTicket):
+    try:
+        yield None
+    finally:
+        ticket.release()
 
 
 def facade(**overrides: object) -> SimpleNamespace:
@@ -15,5 +42,9 @@ def facade(**overrides: object) -> SimpleNamespace:
             "capabilities": lambda: {"capabilities": states, "provisioning": {}},
             "ensure_model": lambda modality: None,
             "request": lambda capability: nullcontext(),
+            "prepare": lambda capability: ready_future(),
+            "admit": lambda capability, reserve=(), protected=(), keep=(): FakeTicket(
+                capability),
+            "admitted": admitted,
             **overrides},
     )

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import runpy
+import shutil
 import socket
 import struct
 import sys
@@ -20,6 +21,8 @@ from orchestrator.pipelines import PipelineCatalog
 from orchestrator.probe import ProbeReport
 from orchestrator.resolution import ResolutionError
 from orchestrator.visual import VisualBackend, VisualCancelled, VisualError, validate_visual
+
+IMAGE, TRIPOSR, ANIMATION = "dreamshaper-8:cuda", "triposr:cuda", "unirig-retarget:cuda"
 
 
 @pytest.fixture(autouse=True)
@@ -66,9 +69,56 @@ def animated() -> bytes:
     }, image)
 
 
+class ForwardingResident:
+    """Resident-worker stand-in: each job runs the (patched) per-job ``_run_process``.
+
+    The forwarded command is the resident start command followed by the job argv, so
+    per-job fakes keep seeing ``--output`` etc.; the environment is the worker's own.
+    """
+
+    def __init__(self, command, *, cwd, env, scratch, log, **_):
+        self.command, self.cwd, self.env, self.scratch, self.log = (
+            list(command), cwd, env, scratch, log)
+        self.alive = True
+        self.jobs = 0
+        self.memory: dict = {}
+        self.load_seconds = 0.0
+        self.calls: list[list[str]] = []
+        self.seeds: list[int] = []
+
+    def call(self, argv, *, seed, tmp, timeout, should_stop=None):
+        self.calls.append(list(argv))
+        self.seeds.append(seed)
+        visual._run_process([*self.command, *argv], cwd=tmp, env=self.env, timeout=timeout,
+                            should_stop=should_stop)
+        self.jobs += 1
+        return {"event": "done", "ok": True, "healthy": True, "report": {"seconds": 1.0}}
+
+    def kill(self):
+        self.alive = False
+        shutil.rmtree(self.scratch, ignore_errors=True)
+
+
 @pytest.fixture
-def backend(tmp_path, monkeypatch):
-    """A full fake deployment, exercising real deployment checks except git execution."""
+def resident(monkeypatch):
+    """Patch resident worker start-up; returns every started stand-in in order."""
+    started: list[ForwardingResident] = []
+
+    def start(command, **kwargs):
+        worker = ForwardingResident(command, **kwargs)
+        started.append(worker)
+        return worker
+
+    monkeypatch.setattr(visual, "_start_resident", start)
+    return started
+
+
+@pytest.fixture
+def backend(tmp_path, monkeypatch, resident):
+    """A full fake deployment, exercising real deployment checks except git execution.
+
+    The image pipeline's resident worker is loaded, as its admission host would do.
+    """
     revision = "a" * 40
     config = {}
     for name in ("python", "blender", "image_model", "tripo_model", "tripo_checkout",
@@ -117,7 +167,11 @@ def backend(tmp_path, monkeypatch):
     (tmp_path / "animation_spec").write_text(json.dumps({"clips": clips}))
     monkeypatch.setattr(visual.subprocess, "check_output", lambda args, **kw:
                         revision if "rev-parse" in args else "")
-    return VisualBackend(config_path)
+    deployed = VisualBackend(config_path)
+    deployed.open_worker("image", IMAGE)
+    yield deployed
+    for pipeline in list(deployed.workers):
+        deployed.close_worker(pipeline)
 
 
 @pytest.fixture
@@ -127,7 +181,7 @@ def runner(monkeypatch):
     def run(command, **kwargs):
         calls.append((command, kwargs))
         output = Path(command[command.index("--output") + 1]) if "--output" in command else None
-        if any(name.endswith("image_worker.py") for name in command):
+        if any(name.endswith("dreamshaper_worker.py") for name in command):
             output.write_bytes(png())
         elif any(name.endswith(("triposr_worker.py", "rig_worker.py")) for name in command):
             output.write_bytes(glb())
@@ -242,18 +296,29 @@ def test_worker_network_guard_allows_only_loopback(monkeypatch):
 
 
 def test_availability_and_missing_deployment(backend, tmp_path):
-    assert all(item["available"] for item in backend.availability().values())
-    (tmp_path / "src/image_worker.py").unlink()
     state = backend.availability()
-    assert not state["image"]["available"]
-    assert state["image_to_3d"]["available"]
-    assert "image_worker.py" in state["image"]["reasons"][0]
-    assert not VisualBackend(tmp_path / "missing.json").availability()["image"]["available"]
+    assert all(state[name]["available"] for name in (IMAGE, TRIPOSR, ANIMATION))
+    # This fixture has no packaged-worker keys: only those backends are unavailable.
+    for packaged in ("triposg:cuda", "trellis-image-large:cuda"):
+        assert state[packaged] == {
+            "available": False, "reasons": ["Missing configured path: three_d_python"]}
+    (tmp_path / "image_model/text_encoder/model.fp16.safetensors").unlink()
+    state = backend.availability()
+    assert not state[IMAGE]["available"]
+    assert state[TRIPOSR]["available"]
+    assert "model.fp16.safetensors" in state[IMAGE]["reasons"][0]
+    assert not VisualBackend(tmp_path / "missing.json").availability()[IMAGE]["available"]
+
+
+def test_unknown_pipeline_for_stage_is_unavailable(backend):
+    assert not backend.pipeline_availability("image_to_3d", IMAGE)["available"]
+    assert not backend.pipeline_availability("image", TRIPOSR)["available"]
 
 
 def test_pinned_source_rejected(backend, monkeypatch):
     monkeypatch.setattr(visual.subprocess, "check_output", lambda *a, **kw: "dirty")
-    assert not backend.availability()["animate_3d"]["available"]
+    assert not backend.availability()[ANIMATION]["available"]
+    assert backend.pipeline_availability("animate_3d", ANIMATION, pins=False)["available"]
 
 
 @pytest.mark.parametrize("name", [
@@ -267,33 +332,45 @@ def test_animation_transitive_dependencies_required(backend, tmp_path, name, emp
     else:
         dependency.unlink()
     state = backend.availability()
-    assert not state["animate_3d"]["available"]
-    assert str(dependency) in state["animate_3d"]["reasons"][0]
-    assert state["image"]["available"] and state["image_to_3d"]["available"]
+    assert not state[ANIMATION]["available"]
+    assert str(dependency) in state[ANIMATION]["reasons"][0]
+    assert state[IMAGE]["available"] and state[TRIPOSR]["available"]
 
 
 def test_shippable_rejected(backend, runner, tmp_path):
     backend.shippable_only = True
-    assert not backend.availability()["image"]["available"]
+    assert not backend.availability()[IMAGE]["available"]
     with pytest.raises(VisualError, match="shippable_only"):
-        backend.generate_image("test", tmp_path / "out.png", seed=1)
+        backend.generate_image("test", tmp_path / "out.png", seed=1, pipeline_id=IMAGE)
     assert not runner
 
 
-def test_image_command_offline_and_cleanup(backend, runner, tmp_path):
-    out = tmp_path / "result.png"
-    assert backend.generate_image("hi; not shell", out, seed=42, negative_prompt="no") == out
-    validate_visual(out.read_bytes(), "image/png")
-    args, kwargs = runner[0]
-    assert args[0] == str(tmp_path / "python")
-    assert args[1] == str(tmp_path / "src/image_worker.py")
-    env = kwargs["env"]
+def test_image_resident_worker_offline_and_cleanup(backend, runner, resident, tmp_path):
+    worker, = resident
+    # Load-time command: the 0110 interpreter runs resident.py with the DreamShaper
+    # worker and only the model path; prompts never appear on a command line.
+    assert worker.command[0] == str(tmp_path / "python")
+    assert worker.command[1] == str(visual.WORKERS / "resident.py")
+    assert worker.command[2:] == [str(visual.WORKERS / "dreamshaper_worker.py"),
+                                  "--model", str(tmp_path / "image_model")]
+    env = worker.env
     assert env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
     assert env["HF_HOME"] == str(tmp_path / "hf_home")
     assert env["U2NET_HOME"] == str(tmp_path / "foreground_model")
-    assert "visual_workers" in env["PYTHONPATH"]
-    assert not kwargs["cwd"].exists()
+    assert env["PYTHONHASHSEED"] == "0" and "visual_workers" in env["PYTHONPATH"]
+    out = tmp_path / "result.png"
+    for seed in (42, 43):
+        assert backend.generate_image("hi; not shell", out, seed=seed, pipeline_id=IMAGE,
+                                      negative_prompt="no") == out
+        validate_visual(out.read_bytes(), "image/png")
+    assert len(resident) == 1 and worker.jobs == 2 and worker.seeds == [42, 43]
+    assert [argv[0::2] for argv in worker.calls] == [["--spec", "--output"]] * 2
+    assert all(not kwargs["cwd"].exists() for _, kwargs in runner)
     assert not list(tmp_path.glob(".visual-*"))
+    backend.close_worker(IMAGE)
+    assert not worker.alive and not worker.scratch.exists()
+    with pytest.raises(VisualError, match="not loaded"):
+        backend.generate_image("hi", out, seed=1, pipeline_id=IMAGE)
 
 
 @pytest.mark.parametrize("debug_enabled", [False, True])
@@ -329,7 +406,7 @@ def test_early_failure_diagnostics(
         expected_type = "PermissionError"
     before = set(tmp_path.rglob("*"))
     with pytest.raises((VisualError, OSError)) as caught:
-        backend.generate_3d(tmp_path / "unused.png", out, seed=42)
+        backend.generate_3d(tmp_path / "unused.png", out, seed=42, pipeline_id=TRIPOSR)
     if expected_type == "VisualError":
         assert isinstance(caught.value.__cause__, cause_type)
         assert "Visual stage unavailable" in str(caught.value)
@@ -340,8 +417,8 @@ def test_early_failure_diagnostics(
         assert "-image_to_3d-" in debug.name
         manifest_text = (debug / "manifest.json").read_text()
         assert json.loads(manifest_text) == {
-            "stage": "image_to_3d", "seed": 42, "status": "failed",
-            "error": {"type": expected_type}, "workers": 0,
+            "stage": "image_to_3d", "pipeline_id": TRIPOSR, "seed": 42, "status": "failed",
+            "error": {"type": expected_type}, "workers": 0, "resident": False, "report": {},
         }
         assert secret not in manifest_text
         assert set(debug.iterdir()) == {debug / "manifest.json"}
@@ -378,11 +455,11 @@ def test_debug_preserves_complete_scratch_and_safe_manifest(
 
     monkeypatch.setattr(visual, "_run_process", run)
     if outcome == "success":
-        backend.generate_image("prompt", out, seed=42)
+        backend.generate_image("prompt", out, seed=42, pipeline_id=IMAGE)
         assert out.read_bytes() == png()
     else:
         with pytest.raises((VisualError, ValueError, TimeoutError)):
-            backend.generate_image("prompt", out, seed=42)
+            backend.generate_image("prompt", out, seed=42, pipeline_id=IMAGE)
         assert out.read_bytes() == b"previous"
     debug, = root.iterdir()
     assert "-image-" in debug.name and debug.name[:8].isdigit()
@@ -403,8 +480,9 @@ def test_debug_preserves_complete_scratch_and_safe_manifest(
                  "invalid": "ValueError", "timeout": "TimeoutError"}[outcome]
     })
     assert "private-token" not in manifest_text
-    assert environments[0]["ECHOCRADLE_VISUAL_LOG"] == str(debug / "worker-001")
-    assert environments[0]["PYTHONUNBUFFERED"] == "1"
+    # The resident worker has one lifetime log; jobs never redirect it.
+    assert manifest["resident"] is True
+    assert "ECHOCRADLE_VISUAL_LOG" not in environments[0]
     assert all(not scratch.exists() for scratch in scratches)
     assert not list(tmp_path.glob(".visual-*"))
 
@@ -413,15 +491,15 @@ def test_debug_unique_stages_and_sequential_worker_logs(backend, runner, tmp_pat
     root = tmp_path / "debug"
     monkeypatch.setenv("ECHOCRADLE_VISUAL_DEBUG_DIR", str(root))
     for _ in range(2):
-        backend.generate_image("prompt", tmp_path / "image.png", seed=9)
+        backend.generate_image("prompt", tmp_path / "image.png", seed=9, pipeline_id=IMAGE)
     mesh = tmp_path / "mesh.glb"
     mesh.write_bytes(glb())
-    backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9)
-    assert len(list(root.iterdir())) == 3
-    logs = [kwargs["env"]["ECHOCRADLE_VISUAL_LOG"] for _, kwargs in runner]
+    backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
+    assert len(list(root.glob("*-image-*"))) == 2 and len(list(root.glob("*-animate_3d-*"))) == 1
+    logs = [kwargs["env"]["ECHOCRADLE_VISUAL_LOG"] for _, kwargs in runner[2:]]
     assert len(set(logs)) == len(logs)
     animation = next(root.glob("*-animate_3d-*"))
-    assert logs[2:] == [str(animation / f"worker-{index:03d}") for index in range(1, 10)]
+    assert logs == [str(animation / f"worker-{index:03d}") for index in range(1, 10)]
     assert (animation / "scratch" / "input.glb").is_file()
     assert not list(tmp_path.glob(".visual-*"))
 
@@ -429,7 +507,7 @@ def test_debug_unique_stages_and_sequential_worker_logs(backend, runner, tmp_pat
 def test_no_debug_ignores_inherited_worker_log(backend, runner, tmp_path, monkeypatch):
     log = tmp_path / "untrusted-log"
     monkeypatch.setenv("ECHOCRADLE_VISUAL_LOG", str(log))
-    backend.generate_image("prompt", tmp_path / "image.png", seed=9)
+    backend.generate_image("prompt", tmp_path / "image.png", seed=9, pipeline_id=IMAGE)
     assert "ECHOCRADLE_VISUAL_LOG" not in runner[0][1]["env"]
     assert not list(tmp_path.glob("*.log"))
 
@@ -455,9 +533,9 @@ def test_real_cpu_worker_stdout_stderr_preserved(tmp_path, exit_code):
 
 
 def test_independent_handoff_full_animation(backend, runner, tmp_path):
-    image = backend.generate_image("human", tmp_path / "image.png", seed=9)
-    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9)
-    asset = backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9)
+    image = backend.generate_image("human", tmp_path / "image.png", seed=9, pipeline_id=IMAGE)
+    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9, pipeline_id=TRIPOSR)
+    asset = backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
     validate_visual(asset.read_bytes(), "model/gltf-binary")
     assert len(runner) == 11  # image, reconstruction, rig, prep, 5 motions, retarget, playback
     commands = [args for args, _ in runner]
@@ -473,17 +551,17 @@ def test_inputs_validated_before_native_import(backend, runner, tmp_path):
     source = tmp_path / "bad.png"
     source.write_bytes(b"bad")
     with pytest.raises(ValueError):
-        backend.generate_3d(source, tmp_path / "mesh.glb", seed=0)
+        backend.generate_3d(source, tmp_path / "mesh.glb", seed=0, pipeline_id=TRIPOSR)
     source.write_bytes(glb({"asset": {"version": "2.0"}, "images": [{"uri": "https://x"}]}))
     with pytest.raises(ValueError):
-        backend.animate_3d(source, tmp_path / "anim.glb", seed=0)
+        backend.animate_3d(source, tmp_path / "anim.glb", seed=0, pipeline_id=ANIMATION)
     assert not runner
 
 
 @pytest.mark.parametrize("seed", [True, -1, 2 ** 32, 1.0])
 def test_bad_seed(backend, runner, tmp_path, seed):
     with pytest.raises(ValueError, match="seed"):
-        backend.generate_image("hi", tmp_path / "out", seed=seed)
+        backend.generate_image("hi", tmp_path / "out", seed=seed, pipeline_id=IMAGE)
     assert not runner
 
 
@@ -498,7 +576,7 @@ def test_failure_and_late_cancellation_preserve_output(backend, tmp_path, monkey
 
     monkeypatch.setattr(visual, "_run_process", fail)
     with pytest.raises(VisualError):
-        backend.generate_image("test", out, seed=0)
+        backend.generate_image("test", out, seed=0, pipeline_id=IMAGE)
     assert out.read_bytes() == b"previous"
 
     def finish(command, **kwargs):
@@ -508,7 +586,8 @@ def test_failure_and_late_cancellation_preserve_output(backend, tmp_path, monkey
 
     monkeypatch.setattr(visual, "_run_process", finish)
     with pytest.raises(VisualCancelled):
-        backend.generate_image("test", out, seed=0, should_stop=lambda: cancelled)
+        backend.generate_image("test", out, seed=0, pipeline_id=IMAGE,
+                               should_stop=lambda: cancelled)
     assert out.read_bytes() == b"previous"
     assert not list(tmp_path.glob(".visual-*"))
 
@@ -520,7 +599,7 @@ def test_timeout_budget_and_bad_output(backend, tmp_path, monkeypatch):
 
     monkeypatch.setattr(visual, "_run_process", run)
     with pytest.raises(ValueError):
-        backend.generate_image("test", tmp_path / "out", seed=0)
+        backend.generate_image("test", tmp_path / "out", seed=0, pipeline_id=IMAGE)
     assert not (tmp_path / "out").exists()
 
 
@@ -534,7 +613,7 @@ def test_stage_deadline_no_publication(backend, tmp_path, monkeypatch):
 
     monkeypatch.setattr(visual, "_run_process", run)
     with pytest.raises(TimeoutError):
-        backend.generate_image("test", tmp_path / "out", seed=0)
+        backend.generate_image("test", tmp_path / "out", seed=0, pipeline_id=IMAGE)
     assert not (tmp_path / "out").exists()
     assert not list(tmp_path.glob(".visual-*"))
 
@@ -549,12 +628,12 @@ def test_server_owned_image_and_motion_specs(backend, tmp_path, monkeypatch, run
         original(command, **kwargs)
 
     monkeypatch.setattr(visual, "_run_process", capture)
-    image = backend.generate_image("custom prompt", tmp_path / "im.png", seed=42,
+    image = backend.generate_image("custom prompt", tmp_path / "im.png", seed=42, pipeline_id=IMAGE,
                                    negative_prompt="custom negative")
     assert specs[0] == dict(prompt="custom prompt", negative_prompt="custom negative", seed=42,
                             width=512, height=512, steps=35, guidance=8.0)
-    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=42)
-    backend.animate_3d(mesh, tmp_path / "anim.glb", seed=42)
+    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=42, pipeline_id=TRIPOSR)
+    backend.animate_3d(mesh, tmp_path / "anim.glb", seed=42, pipeline_id=ANIMATION)
     assert [item["seed"] for item in specs if "frames" in item] == [42, 43, 44, 45, 46]
 
 
@@ -570,7 +649,7 @@ def test_motion_failure_cleans_scratch_and_never_publishes(backend, tmp_path, mo
 
     monkeypatch.setattr(visual, "_run_process", run)
     with pytest.raises(VisualCancelled):
-        backend.animate_3d(mesh, tmp_path / "anim.glb", seed=0)
+        backend.animate_3d(mesh, tmp_path / "anim.glb", seed=0, pipeline_id=ANIMATION)
     assert mesh.is_file()
     assert not (tmp_path / "anim.glb").exists()
     assert not list(tmp_path.glob(".visual-*"))

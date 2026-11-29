@@ -21,10 +21,10 @@ from orchestrator.visual_deployment import (
 from test_resolution import config, hardware, pipeline
 
 
-def visual_pipeline(role: str):
+def visual_pipeline(role: str, pipeline_id: str | None = None):
     entry = pipeline(f"visual:{role}", role, vram=6, ram=4)
-    return replace(entry, id=VISUAL_PIPELINES[role], model_ids=(), resident_vram_gib=0,
-                   resident_ram_gib=0)
+    return replace(entry, id=pipeline_id or VISUAL_PIPELINES[role][0], model_ids=(),
+                   resident_vram_gib=0, resident_ram_gib=0)
 
 
 @pytest.fixture
@@ -32,14 +32,12 @@ def visual_factory(tmp_path, monkeypatch):
     instances, stores = [], []
 
     def create(*, roles=tuple(VISUAL_STAGES), available=True, text=False,
-               snapshot=None, assets=None, backend=None):
+               snapshot=None, assets=None, backend=None, pipelines=None):
         backend = backend or Mock(config_path=tmp_path / "visual.json")
-        backend.availability.return_value = {
-            stage: {"available": available, "reasons": [] if available else ["Missing cache"]}
-            for stage in VISUAL_STAGES.values()
-        }
+        backend.pipeline_availability.return_value = {
+            "available": available, "reasons": [] if available else ["Missing cache"]}
         monkeypatch.setattr("orchestrator.orchestrator.visual_backend", lambda path: backend)
-        entries = [visual_pipeline(role) for role in roles]
+        entries = [visual_pipeline(role, (pipelines or {}).get(role)) for role in roles]
         catalog = Catalog([])
         hosts = None
         if text:
@@ -105,7 +103,7 @@ def test_missing_deployment_is_unavailable_and_never_created(tmp_path):
 
 def test_virtual_host_tracks_selection_not_native_residency(tmp_path):
     backend = Mock(config_path=tmp_path / "visual.json")
-    backend.availability.return_value = {"image": {"available": True, "reasons": []}}
+    backend.pipeline_availability.return_value = {"available": True, "reasons": []}
     host = VisualHost("dreamshaper-8:cuda", "image", backend)
     assert host.loaded_model_id is None
     host.load()
@@ -133,7 +131,8 @@ def test_all_visual_calls_own_admission_and_job_leases(visual_factory, tmp_path,
 
     def infer(*args, **kwargs):
         assert mo._admission._active == {role: 1}
-        assert mo._hosts[role].loaded_model_id == VISUAL_PIPELINES[role]
+        assert mo._hosts[role].loaded_model_id == VISUAL_PIPELINES[role][0]
+        assert kwargs["pipeline_id"] == VISUAL_PIPELINES[role][0]
         assert any(item["kind"] == "job"
                for item in mo.storage.snapshot()["leases"].values())
         assert kwargs["seed"] == 123
@@ -146,18 +145,48 @@ def test_all_visual_calls_own_admission_and_job_leases(visual_factory, tmp_path,
     mo.store.ensure.assert_not_called()
 
 
-def test_resident_visual_unloads_text_then_text_lazily_reloads(visual_factory, tmp_path):
+@pytest.mark.parametrize("pipeline_id", ["triposr:cuda", "triposg:cuda"])
+def test_image_to_3d_dispatches_the_resolved_pipeline(visual_factory, tmp_path, pipeline_id):
+    mo, backend = visual_factory(roles=("image_to_3d",),
+                                 pipelines={"image_to_3d": pipeline_id})
+    mo.generate_3d(tmp_path / "input.png", tmp_path / "mesh.glb", seed=5)
+    backend.pipeline_availability.assert_called_with("image_to_3d", pipeline_id)
+    _, kwargs = backend.generate_3d.call_args
+    assert kwargs == {"seed": 5, "should_stop": None, "pipeline_id": pipeline_id}
+
+
+def test_visual_keeps_idle_text_loaded_when_both_fit(visual_factory, tmp_path):
+    # Text (2 GiB) and the image stage (6 GiB) fit the 32 GiB fixture together:
+    # the former unconditional "release text before visual" is gone.
     mo, backend = visual_factory(roles=("image",), text=True)
-    assert mo.resolved.effective_residency == "resident"
     mo.ensure_model("agentic")
+    backend.generate_image.side_effect = lambda *a, **k: tmp_path / "output.png"
+    mo.generate_image("prompt", tmp_path / "output.png", seed=1)
+    assert mo.text.loaded_model_id == "text-fixture"
+    mo.ensure_model("agentic")
+    assert mo.text.load.call_count == 1 and mo.text.unload.call_count == 0
+
+
+def test_visual_evicts_idle_text_only_under_memory_pressure(visual_factory, tmp_path):
+    now = [hardware(32)]
+    mo, backend = visual_factory(roles=("image",), text=True, snapshot=lambda: now[0])
+    mo.ensure_model("agentic")
+    # Live free memory with the text model resident no longer fits the image peak.
+    now[0] = hardware(5)
 
     def infer(*args, **kwargs):
         assert mo.text.loaded_model_id is None
         assert "agentic" not in mo._admission._leases
         return tmp_path / "output.png"
 
+    def unload():
+        mo.text.loaded_model_id = None
+        now[0] = hardware(32)
+
+    mo.text.unload.side_effect = unload
     backend.generate_image.side_effect = infer
     mo.generate_image("prompt", tmp_path / "output.png", seed=1)
+    assert mo._admission.evictions == ["agentic"]
     mo.ensure_model("agentic")
     assert mo.text.load.call_count == 2
 
@@ -185,7 +214,7 @@ def test_cancellation_before_request_skips_dependency_checks(visual_factory, tmp
     mo, backend = visual_factory()
     with pytest.raises(VisualCancelled):
         mo.generate_image("prompt", tmp_path / "output", seed=1, should_stop=lambda: True)
-    backend.availability.assert_not_called()
+    backend.pipeline_availability.assert_not_called()
 
 
 def test_worker_exception_releases_admission(visual_factory, tmp_path):
@@ -196,59 +225,46 @@ def test_worker_exception_releases_admission(visual_factory, tmp_path):
     assert not mo._admission._active
 
 
-def test_visual_stages_share_the_gpu_lane(visual_factory, tmp_path):
-    mo, backend = visual_factory()
-    entered, attempted, release = threading.Event(), threading.Event(), threading.Event()
-    errors = []
+@pytest.mark.parametrize("vram,overlap", [(32, True), (8, False)])
+def test_visual_stages_overlap_only_when_memory_fits(visual_factory, tmp_path, vram, overlap):
+    mo, backend = visual_factory(snapshot=lambda: hardware(vram))
+    entered, release = threading.Event(), threading.Event()
+    outcome: list = []
 
     def image(*args, **kwargs):
         entered.set()
         assert release.wait(5)
         return tmp_path / "image.png"
 
-    def run(method):
-        try:
-            if method == "generate_3d":
-                attempted.set()
-            getattr(mo, method)("input", tmp_path / method, seed=1)
-        except BaseException as error:
-            errors.append(error)
-
     backend.generate_image.side_effect = image
-    first = threading.Thread(target=run, args=("generate_image",))
-    second = threading.Thread(target=run, args=("generate_3d",))
+    first = threading.Thread(target=lambda: mo.generate_image("x", tmp_path / "i", seed=1))
     first.start()
     try:
         assert entered.wait(3)
-        second.start()
-        assert attempted.wait(3)
-        backend.generate_3d.assert_not_called()
+        try:
+            mo.generate_3d(tmp_path / "input.png", tmp_path / "mesh.glb", seed=1)
+            outcome.append("ran")
+        except AdmissionError as error:
+            outcome.append(error.code)
     finally:
         release.set()
         first.join(5)
-        if second.ident is not None:
-            second.join(5)
-    assert not first.is_alive() and not second.is_alive()
-    assert not errors
-    backend.generate_3d.assert_called_once()
+    assert not first.is_alive()
+    # Different stages run side by side when both peaks fit; otherwise a direct
+    # caller is refused (the service scheduler would keep the job waiting instead).
+    assert outcome == (["ran"] if overlap else ["INSUFFICIENT_RESOURCES"])
+    assert backend.generate_3d.call_count == (1 if overlap else 0)
+    assert not mo._admission._active
 
 
-def test_external_text_server_cannot_pretend_to_release_gpu(visual_factory, tmp_path):
-    mo, backend = visual_factory(text=True)
-    mo.text.base_url = "http://127.0.0.1:1234"
-    with pytest.raises(AdmissionError) as error:
-        mo.generate_image("prompt", tmp_path / "output", seed=1)
-    assert error.value.code == "UNLOAD_FAILED"
-    backend.generate_image.assert_not_called()
-
-
-def test_active_nested_text_cannot_be_unloaded_for_visual(visual_factory, tmp_path):
-    mo, backend = visual_factory(text=True)
+def test_active_text_is_never_evicted_for_visual(visual_factory, tmp_path):
+    mo, backend = visual_factory(text=True, snapshot=lambda: hardware(5))
     with mo.request("agentic"):
         with pytest.raises(AdmissionError) as error:
             mo.generate_image("prompt", tmp_path / "output", seed=1)
-        assert error.value.code == "CONCURRENCY_NOT_SUPPORTED"
+        assert error.value.code == "INSUFFICIENT_RESOURCES"
         assert mo.text.loaded_model_id == "text-fixture"
+        mo.text.unload.assert_not_called()
     backend.generate_image.assert_not_called()
 
 
@@ -268,7 +284,7 @@ def test_service_visual_snapshot_never_probes_backend(visual_factory):
         states = runtime.visual_availability()
         assert set(states) == {"image", "image_to_3d", "animate_3d"}
         assert all(state["cached_only"] and not state["warm"] for state in states.values())
-        backend.availability.assert_not_called()
+        backend.pipeline_availability.assert_not_called()
     finally:
         for executor in runtime.executors.values():
             executor.shutdown()
@@ -280,4 +296,4 @@ def test_disabled_visual_has_no_backend_or_host(visual_factory, tmp_path):
     with pytest.raises(AdmissionError) as error:
         mo.generate_image("prompt", tmp_path / "output", seed=1)
     assert error.value.code == "UNSUPPORTED_CAPABILITY"
-    backend.availability.assert_not_called()
+    backend.pipeline_availability.assert_not_called()

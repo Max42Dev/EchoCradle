@@ -560,27 +560,23 @@ def test_cpu_selection_applies_zero_offload_and_managed_only_binary(monkeypatch,
 
 
 @pytest.mark.parametrize("residency", ["resident", "staged"])
-def test_gpu_lane_owned_until_generator_close(factory, residency):
+def test_admission_owned_until_generator_close(factory, residency):
     mo = factory(settings=config(resources={"residency": residency}))
     mo.text.stream_chat.return_value = iter(["first", "second"])
     stream = mo.stream_chat([])
-    next(stream)
-    acquired = []
-    def try_lock():
-        success = mo.gpu_lock.acquire(blocking=False)
-        acquired.append(success)
-        if success:
-            mo.gpu_lock.release()
-
-    worker = threading.Thread(target=try_lock)
-    worker.start()
-    worker.join(2)
-    assert acquired == [False]
-    stream.close()
-    worker = threading.Thread(target=try_lock)
-    worker.start()
-    worker.join(2)
-    assert acquired == [False, True]
+    try:
+        next(stream)
+        assert mo._admission._active == {"agentic": 1}
+        # The lane belongs to the generator: another thread cannot enter the role.
+        entered = []
+        worker = threading.Thread(target=lambda: entered.append(
+            mo._admission._lanes["agentic"].acquire(timeout=0.2)))
+        worker.start()
+        worker.join(2)
+        assert entered == [False]
+    finally:
+        stream.close()
+    assert not mo._admission._active
 
 
 def test_failed_memory_retry_releases_failed_load_lease(factory):

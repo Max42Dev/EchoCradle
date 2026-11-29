@@ -357,11 +357,16 @@ class PipelineCatalog:
                 warnings.insert(0, f"Flagged for removal (not open source): {model.removal_flag}")
             for device in (("cuda",) if text else ("cpu",)):
                 cuda_ram = min(model.ram_gb, 2.0) if text and device == "cuda" else model.ram_gb
+                # llama.cpp allocates weights, KV cache and compute buffers when the
+                # server starts; a request allocates no further device memory (L4,
+                # 2026-11-29, granite-4.2-8b q4km ctx 4096: 6.3 GiB resident, +2 MiB
+                # during a 200-token chat). Resident therefore equals the peak.
+                cuda_resident = model.vram_gb if text and device == "cuda" else None
                 entries.append(PipelineDescriptor(
                     id=f"{model.id}:{device}", capability=capability,
                     model_ids=(model.id,), asset_ids=assets,
                     peak_vram_gib=model.vram_gb if device == "cuda" else 0.0,
-                    resident_vram_gib=None, peak_ram_gib=cuda_ram,
+                    resident_vram_gib=cuda_resident, peak_ram_gib=cuda_ram,
                     quality=model.quality, devices=(device,),
                     adapter="llama.cpp" if text else "sherpa-onnx",
                     stack_complete=False, audit_warnings=tuple(dict.fromkeys(warnings)),
@@ -373,31 +378,65 @@ class PipelineCatalog:
                     adapter_options={"n_gpu_layers": 0 if device == "cpu" else 99} if text else {},
                     label=f"{model.family} / {model.id} ({device})",
                 ))
-        # Discover trusted local metadata only. Never construct a backend/host or
-        # claim that these cached-only stacks can be automatically installed.
-        from .visual_deployment import VISUAL_PIPELINES, visual_config_path
+        # Discover trusted local metadata only. Never construct a host or claim that
+        # these cached-only stacks can be automatically installed. image_to_3d rows
+        # get key/file/snapshot checks (no git) so an incomplete backend is excluded
+        # and can never outrank the placeholder; pins are re-verified per job.
+        from .visual import DREAMSHAPER, DREAMSHAPER_PROFILE, RECONSTRUCTIONS
+        from .visual_deployment import (VISUAL_PIPELINES, deployment_reasons, visual_backend,
+                                        visual_config_path)
         from .visual_placeholder import PLACEHOLDER_PIPELINES
 
         deployment = visual_config_path()
-        for capability, peak_vram, peak_ram in (
-            ("image", 6.0, 4.0), ("image_to_3d", 6.0, 4.0), ("animation", 10.0, 6.0),
-        ):
-            warnings = [
-                "Visual full-stack distribution audit is incomplete; no approval is recorded",
-                "Resource profiles are provisional; full-pipeline peak costs unmeasured",
-                "Cached-only visual workers; automatic visual provisioning is unavailable",
-            ]
-            if not deployment.is_file():
-                warnings.append("Cached visual deployment configuration is missing")
-            entries.append(PipelineDescriptor(
-                id=VISUAL_PIPELINES[capability], capability=capability,
-                model_ids=(), asset_ids=(f"visual:{capability}",),
-                peak_vram_gib=peak_vram, resident_vram_gib=0.0, peak_ram_gib=peak_ram,
-                quality=1.0, adapter="visual-worker", audit_warnings=tuple(warnings),
-                workload_limits={"resource_profile": "provisional, unmeasured"},
-                adapter_options={"deployment_config": str(deployment)},
-                label=f"{VISUAL_PIPELINES[capability]} (cached visual worker)",
-            ))
+        deployed = visual_backend(deployment)  # Reads JSON only; one per catalog.
+        legacy = {"image_to_3d": (6.0, 4.0), "animation": (10.0, 6.0)}
+        for capability in ("image", "image_to_3d", "animation"):
+            for pipeline_id in VISUAL_PIPELINES[capability]:
+                spec = RECONSTRUCTIONS.get(pipeline_id)
+                warnings = [
+                    "Visual full-stack distribution audit is incomplete; no approval is recorded",
+                    "Cached-only visual workers; automatic visual provisioning is unavailable",
+                ]
+                resident_vram, resident_ram = 0.0, None
+                if pipeline_id == DREAMSHAPER:
+                    peak_vram = DREAMSHAPER_PROFILE["peak_vram_gib"]
+                    peak_ram = DREAMSHAPER_PROFILE["peak_ram_gib"]
+                    resident_vram = DREAMSHAPER_PROFILE["resident_vram_gib"]
+                    resident_ram = DREAMSHAPER_PROFILE["resident_ram_gib"]
+                    quality, profile = 1.0, "measured resident worker + headroom (0113)"
+                    label = f"{pipeline_id} (resident visual worker)"
+                elif spec is None:
+                    peak_vram, peak_ram = legacy[capability]
+                    quality, profile = 1.0, "provisional, unmeasured"
+                    warnings.insert(1, "Resource profiles are provisional; "
+                                       "full-pipeline peak costs unmeasured")
+                    label = f"{pipeline_id} (cached visual worker)"
+                else:
+                    peak_vram, peak_ram = spec.peak_vram_gib, spec.peak_ram_gib
+                    resident_vram, resident_ram = spec.resident_vram_gib, spec.resident_ram_gib
+                    quality = spec.quality
+                    profile = "measured resident worker + headroom (0113)"
+                    warnings.insert(1, "Non-commercial or unaudited licence terms may apply; "
+                                       "local free-game use only")
+                    label = f"{pipeline_id} ({spec.label})"
+                if not deployment.is_file():
+                    warnings.append("Cached visual deployment configuration is missing")
+                exclusions: tuple[str, ...] = ()
+                if capability == "image_to_3d":
+                    exclusions = tuple(f"Cached deployment incomplete: {reason}"
+                                       for reason in deployment_reasons(
+                                           deployed, capability, pipeline_id))
+                entries.append(PipelineDescriptor(
+                    id=pipeline_id, capability=capability,
+                    model_ids=(), asset_ids=(f"visual:{capability}",),
+                    peak_vram_gib=peak_vram, resident_vram_gib=resident_vram,
+                    peak_ram_gib=peak_ram, resident_ram_gib=resident_ram,
+                    quality=quality, adapter="visual-worker", audit_warnings=tuple(warnings),
+                    exclusion_reasons=exclusions,
+                    workload_limits={"resource_profile": profile},
+                    adapter_options={"deployment_config": str(deployment)},
+                    label=label,
+                ))
             entries.append(PipelineDescriptor(
                 id=PLACEHOLDER_PIPELINES[capability], capability=capability,
                 model_ids=(), asset_ids=(f"placeholder:{capability}",),

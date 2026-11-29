@@ -133,7 +133,7 @@ def test_resolved_disabled_visual_routes_do_not_consume_inputs(monkeypatch, tmp_
                                          headers={"Authorization": "Bearer test-token"}) as client:
                 assert (await client.get("/v1/health/ready")).status_code == 200
                 for kind in ("image", "image_to_3d", "animate_3d"):
-                    spec = {"kind": kind, "seed": 0}
+                    spec = {"kind": kind, "priority": "blocking", "seed": 0}
                     spec.update({"text": "portrait"} if kind == "image" else {
                         "input_artifact_id": str(uuid4())})
                     response = await client.post("/v1/jobs", json=spec)

@@ -16,7 +16,7 @@ from orchestrator.service_protocol import (
     JSON_LIMIT, JobSpec, ServiceError, decode, decode_value, encode, session_spec,
 )
 from orchestrator.tools import ToolCall, ToolSpec
-from service_fakes import facade
+from service_fakes import FakeTicket, facade
 
 
 DECLARATION = ToolSpec("lookup", "Local lookup", {
@@ -62,9 +62,9 @@ def test_inference_accepts_admitted_schema_roots(schema: dict, output: str) -> N
     service.facade = facade(text=SimpleNamespace(loaded_model_id="offline",
         _post=lambda *args: {"tokens": [1]}, stream_chat=lambda *args, **kwargs: iter([output]),
     ))
-    job = service.submit(JobSpec.parse({"kind": "text", "text": "test", "json_schema": schema}))
+    job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "json_schema": schema}))
     try:
-        assert service.infer(job) == {"text": output, "calls": []}
+        assert service.infer(job, FakeTicket("agentic")) == {"text": output, "calls": []}
     finally:
         dispose(service)
 
@@ -72,13 +72,13 @@ def test_inference_accepts_admitted_schema_roots(schema: dict, output: str) -> N
 @pytest.mark.parametrize("temperature", [10**400, -(10**400), float("inf"), float("nan"), True])
 def test_numeric_validation_is_public(temperature: object) -> None:
     with pytest.raises(ServiceError) as caught:
-        JobSpec.parse({"kind": "text", "text": "test", "temperature": temperature})
+        JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "temperature": temperature})
     assert caught.value.code == "INVALID_SPEC"
 
 
 def test_removed_options_and_schema_tools_rejected_before_socket_check() -> None:
     with pytest.raises(ServiceError) as caught:
-        JobSpec.parse({"kind": "dialogue", "text": "test"})
+        JobSpec.parse({"kind": "dialogue", "priority": "interactive", "text": "test"})
     assert caught.value.code == "UNSUPPORTED_KIND"
     with pytest.raises(ServiceError):
         session_spec({"delivery_mode": "text"})
@@ -89,7 +89,7 @@ def test_removed_options_and_schema_tools_rejected_before_socket_check() -> None
         assert "dialogue" not in service.capabilities()["kinds"]
         with pytest.raises(ServiceError) as caught:
             service.submit(JobSpec.parse({
-                "kind": "text", "text": "test", "session_id": sid,
+                "kind": "text", "priority": "interactive", "text": "test", "session_id": sid,
                 "json_schema": {"type": "object"},
             }))
         assert caught.value.code == "INVALID_SPEC"
@@ -137,12 +137,12 @@ def test_http_errors_and_canonical_snapshots() -> None:
                     if status == 429:
                         assert response.headers["retry-after"] == "3"
                 response = await client.post("/v1/jobs", json={
-                    "kind": "text", "text": "test", "temperature": 10**400,
+                    "kind": "text", "priority": "interactive", "text": "test", "temperature": 10**400,
                 })
                 assert response.status_code == 422
                 assert response.json()["error"]["code"] == "INVALID_SPEC"
                 submitted = (await client.post("/v1/jobs", json={
-                    "kind": "text", "text": "test", "idempotency_key": "one",
+                    "kind": "text", "priority": "interactive", "text": "test", "idempotency_key": "one",
                 })).json()
                 job_id = submitted["job_id"]
                 assert submitted == (await client.get(f"/v1/jobs/{job_id}")).json()
@@ -152,7 +152,7 @@ def test_http_errors_and_canonical_snapshots() -> None:
                 assert cancelled == (await client.get(f"/v1/jobs/{job_id}")).json()
                 assert cancelled == (await client.post(f"/v1/jobs/{job_id}/cancel")).json()
                 replay = (await client.post("/v1/jobs", json={
-                    "kind": "text", "text": "test", "idempotency_key": "one",
+                    "kind": "text", "priority": "interactive", "text": "test", "idempotency_key": "one",
                 })).json()
                 assert replay == cancelled
                 session = (await client.post("/v1/sessions", json={})).json()
@@ -168,7 +168,7 @@ def test_complete_snapshot_and_event_budgets() -> None:
     sid = str(uuid4())
     session = _Session(sid, [])
     service.sessions[sid] = session
-    job = service.submit(JobSpec.parse({"kind": "text", "text": "test", "session_id": sid}))
+    job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "session_id": sid}))
     try:
         result = {"text": "🙂" * 16_384}
         with pytest.raises(ServiceError):
@@ -194,7 +194,7 @@ def test_tool_records_preserve_real_host_order_and_model_ids() -> None:
     from orchestrator.service import _Job
 
     job = _Job(str(uuid4()), JobSpec.parse({
-        "kind": "text", "text": "test", "session_id": sid,
+        "kind": "text", "priority": "interactive", "text": "test", "session_id": sid,
     }), "offline", float("inf"))
 
     def chat(messages: list, registry: _RemoteRegistry, **kwargs: object) -> tuple:
@@ -229,7 +229,7 @@ def test_remote_dispatch_is_distinct_and_unknown_until_result(ending: str) -> No
         connection = _Connection(service, session, None)
         connection.accepted = True
         session.connection = connection
-        job = service.submit(JobSpec.parse({"kind": "text", "text": "test", "session_id": sid}))
+        job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "session_id": sid}))
         record = {"dispatch_id": None, "outcome": "rejected", "result_delivered": False}
         if ending == "emit_failure":
             async def fail_emit(*args: object) -> None:
@@ -308,7 +308,7 @@ def test_real_host_reports_delivery_only_on_continuation_response(ending: str) -
     sid = str(uuid4())
     service.sessions[sid] = _Session(sid, [DECLARATION])
     job = _Job(str(uuid4()), JobSpec.parse({
-        "kind": "text", "text": "test", "session_id": sid,
+        "kind": "text", "priority": "interactive", "text": "test", "session_id": sid,
     }), "offline", float("inf"))
     host = TextHost(base_url="http://offline")
     host._model = SimpleNamespace(descriptor=SimpleNamespace(id="offline", params={}))

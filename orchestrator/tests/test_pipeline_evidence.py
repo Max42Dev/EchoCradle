@@ -33,7 +33,9 @@ def test_primary_license_approval_does_not_approve_native_stack() -> None:
         assert not pipeline.stack_complete
         assert pipeline.eligible
         assert not pipeline.distribution_eligible
-        assert pipeline.resident_vram_gib is None
+        # llama.cpp preallocates its device memory: resident equals the peak.
+        assert pipeline.resident_vram_gib == (pipeline.peak_vram_gib
+                                              if device == "cuda" else None)
         assert "unmeasured" in pipeline.workload_limits["resource_profile"]
     assert all(p.eligible for p in catalog)
     assert not any(p.distribution_eligible for p in catalog)
