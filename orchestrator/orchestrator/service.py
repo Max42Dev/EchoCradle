@@ -35,7 +35,7 @@ import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -1041,6 +1041,26 @@ class _Runtime:
         encode(snapshot)
         return snapshot
 
+    def raise_batch_priority(self, batch: _Batch, priority: str) -> None:
+        """Raise every unfinished job of the batch to ``priority`` (never lowers)."""
+        if priority not in PRIORITIES:
+            raise ServiceError("INVALID_SPEC", "Priority must be interactive, blocking or "
+                                               "background.")
+        scheduler = self._new_scheduler()
+        for identifier in batch.job_ids:
+            job = self.jobs.get(identifier)
+            if job is None or job.state in TERMINAL:
+                continue
+            if PRIORITIES.index(priority) < PRIORITIES.index(job.spec.priority):
+                scheduler.raise_priority(job.id, priority)
+                job.spec = replace(job.spec, priority=priority)
+                job.revision += 1
+
+    def hold_interactive(self, hold_ms: int) -> float:
+        """Interactive session signal (see ``Scheduler.hold_interactive``)."""
+        self._new_scheduler().hold_interactive(hold_ms / 1000.0)
+        return self._new_scheduler().interactive_hold_remaining
+
     def cancel_batch(self, batch: _Batch) -> None:
         for identifier in batch.job_ids:
             job = self.jobs.get(identifier)
@@ -1718,6 +1738,24 @@ def create_app(
         batch = get_batch(batch_id)
         runtime.cancel_batch(batch)
         return runtime.batch_snapshot(batch)
+
+    @app.post("/v1/batches/{batch_id}/priority")
+    async def raise_batch_priority(batch_id: str, request: Request) -> dict[str, Any]:
+        data = await body(request)
+        fields(data, {"priority"}, {"priority"})
+        batch = get_batch(batch_id)
+        runtime.raise_batch_priority(batch, data["priority"])
+        return runtime.batch_snapshot(batch)
+
+    @app.post("/v1/control/interactive-hold")
+    async def interactive_hold(request: Request) -> dict[str, Any]:
+        data = await body(request)
+        fields(data, {"hold_ms"}, {"hold_ms"})
+        hold = data["hold_ms"]
+        if isinstance(hold, bool) or not isinstance(hold, int) or not 0 <= hold <= 600_000:
+            raise ServiceError("INVALID_SPEC", "hold_ms must be an integer 0..600000.")
+        remaining = runtime.hold_interactive(hold)
+        return {**await live(), "hold_ms": int(round(remaining * 1000))}
 
     @app.get("/v1/jobs/{job_id}")
     async def get_job(job_id: str) -> dict[str, Any]:

@@ -21,6 +21,13 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
   a *blocking* job ignores the reservation at once and a *background* job after
   ``idle_seconds`` without interactive work. Interactive models evicted this way are
   reloaded ("restored") as soon as no non-interactive job is queued or running.
+  While the game holds an *interactive session* (``hold_interactive``, e.g. the player
+  is in a conversation and may answer at any moment), the idle timer does not run out:
+  background work never evicts the interactive models then. The hold expires by itself,
+  so a crashed client cannot pin the models forever.
+* A caller may raise the priority of jobs that have not finished (``raise_priority``),
+  e.g. when the player travels to an area whose background preparation is still running.
+  Priorities are never lowered and a running job is never interrupted.
 * Interactive jobs use ordinary admission: they may evict any idle model.
 * Evictions prefer models that no queued job needs (``keep``), and never happen
   when even evicting every candidate could not make the job fit. While another job
@@ -99,6 +106,7 @@ class Scheduler:
         self._seq = 0
         self._restore: list[str] = []
         self._last_interactive = clock() - idle_seconds
+        self._hold_until = -float("inf")
         self._waiting_futures: set[int] = set()
         self._dirty = True
         self._stopping = False
@@ -157,6 +165,38 @@ class Scheduler:
                 dependents = self._drop_dependents(key)
             self._wake()
             return dependents
+
+    def hold_interactive(self, seconds: float) -> None:
+        """Keep interactive models reserved against background work for ``seconds`` from
+        now (an interactive session such as a conversation); 0 releases the hold."""
+        if not seconds >= 0:
+            raise ValueError("Hold must be a non-negative number of seconds")
+        with self._lock:
+            now = self._clock()
+            self._hold_until = now + seconds if seconds > 0 else -float("inf")
+            if seconds > 0:
+                # Holding (or renewing) is interactive activity: the idle period restarts.
+                self._last_interactive = max(self._last_interactive, now)
+            self._wake()
+
+    @property
+    def interactive_hold_remaining(self) -> float:
+        with self._lock:
+            return max(0.0, self._hold_until - self._clock())
+
+    def raise_priority(self, key: str, priority: str) -> bool:
+        """Raise an unfinished job's priority (never lowers); returns whether it changed."""
+        if priority not in RANK:
+            raise ValueError("Unknown priority")
+        with self._lock:
+            entry = self._entries.get(key) or self._running.get(key)
+            if entry is None or RANK[priority] <= RANK[entry.priority]:
+                return False
+            entry.priority = priority
+            if priority == "interactive":
+                self._last_interactive = self._clock()
+            self._wake()
+            return True
 
     def warm_done(self, role: str) -> None:
         with self._lock:
@@ -244,7 +284,8 @@ class Scheduler:
             return False
         if entry.priority == "blocking":
             return True
-        return self._clock() - self._last_interactive >= self.idle_seconds
+        now = self._clock()
+        return now >= self._hold_until and now - self._last_interactive >= self.idle_seconds
 
     def _policy(self, entry: Entry) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """(reserve, protected) for one admission attempt of ``entry``."""

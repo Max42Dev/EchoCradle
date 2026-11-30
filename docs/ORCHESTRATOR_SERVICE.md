@@ -228,6 +228,8 @@ validation/admission, with no download/inference in the request handler.
 | `POST /v1/batches` | Submit a job graph (1..32 jobs, all-or-nothing validation, optional batch idempotency key); returns the batch snapshot. |
 | `GET /v1/batches/{id}` | Batch progress: state, counts by phase, per-job state/phase/wait reason (no results; GET each job). |
 | `POST /v1/batches/{id}/cancel` | Cancel every unfinished job of the batch. |
+| `POST /v1/batches/{id}/priority` | `{"priority": ...}`: raise every unfinished job of the batch (never lowers; running jobs keep running). The game uses it when the player travels to an area whose background preparation is still running. |
+| `POST /v1/control/interactive-hold` | `{"hold_ms": 0..600000}`: interactive session signal (the player is in a conversation). While held, background jobs never evict the interactive models; the hold expires by itself (the game renews 90 s every 30 s) and 0 releases it. Returns the remaining `hold_ms`. |
 | `GET /v1/artifacts/{id}` | Authorized bounded binary download by cache ID, size/hash/content type; range support for larger future assets. No filesystem path. |
 | `POST /v1/control/shutdown` | Spawned-owner credential only; drain, cancel, unload and close; forbidden to ordinary attached clients. |
 
@@ -257,6 +259,14 @@ dependencies or memory is unbounded server-side (callers cancel).
   reservation when no interactive job is queued or running, and a `background`
   job does the same after 120 s without interactive work. Interactive models
   evicted that way are reloaded once no non-interactive job is queued/running.
+  While the game holds an interactive session (`/v1/control/interactive-hold`,
+  e.g. during an NPC conversation) that 120 s timer cannot run out; it restarts
+  whenever the hold is taken or renewed (not on release).
+* A caller may raise unfinished jobs' priority (`/v1/batches/{id}/priority`);
+  priorities are never lowered and running jobs are never interrupted.
+* Client-side, `deadline_ms` likewise counts from the job's start: the Unity
+  client never abandons a queued job locally (e.g. a chat reply waiting behind a
+  background 3D model); each HTTP call has its own short bound, callers cancel.
 * Admission evicts idle models outside the protected set, models no queued job
   needs first, and never evicts when even evicting every candidate could not
   make the job fit. While another job runs, a non-interactive job does not evict

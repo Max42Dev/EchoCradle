@@ -323,3 +323,55 @@ def test_late_running_phase_note_never_contradicts_the_state():
     finally:
         for executor in service.executors.values():
             executor.shutdown(wait=True)
+
+
+def test_batch_priority_can_be_raised_and_interactive_hold_route():
+    async def run() -> None:
+        app = create_app(ServiceConfig(port=8765), token="offline")
+        service = app.state.service
+        service.state = "ready"
+        from test_service_visual import FakeFacade
+
+        service.facade = FakeFacade()
+        service.facade.block = True
+        service.loop = asyncio.get_running_loop()
+        service.start_scheduler()
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8765",
+                headers={"Authorization": "Bearer offline"},
+            ) as client:
+                body = (await client.post("/v1/batches", json={"jobs": [
+                    image("a", priority="background"),
+                    mesh("a-mesh", "a", priority="background")]})).json()
+                assert await asyncio.to_thread(service.facade.entered.wait, 1)
+                raised = await client.post(f"/v1/batches/{body['batch_id']}/priority",
+                                           json={"priority": "blocking"})
+                assert raised.status_code == 200, raised.text
+                assert [job["priority"] for job in raised.json()["jobs"]] == ["blocking"] * 2
+                mesh_id = body["jobs"][1]["job_id"]
+                assert service.scheduler._entries[mesh_id].priority == "blocking"
+                assert (await client.get(f"/v1/jobs/{mesh_id}")).json()["priority"] == "blocking"
+                # Never lowered.
+                again = await client.post(f"/v1/batches/{body['batch_id']}/priority",
+                                          json={"priority": "background"})
+                assert [job["priority"] for job in again.json()["jobs"]] == ["blocking"] * 2
+                bad = await client.post(f"/v1/batches/{body['batch_id']}/priority",
+                                        json={"priority": "urgent"})
+                assert bad.status_code == 422
+                hold = await client.post("/v1/control/interactive-hold", json={"hold_ms": 90000})
+                assert hold.status_code == 200, hold.text
+                assert 89000 <= hold.json()["hold_ms"] <= 90000
+                assert service.scheduler.interactive_hold_remaining > 80
+                released = await client.post("/v1/control/interactive-hold", json={"hold_ms": 0})
+                assert released.json()["hold_ms"] == 0
+                for bad_hold in (-1, 600001, True, "5", 1.5):
+                    response = await client.post("/v1/control/interactive-hold",
+                                                 json={"hold_ms": bad_hold})
+                    assert response.status_code == 422, bad_hold
+                await client.post(f"/v1/batches/{body['batch_id']}/cancel")
+        finally:
+            service.facade.release.set()
+            await finish(service)
+
+    asyncio.run(run())
