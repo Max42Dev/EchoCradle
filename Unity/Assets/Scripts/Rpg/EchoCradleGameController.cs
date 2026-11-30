@@ -114,6 +114,28 @@ namespace EchoCradle.Rpg
         private PreparationChoice _prepChoice;
         private double _prepStartedAt;
         private PreparationReport _lastPreparation;
+        private int _loadingScreenShows;
+        /// <summary>The loading screen shows the adopted background preparation (travel hand-off).</summary>
+        private bool _prepShowsBackground;
+
+        // Background preparation of the areas behind the current region's exits
+        private NearbyAreaPreparation _nearby;
+        private string _nearbyStatus = "";
+        private float _nearbyStatusAt;
+        private float _nearbyReadySince = -1f;
+        private Task _travelTask;
+        private TravelReport _lastTravel;
+
+        // Interactive session signal (keeps the LLM resident against background work while talking)
+        private const int InteractiveHoldMs = 90000;
+        private const float InteractiveHoldRenewSeconds = 30f;
+        private const float ConversationIdleSeconds = 90f;
+        private int _interactiveCalls;
+        private float _interactiveStartedAt;
+        private float _lastInteractiveAt = -1000f;
+        private bool _holdActive;
+        private float _holdRenewAt;
+        private Task _holdTask = Task.CompletedTask;
 
         // Interaction & Busy State
         private WorldObjectView _selectedTarget;
@@ -130,7 +152,7 @@ namespace EchoCradle.Rpg
         private readonly GUIContent _cachedFeedContent = new GUIContent("");
 
         // Cached IMGUI styles (allocated once)
-        private GUIStyle _headerStyle, _boxStyle, _feedStyle, _buttonStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle;
+        private GUIStyle _headerStyle, _boxStyle, _feedStyle, _buttonStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle;
 
         // Public API for automated PlayMode / smoke testing
         public GamePhase Phase => _phase;
@@ -150,6 +172,35 @@ namespace EchoCradle.Rpg
         public IReadOnlyDictionary<string, WorldObjectView> SpawnedViews => _spawnedViews;
         public Camera MainCamera => _mainCamera;
         public string SaveRootOverride { get; set; }
+        /// <summary>Background preparation of the areas behind the current region's exits.</summary>
+        public NearbyAreaPreparation NearbyPreparation => _nearby;
+        /// <summary>The HUD line about nearby-area preparation ("" when nothing to say).</summary>
+        public string NearbyStatus => _nearbyStatus;
+        /// <summary>How often the loading screen was shown (play-test evidence).</summary>
+        public int LoadingScreenShows => _loadingScreenShows;
+        public TravelReport LastTravel => _lastTravel;
+        /// <summary>Seconds from the player's line to the NPC's reply appearing (the director beat after it not included).</summary>
+        public double LastNpcReplySeconds { get; private set; }
+        /// <summary>The player is talking to someone or waits for an interactive reply.</summary>
+        public bool InConversation =>
+            _interactiveCalls > 0 ||
+            !string.IsNullOrEmpty(_activeNpcConversationId) && Time.realtimeSinceStartup - _lastInteractiveAt < ConversationIdleSeconds;
+
+        /// <summary>Measured outcome of one travel (for logs and play-test evidence).</summary>
+        public sealed class TravelReport
+        {
+            public string ExitId = "";
+            public string DestinationId = "";
+            public bool Frontier;
+            public bool FrontierAuthoredAhead;
+            public bool AdoptedBackgroundAssets;
+            public bool LoadingScreenShown;
+            public int GenerationCalls;
+            public double Seconds;
+            public double WaitedForBackgroundSeconds;
+            public bool Ok;
+            public string Error = "";
+        }
 
         private void Awake()
         {
@@ -157,6 +208,7 @@ namespace EchoCradle.Rpg
             Application.wantsToQuit += WantsToQuit;
             SetupAudioAndCamera();
             _sceneAssets = gameObject.AddComponent<SceneAssetLibrary>();
+            _nearby = new NearbyAreaPreparation(new NearbyHost(this), line => Debug.Log("NEARBY " + line));
             LoadLaunchConfiguration();
             RefreshSaveSlots();
 
@@ -334,7 +386,9 @@ namespace EchoCradle.Rpg
                 _ = HandleCapturedSpeechAsync(pcm);
             }
 
+            UpdateInteractiveHold();
             if (_phase != GamePhase.Exploring || _repo == null) return;
+            UpdateNearbyStatus();
 
             if (_repo.SceneVersion != _renderedSceneVersion || _repo.Campaign.CurrentRegionId != _renderedRegionId)
                 RequestSceneRefresh();
@@ -528,6 +582,7 @@ namespace EchoCradle.Rpg
         {
             _phase = GamePhase.GeneratingWorld;
             _busy = true;
+            _nearby.CancelAll(); // Background work belongs to the previous world.
             try
             {
                 if (_companionBootstrapTask != null && !_companionBootstrapTask.IsCompleted)
@@ -604,6 +659,7 @@ namespace EchoCradle.Rpg
 
         public async Task LoadSavedWorldAsync(string folderPath)
         {
+            _nearby.CancelAll(); // Background work belongs to the previous world.
             try
             {
                 if (_companionBootstrapTask != null && !_companionBootstrapTask.IsCompleted)
@@ -646,7 +702,7 @@ namespace EchoCradle.Rpg
             if (!string.IsNullOrWhiteSpace(_repo.Campaign.Premise))
                 AppendFeed($"[Campaign] {_repo.Campaign.Premise}");
             AppendFeed($"[{_repo.Campaign.CompanionName}] Welcome to {reg?.Name} ({_repo.Campaign.WorldTheme}). {reg?.Summary}");
-            foreach (SituationRecord sit in _repo.Situations.Values.Where(s => s.Status == SituationStatus.Active))
+            foreach (SituationRecord sit in _repo.DiscoveredSituations().Where(s => s.Status == SituationStatus.Active))
                 AppendFeed($"[Situation] {sit.Title}: {sit.Description}");
 
             PlaySfx(_sfxTravel);
@@ -656,6 +712,8 @@ namespace EchoCradle.Rpg
 
         private void ReturnToMainMenu(string message)
         {
+            _nearby.CancelAll(); // No orphaned background jobs; stored results stay.
+            _activeNpcConversationId = "";
             if (_repo != null)
             {
                 try { _repo.SaveToDisk(); }
@@ -711,8 +769,10 @@ namespace EchoCradle.Rpg
                     _prepFailure = null;
                     _prepChoice = PreparationChoice.None;
                     _prepStartedAt = Time.realtimeSinceStartupAsDouble;
+                    if (_phase != GamePhase.PreparingRegion) _loadingScreenShows++;
                     _phase = GamePhase.PreparingRegion;
-                    int generatedBefore = _sceneAssets.GenerationsStarted;
+                    _prepShowsBackground = false;
+                    int generatedBefore = _sceneAssets.ForegroundGenerationsStarted;
                     PreparationResult result;
                     try
                     {
@@ -735,10 +795,10 @@ namespace EchoCradle.Rpg
                     }
                     double seconds = Time.realtimeSinceStartupAsDouble - _prepStartedAt;
                     _lastPreparation = new PreparationReport(regionId, plan.EntityCount, plan.Unique.Count, result,
-                        _sceneAssets.GenerationsStarted - generatedBefore, seconds);
+                        _sceneAssets.ForegroundGenerationsStarted - generatedBefore, seconds);
                     Debug.Log("SCENE_ASSETS_PREPARED region=" + regionId + " entities=" + plan.EntityCount + " unique=" +
                               plan.Unique.Count + " cached=" + result.Cached + " generated=" + result.Timings.Count +
-                              " attempts=" + (_sceneAssets.GenerationsStarted - generatedBefore) +
+                              " attempts=" + (_sceneAssets.ForegroundGenerationsStarted - generatedBefore) +
                               " ok=" + result.Ok + " seconds=" + seconds.ToString("F1") +
                               (result.Ok ? "" : " failure=\"" + result.Failure.Request?.DisplayName + ": " + result.Failure.Error + "\""));
                     if (result.Ok)
@@ -860,6 +920,7 @@ namespace EchoCradle.Rpg
             _busy = true;
             _busyMessage = "God Mode Architect is reshaping the world…";
             AppendFeed($"[You -> GOD MODE] {cmd}");
+            BeginInteractive();
             try
             {
                 if (_godService == null) RebuildAgentServices(_owner?.Client);
@@ -873,6 +934,7 @@ namespace EchoCradle.Rpg
             }
             finally
             {
+                EndInteractive();
                 _busy = false;
                 _busyMessage = "";
             }
@@ -1061,7 +1123,7 @@ namespace EchoCradle.Rpg
                 }
                 case WorldObjectKind.Exit:
                 {
-                    _ = TraverseExitAsync(target.EntityId);
+                    _travelTask = TraverseExitAsync(target.EntityId);
                     break;
                 }
             }
@@ -1072,9 +1134,13 @@ namespace EchoCradle.Rpg
             _busy = true;
             _busyMessage = "Character is thinking…";
             AppendFeed("[You] " + message);
+            BeginInteractive();
+            var replyClock = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 (string reply, List<string> effects) = await _agentService.ConverseWithNpcAsync(_repo, npcId, message, null, _appCts.Token);
+                LastNpcReplySeconds = replyClock.Elapsed.TotalSeconds;
+                Debug.Log("NPC_REPLY seconds=" + LastNpcReplySeconds.ToString("F1") + " background=" + _nearby.RunningKind);
                 CharacterRecord npc = _repo.Characters.TryGetValue(npcId, out CharacterRecord c) ? c : null;
                 string speaker = npc != null ? npc.Name : npcId;
                 foreach (string ef in effects) AppendFeed("  -> " + ef);
@@ -1085,9 +1151,27 @@ namespace EchoCradle.Rpg
             }
             finally
             {
+                EndInteractive();
                 _busy = false;
                 _busyMessage = "";
             }
+        }
+
+        /// <summary>Automated play-tests: one NPC conversation turn through the normal path.</summary>
+        public Task TalkToNpcForTestAsync(string npcId, string message)
+        {
+            _activeNpcConversationId = npcId;
+            return TalkToNpcInternalAsync(npcId, message);
+        }
+
+        /// <summary>"End Talk": the conversation is over (also used by automated play-tests).</summary>
+        public void EndConversation() => _activeNpcConversationId = "";
+
+        /// <summary>Automated play-tests: travel through an exit through the normal path.</summary>
+        public Task TravelThroughExitForTestAsync(string exitId)
+        {
+            _travelTask = TraverseExitAsync(exitId);
+            return _travelTask;
         }
 
         private async Task PerformFreeformActionInternalAsync(string intent)
@@ -1095,6 +1179,7 @@ namespace EchoCradle.Rpg
             _busy = true;
             _busyMessage = "Resolving action and consequences…";
             AppendFeed("[Action] " + intent);
+            BeginInteractive();
             try
             {
                 (string narration, List<string> effects) = await _agentService.ResolveFreeformPlayerIntentAsync(_repo, intent, null, _appCts.Token);
@@ -1107,11 +1192,19 @@ namespace EchoCradle.Rpg
             }
             finally
             {
+                EndInteractive();
                 _busy = false;
                 _busyMessage = "";
             }
         }
 
+        /// <summary>
+        /// Travel. Work prepared in the background is used: a frontier region authored ahead of
+        /// time is simply entered; a region whose models are stored and decoded is shown without a
+        /// loading screen. Background work still running for the destination is taken over (raised
+        /// to blocking priority) and its remaining progress shown on the loading screen; nothing is
+        /// generated twice. Otherwise the destination is authored/prepared as before.
+        /// </summary>
         private async Task TraverseExitAsync(string exitId)
         {
             RegionRecord reg = _repo.CurrentRegion;
@@ -1127,24 +1220,77 @@ namespace EchoCradle.Rpg
             }
 
             _busy = true;
+            var report = new TravelReport { ExitId = exit.ExitId };
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int generationsBefore = _sceneAssets.GenerationsStarted;
+            int loadingBefore = _loadingScreenShows;
+            string destinationId = null;
+            WorldRepository repo = _repo;
             try
             {
-                if (string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.Regions.ContainsKey(exit.TargetRegionId))
+                report.Frontier = string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.Regions.ContainsKey(exit.TargetRegionId);
+                if (report.Frontier)
                 {
-                    _busyMessage = $"Narrator is generating frontier area '{exit.Label}'…";
-                    await _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, m => _busyMessage = m, _appCts.Token);
-                    _repo.SaveToDisk();
+                    // Authoring that already runs in the background is awaited, never repeated.
+                    Task<string> ahead = _nearby.ClaimFrontier(exit.ExitId);
+                    if (ahead != null)
+                    {
+                        report.FrontierAuthoredAhead = true;
+                        _busyMessage = $"Narrator is finishing the area beyond '{exit.Label}'…";
+                        try { await ahead; }
+                        catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { throw; }
+                        catch (Exception error) { Debug.LogWarning("Background frontier authoring failed: " + error.Message); }
+                        if (_repo != repo) return;
+                    }
+                    if (string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.Regions.ContainsKey(exit.TargetRegionId))
+                    {
+                        _busyMessage = $"Narrator is generating frontier area '{exit.Label}'…";
+                        await _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, m => _busyMessage = m, _appCts.Token);
+                        _repo.SaveToDisk();
+                    }
+                }
+                else
+                {
+                    report.FrontierAuthoredAhead = _repo.Regions.TryGetValue(exit.TargetRegionId, out RegionRecord target) && target.Unvisited;
+                }
+
+                RegionRecord destination = _repo.Regions[exit.TargetRegionId];
+                destinationId = destination.Id;
+                report.DestinationId = destination.Id;
+                string title = "Travelling to " + destination.Name;
+
+                // Background preparation of exactly this area still running: take it over.
+                Task<PreparationResult> background = _nearby.ClaimAssets(destination.Id);
+                if (background != null && !background.IsCompleted)
+                {
+                    report.AdoptedBackgroundAssets = true;
+                    double waitStarted = Time.realtimeSinceStartupAsDouble;
+                    _prepTitle = title;
+                    _prepFailure = null;
+                    _prepShowsBackground = true;
+                    _prepStartedAt = waitStarted;
+                    _loadingScreenShows++;
+                    _phase = GamePhase.PreparingRegion;
+                    try { await background; }
+                    catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { throw; }
+                    catch (Exception error) { Debug.LogWarning("Adopted background preparation ended: " + error.Message); }
+                    finally { _prepShowsBackground = false; }
+                    report.WaitedForBackgroundSeconds = Time.realtimeSinceStartupAsDouble - waitStarted;
+                    if (_repo != repo) return;
                 }
 
                 // Every mesh of the destination is ready before travelling; Back stays here.
-                RegionRecord destination = _repo.Regions[exit.TargetRegionId];
-                bool ready = await PrepareRegionAsync(destination.Id, "Travelling to " + destination.Name);
+                bool ready = _sceneAssets.IsReady(RegionAppearancePlan.Build(_repo, destination.Id)) ||
+                             await PrepareRegionAsync(destination.Id, title);
                 _phase = GamePhase.Exploring;
                 if (!ready)
                 {
                     const string stayed = "[3D] Travel cancelled: the destination's 3D models are not ready.";
                     AppendFeed(stayed);
                     _narratorBanner = stayed;
+                    report.Error = "not ready";
+                    _nearby.ReleaseHandOff(exit.ExitId, destination.Id);
+                    ScheduleNearbyPreparation();
                     return;
                 }
 
@@ -1155,6 +1301,7 @@ namespace EchoCradle.Rpg
                     !await PrepareAndShowCurrentRegionAsync("Travelling to " + destination.Name))
                 {
                     ReturnToMainMenu("[3D] Region not shown: its 3D models are not ready. Load the save to try again.");
+                    report.Error = "not shown";
                     return;
                 }
                 RegionRecord arrived = _repo.CurrentRegion;
@@ -1162,18 +1309,35 @@ namespace EchoCradle.Rpg
                 AppendFeed($"[Travel] {tr.Message} {arrived?.Summary}");
                 PlaySfx(_sfxTravel);
                 _repo.SaveToDisk();
+                report.Ok = true;
                 if (_voiceEnabled) _ = SpeakTextAsync(_narratorBanner);
             }
             catch (Exception ex)
             {
+                if (_phase == GamePhase.PreparingRegion && _repo == repo) _phase = GamePhase.Exploring;
                 string errMsg = "[World Generation] Could not generate new area: " + ex.Message;
                 AppendFeed(errMsg);
                 _narratorBanner = errMsg;
+                report.Error = ex.GetType().Name + ": " + ex.Message;
+                if (_repo == repo)
+                {
+                    _nearby.ReleaseHandOff(exit.ExitId, destinationId);
+                    ScheduleNearbyPreparation();
+                }
             }
             finally
             {
                 _busy = false;
                 _busyMessage = "";
+                report.Seconds = clock.Elapsed.TotalSeconds;
+                report.GenerationCalls = _sceneAssets.GenerationsStarted - generationsBefore;
+                report.LoadingScreenShown = _loadingScreenShows != loadingBefore;
+                _lastTravel = report;
+                Debug.Log("TRAVEL exit=" + report.ExitId + " destination=" + report.DestinationId + " ok=" + report.Ok +
+                          " frontier=" + report.Frontier + " authoredAhead=" + report.FrontierAuthoredAhead +
+                          " adopted=" + report.AdoptedBackgroundAssets + " loadingScreen=" + report.LoadingScreenShown +
+                          " generationCalls=" + report.GenerationCalls + " seconds=" + report.Seconds.ToString("F2") +
+                          (report.Error.Length > 0 ? " error=\"" + report.Error + "\"" : ""));
             }
         }
 
@@ -1186,6 +1350,221 @@ namespace EchoCradle.Rpg
                 AppendFeed($"[World Consequence] {beat}");
                 _narratorBanner = beat;
             }
+        }
+
+        // ---------------- Background preparation of nearby areas ----------------
+
+        /// <summary>A region was (re)built: (re)plan background preparation of the areas behind its exits.</summary>
+        private void OnRegionShown()
+        {
+            ScheduleNearbyPreparation();
+        }
+
+        private void ScheduleNearbyPreparation()
+        {
+            if (_repo == null || _phase != GamePhase.Exploring) return;
+            RegionRecord reg = _repo.CurrentRegion;
+            if (reg == null) return;
+            List<NearbyTarget> targets = NearbyAreaPlanner.Plan(_repo, _repo.Player?.Position);
+            _nearby.SetTargets(reg.Id, targets);
+            _nearbyStatusAt = 0f; // refresh the HUD line now
+        }
+
+        /// <summary>The current plan plus the plans of every existing region behind an exit.</summary>
+        private RegionAppearancePlan[] AdjacentPlans(RegionRecord reg, RegionAppearancePlan current)
+        {
+            var plans = new List<RegionAppearancePlan> { current };
+            foreach (RegionExit exit in reg.Exits)
+            {
+                if (string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.Regions.ContainsKey(exit.TargetRegionId) ||
+                    string.Equals(exit.TargetRegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                plans.Add(RegionAppearancePlan.Build(_repo, exit.TargetRegionId));
+            }
+            return plans.ToArray();
+        }
+
+        /// <summary>Unobtrusive, honest HUD line, recomputed about once per second.</summary>
+        private void UpdateNearbyStatus()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now < _nearbyStatusAt) return;
+            _nearbyStatusAt = now + 1f;
+            RegionRecord reg = _repo.CurrentRegion;
+            if (reg == null || !string.Equals(_nearby.SourceRegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _nearbyStatus = "";
+                return;
+            }
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            int frontiers = 0;
+            foreach (NearbyTarget target in NearbyAreaPlanner.Plan(_repo, _repo.Player?.Position))
+            {
+                if (target.IsFrontier)
+                {
+                    frontiers++;
+                    continue;
+                }
+                foreach (AppearanceRequest request in RegionAppearancePlan.Build(_repo, target.RegionId).Unique) keys.Add(request.Key);
+            }
+            int stored = _sceneAssets.CountStored(keys);
+            string models = keys.Count > 0 ? $"{stored}/{keys.Count} models" : "";
+            switch (_nearby.RunningKind)
+            {
+                case NearbyAreaPreparation.WorkKind.Author:
+                {
+                    _nearbyStatus = "Preparing nearby areas: writing the next area…";
+                    _nearbyReadySince = -1f;
+                    return;
+                }
+                case NearbyAreaPreparation.WorkKind.Assets:
+                    _nearbyStatus = "Preparing nearby areas: " + models;
+                    _nearbyReadySince = -1f;
+                    return;
+            }
+            bool allStored = frontiers == 0 && stored == keys.Count;
+            if (!allStored && _nearby.LastError.Length > 0)
+            {
+                string error = _nearby.LastError.Length > 60 ? _nearby.LastError.Substring(0, 57) + "…" : _nearby.LastError;
+                _nearbyStatus = "Nearby areas not prepared (" + error + ")";
+                return;
+            }
+            if (_nearby.QueuedCount > 0 || !allStored)
+            {
+                // Queued, or waiting to start (the world director never starts while the player talks).
+                _nearbyStatus = InConversation || _busy ? "Preparing nearby areas: paused while you talk" : "Preparing nearby areas…";
+                _nearbyReadySince = -1f;
+                return;
+            }
+            if (keys.Count == 0 && frontiers == 0)
+            {
+                _nearbyStatus = "";
+                return;
+            }
+            if (_nearbyReadySince < 0f) _nearbyReadySince = now;
+            _nearbyStatus = now - _nearbyReadySince < 10f ? "Nearby areas ready" + (models.Length > 0 ? " (" + models + ")" : "") : "";
+        }
+
+        /// <summary>
+        /// The player waits for an interactive reply (chat, narrator, God Mode): hold the interactive
+        /// session so background work cannot evict the LLM meanwhile.
+        /// </summary>
+        private void BeginInteractive()
+        {
+            if (_interactiveCalls++ == 0) _interactiveStartedAt = Time.realtimeSinceStartup;
+            _lastInteractiveAt = Time.realtimeSinceStartup;
+            UpdateInteractiveHold();
+        }
+
+        private void EndInteractive()
+        {
+            _interactiveCalls = Math.Max(0, _interactiveCalls - 1);
+            _lastInteractiveAt = Time.realtimeSinceStartup;
+        }
+
+        /// <summary>
+        /// While a conversation is active the orchestrator is told so (renewed every 30 s, expiring
+        /// after 90 s by itself if the game dies); released when the conversation ends or goes idle.
+        /// </summary>
+        private void UpdateInteractiveHold()
+        {
+            OrchestratorClient client = _owner?.Client;
+            if (client == null || !_companionReady || !_holdTask.IsCompleted) return;
+            bool want = (_phase == GamePhase.Exploring || _phase == GamePhase.Interview) && InConversation;
+            float now = Time.realtimeSinceStartup;
+            if (want && (!_holdActive || now >= _holdRenewAt))
+            {
+                _holdActive = true;
+                _holdRenewAt = now + InteractiveHoldRenewSeconds;
+                _holdTask = SendHoldAsync(client, InteractiveHoldMs);
+            }
+            else if (!want && _holdActive)
+            {
+                _holdActive = false;
+                _holdTask = SendHoldAsync(client, 0);
+            }
+        }
+
+        private async Task SendHoldAsync(OrchestratorClient client, int holdMs)
+        {
+            try
+            {
+                await client.HoldInteractiveAsync(holdMs, _appCts.Token);
+                Debug.Log("INTERACTIVE_HOLD " + (holdMs > 0 ? "held " + holdMs + " ms" : "released"));
+            }
+            catch (Exception error)
+            {
+                // An older service without the route: the orchestrator's idle timer still applies.
+                if (!_appCts.IsCancellationRequested)
+                    Debug.LogWarning("INTERACTIVE_HOLD failed: " + RegionAssetPreparer.Describe(error));
+            }
+        }
+
+        /// <summary>Background authoring may start: no conversation, no interactive call in flight.</summary>
+        private bool MayStartBackgroundAuthoring => _phase == GamePhase.Exploring && !_busy && !InConversation;
+
+        /// <summary>The game side of <see cref="NearbyAreaPreparation"/> (main thread).</summary>
+        private sealed class NearbyHost : INearbyAreaHost
+        {
+            private readonly EchoCradleGameController _game;
+
+            public NearbyHost(EchoCradleGameController game)
+            {
+                _game = game;
+            }
+
+            public bool MayStartAuthoring => _game != null && _game.MayStartBackgroundAuthoring;
+
+            public string ResolveExit(string sourceRegionId, string exitId)
+            {
+                WorldRepository repo = _game._repo;
+                if (repo == null) return "";
+                lock (repo.SyncRoot)
+                {
+                    if (!repo.Regions.TryGetValue(sourceRegionId ?? "", out RegionRecord source)) return "";
+                    RegionExit exit = source.Exits.FirstOrDefault(e => string.Equals(e.ExitId, exitId, StringComparison.OrdinalIgnoreCase));
+                    if (exit == null || exit.IsLocked) return ""; // gone or locked meanwhile: nothing to do
+                    return !string.IsNullOrEmpty(exit.TargetRegionId) && repo.Regions.ContainsKey(exit.TargetRegionId)
+                        ? exit.TargetRegionId : null;
+                }
+            }
+
+            public async Task<string> AuthorFrontierAsync(string sourceRegionId, string exitId, CancellationToken token)
+            {
+                WorldRepository repo = _game._repo;
+                RegionRecord source;
+                RegionExit exit;
+                lock (repo.SyncRoot)
+                {
+                    source = repo.Regions[sourceRegionId];
+                    exit = source.Exits.First(e => string.Equals(e.ExitId, exitId, StringComparison.OrdinalIgnoreCase));
+                }
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                RegionRecord created = await _game._worldArchitect.GenerateFrontierRegionAsync(repo, exit, null, token,
+                    OrchestratorPriority.Background, aheadOfTime: true, sourceRegion: source);
+                Debug.Log("NEARBY_AUTHORED region=" + created.Id + " name=\"" + created.Name + "\" from=" + sourceRegionId +
+                          " exit=" + exitId + " seconds=" + clock.Elapsed.TotalSeconds.ToString("F1"));
+                return created.Id;
+            }
+
+            public bool AssetsReady(string regionId)
+            {
+                WorldRepository repo = _game._repo;
+                return repo != null && _game._sceneAssets.IsReady(RegionAppearancePlan.Build(repo, regionId));
+            }
+
+            public async Task<PreparationResult> PrepareAssetsAsync(string regionId, CancellationToken token)
+            {
+                // A cancelled earlier background preparation may still be cleaning up (batch cancel).
+                while (_game._sceneAssets.IsPreparingBackground) await Awaitable.NextFrameAsync(token);
+                WorldRepository repo = _game._repo;
+                RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, regionId);
+                return await _game._sceneAssets.PrepareRegionAsync(plan, token, background: true);
+            }
+
+            public Task PromoteAssetsAsync(CancellationToken token) => _game._sceneAssets.PromoteBackgroundAsync(token);
+
+            public Task DelayAsync(TimeSpan delay, CancellationToken token) => Task.Delay(delay, token);
         }
 
         // ---------------- TTS & STT Voice Support ----------------
@@ -1323,7 +1702,10 @@ namespace EchoCradle.Rpg
         {
             try
             {
-                return BuildRegionScene(plan);
+                bool built;
+                lock (_repo.SyncRoot) built = BuildRegionScene(plan);
+                if (built) OnRegionShown();
+                return built;
             }
             catch (Exception error)
             {
@@ -1401,7 +1783,9 @@ namespace EchoCradle.Rpg
 
                 foreach (RegionExit exit in reg.Exits)
                 {
-                    string tag = exit.IsLocked ? "Locked" : (string.IsNullOrEmpty(exit.TargetRegionId) ? "New frontier" : "Travel");
+                    // A region authored ahead of time is still a frontier for the player.
+                    bool unexplored = string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.IsRegionDiscovered(exit.TargetRegionId);
+                    string tag = exit.IsLocked ? "Locked" : (unexplored ? "New frontier" : "Travel");
                     string d = (exit.Direction ?? "").ToLowerInvariant();
                     bool sideways = d.Contains("east") || d.Contains("west");
                     // Gateways face into the region (north edge is +Z).
@@ -1451,7 +1835,9 @@ namespace EchoCradle.Rpg
                 _renderedSceneVersion = _repo.SceneVersion;
                 if (_selectedTarget == null || !_spawnedViews.ContainsKey(_selectedTarget.EntityId)) _selectedTarget = null;
                 else _selectedTarget = _spawnedViews[_selectedTarget.EntityId];
-                _sceneAssets.RetainOnly(plan);
+                reg.Unvisited = false; // Shown: discovered.
+                // Keep the nearby areas' decoded models too, so travelling there needs no loading screen.
+                _sceneAssets.RetainOnly(AdjacentPlans(reg, plan));
 
                 if (_mainCamera != null)
                     _mainCamera.backgroundColor = new Color(reg.SkyColor.R, reg.SkyColor.G, reg.SkyColor.B, 1f);
@@ -1512,6 +1898,7 @@ namespace EchoCradle.Rpg
             _bannerStyle = new GUIStyle(GUI.skin.box) { fontSize = 15, wordWrap = true, alignment = TextAnchor.MiddleCenter };
             _inputStyle = new GUIStyle(GUI.skin.textField) { fontSize = 15 };
             _dropdownItemStyle = new GUIStyle(GUI.skin.button) { fontSize = 13, alignment = TextAnchor.MiddleLeft };
+            _statusStyle = new GUIStyle(GUI.skin.box) { fontSize = 12, alignment = TextAnchor.MiddleCenter, wordWrap = true };
         }
 
         private void OnGUI()
@@ -1797,8 +2184,9 @@ namespace EchoCradle.Rpg
             GUI.Box(new Rect(x, y, w, 230f), "");
             GUI.Label(new Rect(x + 16f, y + 12f, w - 32f, 40f), _prepTitle, _headerStyle);
 
-            PreparationStatus st = _sceneAssets.Status;
-            double now = _sceneAssets.Now;
+            SceneAssetLibrary.Progress progress = _prepShowsBackground ? _sceneAssets.Background : _sceneAssets.Foreground;
+            PreparationStatus st = progress.Status;
+            double now = progress.Preparer != null ? progress.Now : _sceneAssets.Now;
             string line1, line2 = "";
             if (_prepFailure != null)
             {
@@ -1806,9 +2194,9 @@ namespace EchoCradle.Rpg
                 line2 = (_prepFailure.Request != null ? "Affected: " + _prepFailure.Request.DisplayName + ". " : "") +
                         "Fix the cause (local AI service, GPU, disk), then Retry.";
             }
-            else if (_sceneAssets.CurrentStage == SceneAssetLibrary.Stage.Importing)
+            else if (progress.CurrentStage == SceneAssetLibrary.Stage.Importing)
             {
-                line1 = $"Loading 3D models {_sceneAssets.ImportIndex} of {_sceneAssets.ImportTotal}…";
+                line1 = $"Loading 3D models {progress.ImportIndex} of {progress.ImportTotal}…";
             }
             else if (st != null && st.GenerateIndex > 0 && !string.IsNullOrEmpty(st.CurrentName))
             {
@@ -1831,7 +2219,9 @@ namespace EchoCradle.Rpg
             if (line2.Length > 0) GUI.Label(new Rect(x + 24f, y + 114f, w - 48f, 40f), line2, _feedStyle);
             if (st != null)
             {
-                string totals = $"{st.UniqueCount} unique 3D models: {st.Cached} already stored, {st.Generated} generated now  |  elapsed {(int)(now - st.StartedAt) / 60}:{(int)(now - st.StartedAt) % 60:D2}";
+                string totals = $"{st.UniqueCount} unique 3D models: {st.Cached} already stored, {st.Generated} generated now" +
+                                (_prepShowsBackground ? " (prepared in the background while you played)" : "") +
+                                $"  |  elapsed {(int)(now - st.StartedAt) / 60}:{(int)(now - st.StartedAt) % 60:D2}";
                 GUI.Label(new Rect(x + 24f, y + 156f, w - 48f, 26f), totals, _feedStyle);
             }
             if (_prepFailure != null)
@@ -1965,7 +2355,14 @@ namespace EchoCradle.Rpg
             DrawVoiceMicButton(new Rect(barX + barW - 130f, barY + 2f, 124f, 36f));
 
             if (_busy)
-                GUI.Box(new Rect(Screen.width * 0.5f - 190f, Screen.height - 96f, 380f, 34f), _busyMessage, _bannerStyle);
+            {
+                // An interactive reply may queue behind a running background 3D model: say so honestly.
+                float waited = _interactiveCalls > 0 ? Time.realtimeSinceStartup - _interactiveStartedAt : 0f;
+                string busyText = waited >= 3f ? _busyMessage + " (" + (int)waited + " s)" : _busyMessage;
+                GUI.Box(new Rect(Screen.width * 0.5f - 190f, Screen.height - 96f, 380f, 34f), busyText, _bannerStyle);
+            }
+            if (_nearbyStatus.Length > 0)
+                GUI.Label(new Rect(Screen.width - 408f, Screen.height - 96f, 400f, 34f), _nearbyStatus, _statusStyle);
 
             // Right-side drawer for Character Sheet, Inventory, Journal, or God Mode
             if (_activeTab != HudTab.None)
@@ -2093,7 +2490,7 @@ namespace EchoCradle.Rpg
                     GUI.Label(new Rect(rect.x + 16f, y + 24f, rect.width - 32f, 38f), _repo.Campaign.Premise, _feedStyle);
                     y += 70f;
                 }
-                foreach (SituationRecord sit in _repo.Situations.Values)
+                foreach (SituationRecord sit in _repo.DiscoveredSituations())
                 {
                     GUI.Box(new Rect(rect.x + 10f, y, rect.width - 20f, 76f), "");
                     GUI.Label(new Rect(rect.x + 16f, y + 4f, rect.width - 32f, 22f), $"[{sit.Status}] {sit.Title}", _buttonStyle);
@@ -2101,7 +2498,7 @@ namespace EchoCradle.Rpg
                     y += 82f;
                 }
                 GUI.Label(new Rect(rect.x + 12f, y + 6f, rect.width - 24f, 24f),
-                    $"Visited Regions: {_repo.Regions.Count} | Committed Events: {_repo.Events.Count}", _feedStyle);
+                    $"Visited Regions: {_repo.DiscoveredRegions().Count} | Committed Events: {_repo.Events.Count}", _feedStyle);
             }
             else if (_activeTab == HudTab.GodMode)
             {
@@ -2294,7 +2691,10 @@ namespace EchoCradle.Rpg
 
         private async Task ShutdownCompanionAsync()
         {
+            _nearby.CancelAll();
             _appCts.Cancel();
+            try { await Task.WhenAny(_nearby.Completion, Task.Delay(6000)); } // cancels its batch (bounded)
+            catch (Exception) { }
             if (_preparationTask != null)
             {
                 try { await _preparationTask; } // Completes promptly after cancellation.
@@ -2342,6 +2742,7 @@ namespace EchoCradle.Rpg
             _speechCts?.Cancel();
             _speechCts?.Dispose();
             _speechCts = null;
+            _nearby?.CancelAll();
             _appCts.Cancel();
             StopVoiceCapture();
             if (_sfxInteract != null) Destroy(_sfxInteract);

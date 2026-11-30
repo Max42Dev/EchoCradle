@@ -9,9 +9,10 @@ namespace EchoCradle.Rpg
 {
     /// <summary>
     /// Submits a region's appearances as one orchestrator job graph: per appearance a
-    /// picture job (DreamShaper) and a 3D job that consumes it (<c>input_job</c>), all at
-    /// blocking priority. The orchestrator keeps its models resident and decides what runs
-    /// side by side; the game's chat/speech stay at interactive priority and go first.
+    /// picture job (DreamShaper) and a 3D job that consumes it (<c>input_job</c>), at the
+    /// generator's priority (blocking for a loading screen, background for nearby areas;
+    /// <see cref="RaisePriorityAsync"/> raises unfinished graphs when the player starts waiting).
+    /// The orchestrator keeps its models resident and decides what runs side by side; the game's chat/speech stay at interactive priority and go first.
     /// Results are downloaded and verified as each asset finishes. All awaits resume on
     /// the caller's context, so <c>onOutcome</c> (store + trial import) runs on Unity's.
     /// </summary>
@@ -23,7 +24,14 @@ namespace EchoCradle.Rpg
 
         private readonly OrchestratorClient _client;
         private readonly string _imagePipelineId;
-        private readonly OrchestratorPriority _priority;
+        private readonly object _sync = new object();
+        private readonly HashSet<string> _activeBatches = new HashSet<string>();
+        private OrchestratorPriority _priority;
+
+        public OrchestratorPriority Priority
+        {
+            get { lock (_sync) return _priority; }
+        }
 
         public OrchestratorSceneAssetGenerator(OrchestratorClient client, string imagePipelineId,
             OrchestratorPriority priority = OrchestratorPriority.Blocking)
@@ -59,6 +67,7 @@ namespace EchoCradle.Rpg
         {
             var graph = new List<OrchestratorBatchJob>();
             var pending = new List<Pending>();
+            OrchestratorPriority priority = Priority;
             for (int i = 0; i < jobs.Count; i++)
             {
                 SceneAssetJob job = jobs[i];
@@ -68,12 +77,12 @@ namespace EchoCradle.Rpg
                     Asset = new GeneratedSceneAsset { ImagePipelineId = _imagePipelineId }
                 };
                 pending.Add(item);
-                graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", _priority, new JObject
+                graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, new JObject
                 {
                     ["text"] = job.Request.Prompt, ["negative_prompt"] = job.Request.NegativePrompt,
                     ["seed"] = job.Seed, ["deadline_ms"] = ImageDeadlineMs
                 }));
-                graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", _priority, new JObject
+                graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", priority, new JObject
                 {
                     ["seed"] = job.Seed, ["deadline_ms"] = MeshDeadlineMs
                 }, inputJob: item.ImageRef));
@@ -81,8 +90,11 @@ namespace EchoCradle.Rpg
             OrchestratorBatch batch = await _client.SubmitBatchAsync(graph, token);
             var startedAt = new Dictionary<string, double>();
             bool finished = false;
+            lock (_sync) _activeBatches.Add(batch.BatchId);
             try
             {
+                // Raised while this graph was being submitted: raise it too.
+                if (Priority < priority) await RaiseQuietlyAsync(batch.BatchId, Priority, token);
                 while (true)
                 {
                     var entries = new Dictionary<string, OrchestratorBatchEntry>();
@@ -147,6 +159,7 @@ namespace EchoCradle.Rpg
             }
             finally
             {
+                lock (_sync) _activeBatches.Remove(batch.BatchId);
                 if (!finished)
                 {
                     try
@@ -211,6 +224,34 @@ namespace EchoCradle.Rpg
                 case "provisioning": return "Waiting for the local AI models to be installed";
                 case "model_busy": return "Waiting for the model to finish another task";
                 default: return "Waiting for the local AI service";
+            }
+        }
+
+        public async Task RaisePriorityAsync(OrchestratorPriority priority, CancellationToken token)
+        {
+            string[] batches;
+            lock (_sync)
+            {
+                if (priority >= _priority) return; // Interactive < Blocking < Background: never lowers.
+                _priority = priority;
+                batches = new string[_activeBatches.Count];
+                _activeBatches.CopyTo(batches);
+            }
+            foreach (string id in batches) await RaiseQuietlyAsync(id, priority, token);
+        }
+
+        private async Task RaiseQuietlyAsync(string batchId, OrchestratorPriority priority, CancellationToken token)
+        {
+            try
+            {
+                await _client.RaiseBatchPriorityAsync(batchId, priority, token);
+                UnityEngine.Debug.Log("SCENE_ASSET batch " + batchId + " raised to " + priority);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                // An older service without the route, or the batch just finished: it still completes.
+                UnityEngine.Debug.LogWarning("SCENE_ASSET could not raise batch priority: " + RegionAssetPreparer.Describe(error));
             }
         }
 

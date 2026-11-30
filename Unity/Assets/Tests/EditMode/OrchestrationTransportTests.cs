@@ -399,6 +399,27 @@ public sealed class OrchestrationTransportTests
     }
 
     [Test]
+    public async Task Deadline_CountsFromJobStart_SoAQueuedInteractiveJobIsNotAbandoned()
+    {
+        // Queued 2.5 s behind other work with a 1 s run deadline: the client keeps waiting
+        // (the server bounds run time from start), then gets the result.
+        using (var service = new FakeService { QueuedUntil = DateTime.UtcNow.AddSeconds(2.5) })
+        using (OrchestratorClient client = await OrchestratorClient.ConnectAsync(service.Url, "test-token"))
+        {
+            System.Reflection.MethodInfo run = typeof(OrchestratorClient).GetMethod("RunJobAsync",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var job = (Task<JObject>)run.Invoke(client, new object[] { new JObject
+                { ["kind"] = "tts", ["priority"] = "interactive", ["text"] = "hello", ["deadline_ms"] = 1000 },
+                CancellationToken.None, null, null, false, null });
+            JObject result = await job;
+            Assert.That(clock.ElapsedMilliseconds, Is.GreaterThan(2000));
+            Assert.That(result["artifact_id"], Is.Not.Null);
+            Assert.That(service.Cancels, Is.Zero, "A queued job is never cancelled by the client's run deadline.");
+        }
+    }
+
+    [Test]
     public async Task Submit_CanonicalSnapshot_IsValidatedWithoutWaitingForCompletion()
     {
         using (var service = new FakeService { Pending = true })
@@ -521,6 +542,8 @@ public sealed class OrchestrationTransportTests
         public bool Reject, RejectJobs, BadDigest, Pending, UploadValid, BadAuthorization;
         public bool FailDelete, AmbiguousAdmission, SessionToolsOnly, ToolResultValid, ChangeInstance, StallArtifact;
         public bool InvalidArguments, StallText, InvalidSnapshot;
+        /// <summary>Jobs report queued/waiting_resources until then (e.g. behind a background 3D model).</summary>
+        public DateTime QueuedUntil = DateTime.MinValue;
         public int Submissions;
         public int Deletes, Cancels, Shutdowns;
 
@@ -547,10 +570,12 @@ public sealed class OrchestrationTransportTests
             snapshot["kind"] = _spec["kind"];
             snapshot["session_id"] = _spec["session_id"]?.DeepClone() ?? JValue.CreateNull();
             snapshot["turn_id"] = _spec["turn_id"]?.DeepClone() ?? JValue.CreateNull();
-            snapshot["state"] = _state ?? (Pending ? "running" : "succeeded");
-            snapshot["phase"] = snapshot["state"].DeepClone();
+            bool queued = _state == null && DateTime.UtcNow < QueuedUntil;
+            snapshot["state"] = queued ? "queued" : _state ?? (Pending ? "running" : "succeeded");
+            snapshot["phase"] = queued ? "waiting_resources" : snapshot["state"].DeepClone();
             foreach (JProperty field in new JObject { ["priority"] = "interactive", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["finished_ms"] = JValue.CreateNull() } }.Properties())
                 snapshot[field.Name] = field.Value.DeepClone();
+            if (queued) snapshot["wait"] = new JObject { ["reason"] = "resources", ["resource"] = "vram" };
             snapshot["error"] = _state == "cancelled" ? Error("CANCELLED", false, _job)["error"] : JValue.CreateNull();
             string hash;
             using (SHA256 sha = SHA256.Create())

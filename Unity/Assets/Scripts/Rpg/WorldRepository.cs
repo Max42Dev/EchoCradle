@@ -86,6 +86,31 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <summary>
+        /// True when the player may know about <paramref name="regionId"/>: it was visited, or the
+        /// id is empty/unknown (world-wide records). Regions authored ahead of time are not.
+        /// </summary>
+        public bool IsRegionDiscovered(string regionId)
+        {
+            lock (_sync)
+            {
+                return string.IsNullOrEmpty(regionId) || !Regions.TryGetValue(regionId, out RegionRecord region) ||
+                       !region.Unvisited;
+            }
+        }
+
+        /// <summary>Visited regions only (what the player and player-facing prompts may see).</summary>
+        public List<RegionRecord> DiscoveredRegions()
+        {
+            lock (_sync) return Regions.Values.Where(r => !r.Unvisited).ToList();
+        }
+
+        /// <summary>Situations of visited regions (or world-wide ones) only.</summary>
+        public List<SituationRecord> DiscoveredSituations()
+        {
+            lock (_sync) return Situations.Values.Where(s => IsRegionDiscovered(s.RegionId)).ToList();
+        }
+
         public void BumpSceneVersion()
         {
             lock (_sync)
@@ -379,6 +404,7 @@ namespace EchoCradle.Rpg
                 var activeSituations = new JArray();
                 foreach (SituationRecord sit in Situations.Values)
                 {
+                    if (!IsRegionDiscovered(sit.RegionId)) continue; // authored ahead, not visited
                     if (activeSituations.Count >= 6) break;
                     if (sit.Status == SituationStatus.Active || sit.Status == SituationStatus.Changed)
                         activeSituations.Add($"{sit.Title}: {sit.Description}");

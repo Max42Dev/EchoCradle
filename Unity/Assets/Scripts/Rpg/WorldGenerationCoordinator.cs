@@ -100,18 +100,28 @@ namespace EchoCradle.Rpg
             return repo;
         }
 
+        /// <summary>
+        /// Authors the region behind <paramref name="fromExit"/> and links the exit to it.
+        /// <paramref name="aheadOfTime"/> is background preparation while the player is still in
+        /// <paramref name="sourceRegion"/>: the region is stored exactly like one created on
+        /// travel, but stays <see cref="RegionRecord.Unvisited"/> (hidden) until entered and does
+        /// not change the current scene. Its content reflects events up to now, not travel time.
+        /// </summary>
         public async Task<RegionRecord> GenerateFrontierRegionAsync(
             WorldRepository repo,
             RegionExit fromExit,
             Action<string> onProgress = null,
-            CancellationToken token = default)
+            CancellationToken token = default,
+            OrchestratorPriority priority = OrchestratorPriority.Blocking,
+            bool aheadOfTime = false,
+            RegionRecord sourceRegion = null)
         {
             onProgress?.Invoke($"Authoring uncharted region beyond '{fromExit.Label}'…");
             RegionRecord current;
             string recentConsequences;
             lock (repo.SyncRoot)
             {
-                current = repo.CurrentRegion;
+                current = sourceRegion ?? repo.CurrentRegion;
                 recentConsequences = string.Join(" | ",
                     repo.Events.Skip(Math.Max(0, repo.Events.Count - 6))
                         .Where(e => e.RevealableToPlayer)
@@ -122,6 +132,11 @@ namespace EchoCradle.Rpg
             string concept = string.IsNullOrWhiteSpace(fromExit.TargetConcept) ? fromExit.Label : fromExit.TargetConcept;
             string fullConcept = $"{concept} (reached heading {fromExit.Direction} from {current?.Name}). Campaign premise: {repo.Campaign.Premise}. Recent player-driven events: {recentConsequences}";
 
+            // The region seed depends only on where the exit is (campaign seed, source region, exit),
+            // never on when it is authored: ahead of time and on travel give the same seed, and the
+            // shared gameplay RNG stream (skill checks, combat) is not consumed at a timing-dependent moment.
+            uint regionSeed = SceneAppearance.DeriveSeed(repo.Campaign.Seed,
+                "frontier-region|" + (current?.Id ?? "") + "|" + (fromExit.ExitId ?? ""));
             RegionRecord generated = await AuthorRegionBundleAsync(
                 repo,
                 regionConcept: fullConcept,
@@ -129,7 +144,10 @@ namespace EchoCradle.Rpg
                 returnRegionId: current?.Id ?? "",
                 returnLabel: current != null ? "Return to " + current.Name : "Back",
                 isStartingArea: false,
-                token: token);
+                token: token,
+                priority: priority,
+                unvisited: aheadOfTime,
+                seed: regionSeed);
 
             lock (repo.SyncRoot)
             {
@@ -370,13 +388,16 @@ namespace EchoCradle.Rpg
             string returnRegionId,
             string returnLabel,
             bool isStartingArea,
-            CancellationToken token)
+            CancellationToken token,
+            OrchestratorPriority priority = OrchestratorPriority.Blocking,
+            bool unvisited = false,
+            uint? seed = null)
         {
             uint regSeed;
             int regionNumber;
             lock (repo.SyncRoot)
             {
-                regSeed = repo.Rng.NextUInt();
+                regSeed = seed ?? repo.Rng.NextUInt();
                 regionNumber = repo.Regions.Count + 1;
             }
 
@@ -390,7 +411,8 @@ namespace EchoCradle.Rpg
                 Width = 34f,
                 Depth = 34f,
                 GroundColor = WorldRepository.SeededColor(repo.Campaign.WorldTheme + ":ground:" + regSeed, regSeed, 0.22f, 0.36f),
-                SkyColor = WorldRepository.SeededColor(repo.Campaign.WorldTheme + ":sky:" + regSeed, regSeed, 0.12f, 0.28f)
+                SkyColor = WorldRepository.SeededColor(repo.Campaign.WorldTheme + ":sky:" + regSeed, regSeed, 0.12f, 0.28f),
+                Unvisited = unvisited
             };
 
             var createdChars = new List<CharacterRecord>();
@@ -411,8 +433,9 @@ namespace EchoCradle.Rpg
 
             if (_client != null)
             {
-                JObject blueprint = await RequestLlmRegionBlueprintAsync(repo, regionConcept, isStartingArea, token)
-                    .ConfigureAwait(false);
+                // No ConfigureAwait(false): the commit below runs on the caller's context (Unity's main
+                // thread), so authoring ahead of time never mutates the world under main-thread readers.
+                JObject blueprint = await RequestLlmRegionBlueprintAsync(repo, regionConcept, isStartingArea, token, priority);
                 ApplyRegionBlueprint(repo, region, blueprint, createdChars, createdItems, createdSits);
             }
             else
@@ -422,6 +445,8 @@ namespace EchoCradle.Rpg
 
             lock (repo.SyncRoot)
             {
+                // Cancelled (left the area, menu, load, quit) after the model answered: commit nothing.
+                token.ThrowIfCancellationRequested();
                 region.Id = WorldRepository.UniqueSlugId("region", region.Name, repo.Regions, repo.Regions.Count + 1);
 
                 foreach (CharacterRecord ch in createdChars)
@@ -462,7 +487,8 @@ namespace EchoCradle.Rpg
                     allRegionChars,
                     createdItems.Where(i => string.IsNullOrEmpty(i.OwnerEntityId)).ToList());
                 repo.Regions[region.Id] = region;
-                repo.BumpSceneVersion();
+                // A region authored ahead of time changes nothing the player sees now.
+                if (!unvisited) repo.BumpSceneVersion();
             }
 
             return region;
@@ -472,10 +498,12 @@ namespace EchoCradle.Rpg
             WorldRepository repo,
             string regionConcept,
             bool isStartingArea,
-            CancellationToken token)
+            CancellationToken token,
+            OrchestratorPriority priority = OrchestratorPriority.Blocking)
         {
             JObject schema = BuildRegionBlueprintSchema();
-            string existingRegions = string.Join(", ", repo.Regions.Values.Select(r => r.Name));
+            // Only places the player has been to: regions authored ahead of time stay unknown.
+            string existingRegions = string.Join(", ", repo.DiscoveredRegions().Select(r => r.Name));
             string skillList = string.Join(", ", repo.Manifest.Skills.Select(s => s.Name));
             string integrityPool = repo.Manifest.Resources.FirstOrDefault(r => r.IsIntegrity)?.Name ?? "Resolve";
 
@@ -504,7 +532,7 @@ namespace EchoCradle.Rpg
 
                     return await _client.StructuredJsonAsync(
                         messages, schema, maxTokens: 1536, temperature: attempt == 1 ? 0.7f : 0.45f, deadlineMs: 120000, cancellationToken: token,
-                        priority: OrchestratorPriority.Blocking)
+                        priority: priority)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)

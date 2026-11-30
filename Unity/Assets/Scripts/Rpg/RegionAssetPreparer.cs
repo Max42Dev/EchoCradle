@@ -78,6 +78,73 @@ namespace EchoCradle.Rpg
 
         /// <summary>Best effort; must not throw.</summary>
         Task ReleaseAsync(GeneratedSceneAsset asset);
+
+        /// <summary>
+        /// Raise the priority of everything this generator has submitted and not finished, and
+        /// of later graphs (never lowers). Best effort: throws only on cancellation.
+        /// </summary>
+        Task RaisePriorityAsync(OrchestratorPriority priority, CancellationToken token);
+    }
+
+    /// <summary>
+    /// Appearance keys being generated right now, shared by every preparer of one store, so
+    /// the same appearance is never generated twice at the same time (e.g. by the loading
+    /// screen and by background preparation of a nearby area). Thread-safe.
+    /// </summary>
+    public sealed class AppearanceClaims
+    {
+        public sealed class Claim
+        {
+            internal Claim(string key, object owner) { Key = key; Owner = owner; }
+            public string Key { get; }
+            /// <summary>The preparer generating it (so a waiting loading screen can raise its priority).</summary>
+            public object Owner { get; }
+            internal readonly TaskCompletionSource<bool> Done =
+                new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private readonly object _sync = new object();
+        private readonly Dictionary<string, Claim> _owners = new Dictionary<string, Claim>(StringComparer.Ordinal);
+
+        /// <summary>Claims <paramref name="key"/>, or returns null and the current claim (its task completes when released).</summary>
+        public Claim TryClaim(string key, out Task inFlight, object owner = null) => TryClaim(key, owner, out inFlight, out _);
+
+        public Claim TryClaim(string key, object owner, out Task inFlight, out Claim existing)
+        {
+            lock (_sync)
+            {
+                if (_owners.TryGetValue(key, out existing))
+                {
+                    inFlight = existing.Done.Task;
+                    return null;
+                }
+                var claim = new Claim(key, owner);
+                _owners[key] = claim;
+                inFlight = null;
+                return claim;
+            }
+        }
+
+        /// <summary>Lets go of a claim (idempotent; never releases somebody else's claim of the key).</summary>
+        public void Release(Claim claim)
+        {
+            if (claim == null) return;
+            lock (_sync)
+            {
+                if (_owners.TryGetValue(claim.Key, out Claim owner) && owner == claim) _owners.Remove(claim.Key);
+            }
+            claim.Done.TrySetResult(true);
+        }
+
+        public bool IsClaimed(string key)
+        {
+            lock (_sync) return key != null && _owners.ContainsKey(key);
+        }
+
+        public int Count
+        {
+            get { lock (_sync) return _owners.Count; }
+        }
     }
 
     /// <summary>How a failed attempt is handled.</summary>
@@ -176,16 +243,23 @@ namespace EchoCradle.Rpg
         private readonly Func<TimeSpan, CancellationToken, Task> _delay;
         private readonly Action<string> _log;
         private readonly Func<AppearanceRequest, byte[], CancellationToken, Task> _accept;
+        private readonly AppearanceClaims _claims;
         private readonly Stopwatch _uptime = Stopwatch.StartNew();
 
         public PreparationStatus Status { get; private set; } = new PreparationStatus();
         public int GenerationsStarted { get; private set; }
         public double Now => _clock();
 
+        /// <summary>
+        /// The player waits for this preparation (loading screen): when it has to wait for an appearance
+        /// another (background) preparation is generating, that preparation is raised to blocking priority.
+        /// </summary>
+        public bool PromoteWhenWaiting { get; set; }
+
         public RegionAssetPreparer(SceneAssetStore store, ISceneAssetGenerator generator, string unavailableReason,
             Func<byte[], uint, SceneMeshProvenance> validate = null, Func<double> clock = null,
             Func<TimeSpan, CancellationToken, Task> delay = null, Action<string> log = null,
-            Func<AppearanceRequest, byte[], CancellationToken, Task> accept = null)
+            Func<AppearanceRequest, byte[], CancellationToken, Task> accept = null, AppearanceClaims claims = null)
         {
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _generator = generator;
@@ -195,7 +269,15 @@ namespace EchoCradle.Rpg
             _delay = delay ?? ((span, token) => Task.Delay(span, token));
             _log = log ?? (_ => { });
             _accept = accept;
+            _claims = claims;
         }
+
+        /// <summary>
+        /// The player now waits for this preparation (travel to an area prepared in the
+        /// background): raise its remaining orchestrator jobs to blocking priority.
+        /// </summary>
+        public Task PromoteAsync(CancellationToken token) =>
+            _generator == null ? Task.CompletedTask : _generator.RaisePriorityAsync(OrchestratorPriority.Blocking, token);
 
         /// <summary>Seed for attempt <paramref name="attempt"/> (1-based); attempt 1 is the request seed.</summary>
         public static uint AttemptSeed(AppearanceRequest request, int attempt)
@@ -247,7 +329,12 @@ namespace EchoCradle.Rpg
             return AttemptFailureKind.Content;
         }
 
-        /// <summary>Throws only <see cref="OperationCanceledException"/>; nothing partial is stored.</summary>
+        /// <summary>
+        /// Throws only <see cref="OperationCanceledException"/>; nothing partial is stored.
+        /// Appearances another preparer is generating right now (shared <see cref="AppearanceClaims"/>)
+        /// are not generated again: this preparation waits for them and then uses the stored result
+        /// (or generates them itself if the other one gave up).
+        /// </summary>
         /// <param name="alreadyVerified">Hashes already decoded this session; their files are not re-read.</param>
         public async Task<PreparationResult> PrepareAsync(IReadOnlyList<AppearanceRequest> requests, CancellationToken token,
             Func<string, bool> alreadyVerified = null)
@@ -256,7 +343,54 @@ namespace EchoCradle.Rpg
             var status = new PreparationStatus { UniqueCount = requests.Count, StartedAt = _clock() };
             Status = status;
             var result = new PreparationResult();
+            var held = new Dictionary<string, AppearanceClaims.Claim>(StringComparer.Ordinal);
+            try
+            {
+                IReadOnlyList<AppearanceRequest> pending = requests;
+                while (true)
+                {
+                    var deferred = new List<AppearanceRequest>();
+                    var others = new List<Task>();
+                    await PreparePassAsync(pending, status, result, held, deferred, others, token, alreadyVerified);
+                    if (!result.Ok || deferred.Count == 0) break;
+                    status.CurrentName = "";
+                    status.CurrentStep = "";
+                    status.WaitingReason = deferred.Count == 1
+                        ? "Waiting for '" + deferred[0].DisplayName + "', already being generated for another area"
+                        : "Waiting for " + deferred.Count + " 3D models already being generated for another area";
+                    Log(result, "waiting for " + deferred.Count + " appearance(s) generated by another preparation");
+                    await WhenAllAsync(others, token);
+                    status.WaitingReason = "";
+                    pending = deferred;
+                }
+            }
+            finally
+            {
+                foreach (AppearanceClaims.Claim claim in held.Values) _claims?.Release(claim);
+            }
+            result.Cached = status.Cached;
+            status.CurrentName = "";
+            status.CurrentStep = "";
+            status.WaitingReason = "";
+            result.TotalSeconds = _clock() - status.StartedAt;
+            return result;
+        }
 
+        private static async Task WhenAllAsync(List<Task> tasks, CancellationToken token)
+        {
+            var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (token.Register(() => cancelled.TrySetResult(true)))
+            {
+                await Task.WhenAny(Task.WhenAll(tasks), cancelled.Task);
+                token.ThrowIfCancellationRequested();
+            }
+        }
+
+        /// <summary>One pass: reuse stored assets, claim and generate the missing ones, defer those claimed elsewhere.</summary>
+        private async Task PreparePassAsync(IReadOnlyList<AppearanceRequest> requests, PreparationStatus status,
+            PreparationResult result, Dictionary<string, AppearanceClaims.Claim> held, List<AppearanceRequest> deferred,
+            List<Task> others, CancellationToken token, Func<string, bool> alreadyVerified)
+        {
             // Stored assets first: verify the file still matches its hash, else regenerate it.
             var missing = new List<AppearanceRequest>();
             foreach (AppearanceRequest request in requests)
@@ -280,24 +414,60 @@ namespace EchoCradle.Rpg
                         status.Cached++;
                         continue;
                     }
+                    if (_claims != null && _claims.IsClaimed(request.Key))
+                    {
+                        // Being regenerated by another preparation right now: wait for it.
+                        missing.Add(request);
+                        continue;
+                    }
                     Log(result, "stored asset " + request.Key + " failed its hash check; regenerating");
                     try { _store.Forget(request.Key); }
                     catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                     {
                         result.Failure = new PreparationFailure(request, "Cannot write the 3D asset folder: " + error.Message, 0);
-                        return result;
+                        return;
                     }
                 }
                 missing.Add(request);
             }
-            result.Cached = status.Cached;
-            status.ToGenerate = missing.Count;
+
+            // Claim what nobody else is generating; wait for the rest instead of generating it twice.
+            var mine = new List<AppearanceRequest>();
+            foreach (AppearanceRequest request in missing)
+            {
+                if (held.ContainsKey(request.Key))
+                {
+                    mine.Add(request);
+                    continue;
+                }
+                if (_claims != null)
+                {
+                    AppearanceClaims.Claim claim = _claims.TryClaim(request.Key, this, out Task inFlight,
+                        out AppearanceClaims.Claim existing);
+                    if (claim == null)
+                    {
+                        deferred.Add(request);
+                        others.Add(inFlight);
+                        if (PromoteWhenWaiting && existing?.Owner is RegionAssetPreparer owner && owner != this)
+                        {
+                            Log(result, "'" + request.DisplayName + "' is being generated by another preparation; raising it to blocking priority");
+                            try { await owner.PromoteAsync(token); }
+                            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                            catch (Exception error) { Log(result, "raise failed: " + Describe(error)); }
+                        }
+                        continue;
+                    }
+                    held[request.Key] = claim;
+                }
+                mine.Add(request);
+            }
+            missing = mine;
+            status.ToGenerate += missing.Count;
 
             if (missing.Count > 0 && _generator == null)
             {
                 result.Failure = new PreparationFailure(missing[0], _unavailableReason, 0);
-                result.TotalSeconds = _clock() - status.StartedAt;
-                return result;
+                return;
             }
 
             var attempts = new Dictionary<string, AttemptState>();
@@ -343,6 +513,12 @@ namespace EchoCradle.Rpg
                         status.GenerateIndex = Math.Min(status.Generated + 1, status.ToGenerate);
                         Log(result, $"ready '{job.Request.DisplayName}' attempt={job.Attempt} seed={job.Seed} mesh={timing.MeshPipelineId} " +
                                     $"image={timing.ImageSeconds:F1}s mesh={timing.MeshSeconds:F1}s total={timing.TotalSeconds:F1}s");
+                        // Stored: anyone waiting for this appearance can use it now.
+                        if (held.TryGetValue(job.Request.Key, out AppearanceClaims.Claim claim))
+                        {
+                            held.Remove(job.Request.Key);
+                            _claims?.Release(claim);
+                        }
                         return true;
                     }
                     string described = Describe(error);
@@ -447,11 +623,6 @@ namespace EchoCradle.Rpg
                     await _delay(TimeSpan.FromSeconds(roundWait), token);
                 }
             }
-            status.CurrentName = "";
-            status.CurrentStep = "";
-            status.WaitingReason = "";
-            result.TotalSeconds = _clock() - status.StartedAt;
-            return result;
         }
 
         private sealed class AttemptState

@@ -336,8 +336,37 @@ graph, and `orchestrator/scheduler.py` decides parallelism through admission
 at blocking priority. Built-player smoke, new world seed 7777: 8 models in 969.7 s
 (121 s each, against 251 s before), pictures 3 s and meshes 71-118 s once warm;
 evidence in `experiments/three-d-generation/0113-scene-asset-backends/results/unity-20261129T220202Z/`
-and the `orchestration-*` runs there. Item 3 (preparing the next area in the
-background) is not implemented yet.
+and the `orchestration-*` runs there.
+
+**2026-11-30, item 3 (prepare the next area while the player plays):** done.
+On every region entry (new world, load, travel, God Mode teleport) the game plans
+the unlocked exits, nearest to the player first (`Rpg/NearbyAreaPreparation.cs`),
+and works through them one area at a time at background priority: a frontier exit's
+region is authored by the world director first (stored exactly like a travelled-to
+region, the exit is linked and saved, but the region is `Unvisited` and hidden from
+the journal, narrator view, prompts' "Already visited locales", God Mode and exit
+labels until entered), then its pictures and 3D models are generated into the normal
+store. Existing regions without models get only the assets. Travel uses the result:
+a prepared area is entered without a loading screen; work still running for the
+destination is taken over and raised to blocking priority (`POST /v1/batches/{id}/priority`),
+its remaining progress shown on the loading screen; nothing is generated twice
+(`AppearanceClaims` shared by the loading-screen and background preparers). Entering
+another region cancels work for areas no longer adjacent; menu, load and quit cancel
+everything; stored results stay and a load resumes from them. While the player talks,
+the game holds an interactive session (`POST /v1/control/interactive-hold`) so background
+work never evicts the LLM, and the director never starts authoring during a conversation.
+Interactive replies are never abandoned client-side while queued (deadlines count from
+job start). Semantic change: a frontier region now reflects events up to the moment
+the player *entered* the neighbouring region, not the moment of travel. Its seed is
+derived from (campaign seed, source region, exit), so ahead-of-time and on-travel
+authoring use the same seed and no longer draw from the gameplay RNG.
+Built-player evidence (three runs, `experiments/three-d-generation/0113-scene-asset-backends/results/unity-nextarea-*`):
+authoring ahead 40-76 s, then 8-9 models in 969-1431 s in the background; travel through the
+prepared exit 0.26-2.3 s, no loading screen, 0 generation calls. Known cost on this
+machine: TripoSG does not fit beside the resident LLM, so a background mesh only starts
+after the 120 s idle period and then evicts the LLM; an NPC reply asked while such a mesh
+runs waits for it plus an LLM reload (258.6 s measured with a cold worker load; 21.7-54 s
+while only the director was authoring).
 
 Research and architecture inspection complete. **No pair selected or approved;
 no backend implementation, game changes, generated assets, or test results.**

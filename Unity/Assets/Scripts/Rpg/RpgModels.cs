@@ -249,6 +249,12 @@ namespace EchoCradle.Rpg
         public Vec3Data SpawnPoint { get; set; } = new Vec3Data(0f, 0f, -8f);
         public List<PropRecord> Props { get; set; } = new List<PropRecord>();
         public List<RegionExit> Exits { get; set; } = new List<RegionExit>();
+        /// <summary>
+        /// Authored ahead of time (background preparation of the area behind a frontier exit)
+        /// and not entered yet. Such a region, its people, items and situations are hidden from
+        /// everything player-facing (journal, narrator, prompts, God Mode) until the first visit.
+        /// </summary>
+        public bool Unvisited { get; set; }
     }
 
     [JsonConverter(typeof(StringEnumConverter))]

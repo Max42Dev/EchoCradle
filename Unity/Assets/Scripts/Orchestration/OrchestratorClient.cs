@@ -369,6 +369,9 @@ namespace EchoCradle.Orchestration
             }
         }
 
+        /// <summary>Longest time a non-visual job may wait in the orchestrator's queue before the client gives up.</summary>
+        internal const int QueueLimitMs = 10 * 60 * 1000;
+
         internal async Task<JObject> RunJobAsync(JObject spec, CancellationToken token,
             Action<string> submitted = null, Action checkSocket = null, bool returnTerminal = false,
             Func<Task> admittedAsync = null)
@@ -378,13 +381,26 @@ namespace EchoCradle.Orchestration
             bool rejected = false;
             JObject latest = null;
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            bool started = false;
             string kind = (string)spec["kind"];
             bool visual = kind == "image" || kind == "image_to_3d" || kind == "animate_3d";
             int deadlineMs = OrchestratorWire.Integer(spec["deadline_ms"], 1000, visual ? 3600000 : 120000);
             if (spec["idempotency_key"] == null) spec["idempotency_key"] = Guid.NewGuid().ToString("D");
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime))
             {
-                deadline.CancelAfter(deadlineMs);
+                // deadline_ms bounds the run time from the moment the job starts, like the server:
+                // a job queued behind other work (e.g. a background 3D model, 1-3 min) is not given up
+                // on locally while it waits. Only a generous cap bounds the queue time of non-visual
+                // (interactive-style) jobs, so a stalled service cannot hang a reply forever. Each
+                // HTTP call has its own short bound; callers cancel.
+                if (!visual) deadline.CancelAfter(QueueLimitMs);
+                void StartClock(string state)
+                {
+                    if (started || state == "queued") return;
+                    started = true;
+                    clock.Restart();
+                    deadline.CancelAfter(deadlineMs);
+                }
                 try
                 {
                     JObject snapshot = await JsonAsync(HttpMethod.Post, "/v1/jobs", spec,
@@ -402,6 +418,7 @@ namespace EchoCradle.Orchestration
                         checkSocket?.Invoke();
                         var job = new OrchestratorJob(snapshot);
                         string state = job.State;
+                        StartClock(state);
                         if (state == "succeeded" || state == "failed" || state == "cancelled")
                         {
                             terminal = true;
@@ -424,7 +441,7 @@ namespace EchoCradle.Orchestration
                 }
                 catch (OperationCanceledException)
                 {
-                    int remaining = deadlineMs - (int)clock.ElapsedMilliseconds;
+                    int remaining = started ? deadlineMs - (int)clock.ElapsedMilliseconds : Math.Max(1000, deadlineMs);
                     if (id != null && remaining > 0 && !Lifetime.IsCancellationRequested)
                     {
                         // Caller cancellation revokes callbacks immediately; use the remaining total
@@ -542,7 +559,8 @@ namespace EchoCradle.Orchestration
                 string artifact = null;
                 bool consumed = false;
                 bool definiteRejection = false;
-                linked.CancelAfter(120000);
+                // No total bound: the job's run time is bounded from its start (RunJobAsync) and every
+                // HTTP call has its own; queueing behind background work never fails the request.
                 try
                 {
                     JObject upload = await JsonAsync(HttpMethod.Post, "/v1/artifacts", null, linked.Token,
@@ -578,7 +596,7 @@ namespace EchoCradle.Orchestration
                     throw new OrchestratorException("INVALID_TTS_TEXT");
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Lifetime))
                 {
-                    linked.CancelAfter(120000); // Total: admission, polling, download, verification and cleanup.
+                    // Run time is bounded from the job's start (RunJobAsync); each HTTP call has its own bound.
                     JObject result = await RunJobAsync(new JObject
                     {
                         ["kind"] = "tts", ["priority"] = OrchestratorPriorities.Wire(priority),

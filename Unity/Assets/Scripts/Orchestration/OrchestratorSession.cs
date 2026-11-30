@@ -380,15 +380,17 @@ namespace EchoCradle.Orchestration
             }
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token))
             {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                linked.CancelAfter(deadlineMs);
-                await _turnGate.WaitAsync(linked.Token).ConfigureAwait(false);
+                // deadline_ms bounds the turn's run time from the job's start (RunJobAsync), not the
+                // time it waits for the model: an interactive reply queued behind background work is
+                // never abandoned locally. Callers cancel through the token.
+                // Bounded like a queued job (OrchestratorClient.QueueLimitMs): the previous turn may itself wait.
+                if (!await _turnGate.WaitAsync(OrchestratorClient.QueueLimitMs, linked.Token).ConfigureAwait(false))
+                    throw new OrchestratorException("DEADLINE_EXCEEDED", phase: "operation");
                 bool succeeded = false;
                 try
                 {
                     Check();
-                    int remaining = deadlineMs - (int)clock.ElapsedMilliseconds;
-                    if (remaining < 1000) throw new OrchestratorException("DEADLINE_EXCEEDED", phase: "operation");
+                    int remaining = deadlineMs;
                     lock (_sync)
                     {
                         _turn = Guid.NewGuid().ToString("D");
@@ -401,7 +403,6 @@ namespace EchoCradle.Orchestration
                         _delta = onDelta;
                         _end = NewSignal();
                         _turnStop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
-                        _turnStop.CancelAfter(remaining);
                     }
                     JObject result = await _client.RunJobAsync(new JObject
                     {
@@ -420,7 +421,8 @@ namespace EchoCradle.Orchestration
                     OrchestratorJob final;
                     lock (_sync) final = new OrchestratorJob(result, _executed, _partialText);
                     if (final.State != "succeeded") return final;
-                    // Drain preceding deltas before the caller can start the next turn.
+                    // Drain preceding deltas before the caller can start the next turn (bounded).
+                    lock (_sync) _turnStop.CancelAfter(TimeSpan.FromSeconds(10));
                     await WaitAsync(_end.Task, _turnStop.Token).ConfigureAwait(false);
                     Check();
                     lock (_sync) final = new OrchestratorJob(result, _executed, _partialText);

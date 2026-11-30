@@ -113,9 +113,11 @@ namespace EchoCradle.Rpg
                             }));
                         var exits = new JArray((reg?.Exits ?? new List<RegionExit>()).Take(6).Select(e => new JObject
                         {
-                            ["id"] = e.ExitId, ["label"] = e.Label, ["locked"] = e.IsLocked, ["target"] = e.TargetRegionId
+                            ["id"] = e.ExitId, ["label"] = e.Label, ["locked"] = e.IsLocked,
+                            // A region authored ahead of time stays unknown (its id is a name slug).
+                            ["target"] = repo.IsRegionDiscovered(e.TargetRegionId) ? e.TargetRegionId : ""
                         }));
-                        var sits = new JArray(repo.Situations.Values
+                        var sits = new JArray(repo.DiscoveredSituations()
                             .Where(s => reg == null || s.RegionId == reg.Id || s.Status != SituationStatus.Resolved)
                             .Take(8)
                             .Select(s => new JObject
@@ -133,7 +135,7 @@ namespace EchoCradle.Rpg
                             ["items"] = items,
                             ["exits"] = exits,
                             ["situations"] = sits,
-                            ["regionsAvailable"] = new JArray(repo.Regions.Keys.Take(12))
+                            ["regionsAvailable"] = new JArray(repo.DiscoveredRegions().Select(r => r.Id).Take(12))
                         };
                     }
 
@@ -420,7 +422,7 @@ namespace EchoCradle.Rpg
                         Enum.TryParse((string)args["status"] ?? "Resolved", true, out SituationStatus st);
                         string note = (string)args["note"] ?? "Adjusted via God Mode.";
 
-                        SituationRecord sit = repo.Situations.Values.FirstOrDefault(s =>
+                        SituationRecord sit = repo.DiscoveredSituations().FirstOrDefault(s =>
                             string.Equals(s.Id, query, StringComparison.OrdinalIgnoreCase) ||
                             s.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
                         if (sit == null)
@@ -501,7 +503,8 @@ namespace EchoCradle.Rpg
                             repo.BumpSceneVersion();
                             return new JObject { ["ok"] = true, ["message"] = msg };
                         }
-                        RegionRecord dest = repo.Regions.Values.FirstOrDefault(r =>
+                        // Only visited places: regions authored ahead of time stay unknown.
+                        RegionRecord dest = repo.DiscoveredRegions().FirstOrDefault(r =>
                             string.Equals(r.Id, target, StringComparison.OrdinalIgnoreCase) ||
                             r.Name.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0);
                         if (dest != null)
@@ -670,7 +673,7 @@ namespace EchoCradle.Rpg
             }
             if (lower.Contains("resolve") || lower.Contains("complete") || lower.Contains("quest") || lower.Contains("situation"))
             {
-                string sitTitle = repo.Situations.Values.FirstOrDefault()?.Title ?? "Local Situation";
+                string sitTitle = repo.DiscoveredSituations().FirstOrDefault()?.Title ?? "Local Situation";
                 ExecuteGodTool(repo, "god_edit_situation", new JObject
                 {
                     ["title_or_id"] = sitTitle, ["status"] = "Resolved", ["note"] = "Resolved by God Mode."
@@ -700,11 +703,11 @@ namespace EchoCradle.Rpg
         private static CharacterRecord FindCharacterFuzzy(WorldRepository repo, string query)
         {
             if (string.IsNullOrWhiteSpace(query)) return null;
-            if (repo.Characters.TryGetValue(query, out CharacterRecord exact)) return exact;
+            if (repo.Characters.TryGetValue(query, out CharacterRecord exact) && repo.IsRegionDiscovered(exact.RegionId)) return exact;
             if (string.Equals(query, "player", StringComparison.OrdinalIgnoreCase)) return repo.Player;
-            return repo.Characters.Values.FirstOrDefault(c =>
+            return repo.Characters.Values.FirstOrDefault(c => repo.IsRegionDiscovered(c.RegionId) && (
                 c.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                c.Id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+                c.Id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
         private static PropRecord FindPropFuzzy(RegionRecord reg, string query)
@@ -719,10 +722,13 @@ namespace EchoCradle.Rpg
         private static ItemRecord FindItemFuzzy(WorldRepository repo, string query)
         {
             if (string.IsNullOrWhiteSpace(query)) return null;
-            if (repo.Items.TryGetValue(query, out ItemRecord exact)) return exact;
-            return repo.Items.Values.FirstOrDefault(i =>
+            bool Known(ItemRecord i) => repo.IsRegionDiscovered(
+                string.IsNullOrEmpty(i.OwnerEntityId) ? i.RegionId
+                    : repo.Characters.TryGetValue(i.OwnerEntityId, out CharacterRecord owner) ? owner.RegionId : "");
+            if (repo.Items.TryGetValue(query, out ItemRecord exact) && Known(exact)) return exact;
+            return repo.Items.Values.FirstOrDefault(i => Known(i) && (
                 i.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                i.Id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+                i.Id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
         private static float Clamp01(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);

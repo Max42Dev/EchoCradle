@@ -491,6 +491,7 @@ namespace EchoCradle.Rpg
                     return SimulationResult.Fail("NO_PLAYER", "Player missing.");
 
                 repo.Campaign.CurrentRegionId = dest.Id;
+                dest.Unvisited = false; // discovered now (it may have been authored ahead of time)
                 player.RegionId = dest.Id;
                 player.Position = new Vec3Data(dest.SpawnPoint.X, dest.SpawnPoint.Y, dest.SpawnPoint.Z);
                 repo.AdvanceTime(15);

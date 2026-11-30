@@ -338,7 +338,7 @@ namespace EchoCradle.Rpg
                             string title = (string)args["title"] ?? "Shifting Tides";
                             string desc = (string)args["description"] ?? "";
                             Enum.TryParse((string)args["status"], true, out SituationStatus st);
-                            SituationRecord existing = repo.Situations.Values.FirstOrDefault(s =>
+                            SituationRecord existing = repo.DiscoveredSituations().FirstOrDefault(s =>
                                 s.Title.IndexOf(title, StringComparison.OrdinalIgnoreCase) >= 0)
                                 ?? repo.Situations.Values.FirstOrDefault(s => s.RegionId == reg.Id && s.Status != SituationStatus.Resolved);
                             if (existing != null)

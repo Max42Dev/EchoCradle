@@ -32,7 +32,7 @@ namespace EchoCradle.Tests
             catch (Exception) { }
         }
 
-        private static CampaignData Campaign(uint seed = 77u) =>
+        internal static CampaignData Campaign(uint seed = 77u) =>
             new CampaignData { Seed = seed, WorldTheme = "Clockwork Marsh Kingdom" };
 
         // ---------------- keys, seeds, prompts ----------------
@@ -191,7 +191,7 @@ namespace EchoCradle.Tests
         // ---------------- preparer ----------------
 
         /// <summary>Runs each graph's jobs in order; Behaviour(n, seed) makes the nth job's result.</summary>
-        private sealed class FakeGenerator : ISceneAssetGenerator
+        internal sealed class FakeGenerator : ISceneAssetGenerator
         {
             public readonly List<uint> Seeds = new List<uint>();
             public readonly List<int> RoundSizes = new List<int>();
@@ -227,9 +227,17 @@ namespace EchoCradle.Tests
                 Released++;
                 return Task.CompletedTask;
             }
+
+            public readonly List<OrchestratorPriority> Raised = new List<OrchestratorPriority>();
+
+            public Task RaisePriorityAsync(OrchestratorPriority priority, CancellationToken token)
+            {
+                lock (Raised) Raised.Add(priority);
+                return Task.CompletedTask;
+            }
         }
 
-        private static GeneratedSceneAsset Asset(byte[] glb)
+        internal static GeneratedSceneAsset Asset(byte[] glb)
         {
             var a = new GeneratedSceneAsset { Glb = glb, Png = new byte[] { 9 }, ImagePipelineId = "dreamshaper-8:cuda" };
             a.ArtifactIds.Add("a");
@@ -243,7 +251,7 @@ namespace EchoCradle.Tests
             return store;
         }
 
-        private static List<AppearanceRequest> Requests(params string[] labels) =>
+        internal static List<AppearanceRequest> Requests(params string[] labels) =>
             labels.Select(l => SceneAppearance.ForProp(new PropRecord { Label = l }, Campaign())).ToList();
 
         [Test]
@@ -487,7 +495,7 @@ namespace EchoCradle.Tests
 
         // ---------------- helpers ----------------
 
-        private static OrchestratorException NewOrchestratorException(string code)
+        internal static OrchestratorException NewOrchestratorException(string code)
         {
             ConstructorInfo ctor = typeof(OrchestratorException).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)
                 .First(c => c.GetParameters().Length > 0 && c.GetParameters()[0].ParameterType == typeof(string));
@@ -496,7 +504,7 @@ namespace EchoCradle.Tests
             return (OrchestratorException)ctor.Invoke(args);
         }
 
-        private static byte[] ContractGlb(uint seed, string pipeline = "triposg:cuda") => Glb(new JObject
+        internal static byte[] ContractGlb(uint seed, string pipeline = "triposg:cuda") => Glb(new JObject
         {
             ["asset"] = new JObject
             {
@@ -516,7 +524,7 @@ namespace EchoCradle.Tests
             ["meshes"] = new JArray(new JObject { ["primitives"] = new JArray() })
         });
 
-        private static byte[] Glb(JObject doc)
+        internal static byte[] Glb(JObject doc)
         {
             byte[] json = Encoding.UTF8.GetBytes(doc.ToString(Newtonsoft.Json.Formatting.None));
             int padded = (json.Length + 3) / 4 * 4;
