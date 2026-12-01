@@ -293,6 +293,35 @@ namespace EchoCradle.Rpg
                 vad["nativeDirectory"] = InterviewLaunchOptions.Resolve(projectRoot, (string)vad["nativeDirectory"]);
         }
 
+        /// <summary>
+        /// Logs background model loading as the service reports it. Observation only: nothing
+        /// waits for it, and it stops once the service reports preload_done.
+        /// </summary>
+        private static async Task MonitorBackgroundStartupAsync(OrchestratorClient client, CancellationToken token)
+        {
+            try
+            {
+                for (int tick = 0; tick < 3600 && !token.IsCancellationRequested; tick++)
+                {
+                    JObject caps = await client.CapabilitiesAsync(token);
+                    StartupTiming.LogServiceTimeline(caps);
+                    if (caps?["startup"]?["timeline"] is JArray timeline)
+                    {
+                        foreach (JToken entry in timeline)
+                        {
+                            if ((string)entry["event"] == "preload_done") return;
+                        }
+                    }
+                    await Task.Delay(1000, token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                Debug.LogWarning("Startup monitor stopped: " + error.Message);
+            }
+        }
+
         private async Task BootstrapOrchestratorAsync()
         {
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--offline-fallback") >= 0)
@@ -305,6 +334,7 @@ namespace EchoCradle.Rpg
             }
 
             _companionStatus = "Connecting to local Model Orchestrator…";
+            StartupTiming.Mark("orchestrator-spawn");
             OwnedOrchestrator owner = null;
             try
             {
@@ -332,7 +362,7 @@ namespace EchoCradle.Rpg
                         if (svcState == "ready") break;
                         if (svcState == "failed" || svcState == "stopped" || svcState == "draining")
                             throw new OrchestratorException("SERVICE_" + (svcState ?? "FAILED").ToUpperInvariant());
-                        _companionStatus = "Warming up local AI models (" + (svcState ?? "starting") + ")…";
+                        _companionStatus = "Starting local AI service (" + (svcState ?? "starting") + ")…";
                         await Task.Delay(350, readyCts.Token);
                     }
                 }
@@ -344,6 +374,9 @@ namespace EchoCradle.Rpg
                 _owner = owner;
                 owner = null;
                 _companionReady = true;
+                StartupTiming.Mark("orchestrator-ready");
+                StartupTiming.LogServiceTimeline(caps);
+                _ = MonitorBackgroundStartupAsync(_owner.Client, _appCts.Token);
                 _companionStatus = "Local Model Orchestrator ready (" + (_voiceEnabled ? "Voice + Text" : "Text Mode") + ").";
                 RebuildAgentServices(_owner.Client);
                 string imagePipeline = (string)caps.SelectToken("kinds.image.pipeline_id");
@@ -660,18 +693,24 @@ namespace EchoCradle.Rpg
         public async Task LoadSavedWorldAsync(string folderPath)
         {
             _nearby.CancelAll(); // Background work belongs to the previous world.
+            StartupTiming.Mark("load-save-requested");
             try
             {
                 if (_companionBootstrapTask != null && !_companionBootstrapTask.IsCompleted)
                 {
                     _phase = GamePhase.GeneratingWorld;
                     _busyMessage = "Finishing Model Orchestrator startup…";
+                    StartupTiming.Mark("load-save-waiting-for-service");
                     await _companionBootstrapTask;
                 }
+                StartupTiming.Mark("load-save-service-ready");
                 if (_worldArchitect == null) RebuildAgentServices(_owner?.Client);
                 _repo = WorldRepository.LoadFromDisk(folderPath);
                 if (await EnterExplorationFromRepoAsync("Loading saved world"))
+                {
+                    StartupTiming.Mark("save-shown");
                     AppendFeed($"[Loaded] Restored '{_repo.Campaign.WorldTheme}' at {_repo.CurrentRegion?.Name}.");
+                }
             }
             catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
             catch (Exception ex)
@@ -847,8 +886,13 @@ namespace EchoCradle.Rpg
                 RegionRecord current = repo?.CurrentRegion;
                 if (current == null || !await PrepareRegionAsync(current.Id, title)) return false;
                 if (_repo != repo) return false;
+                StartupTiming.Mark("region-prepared", "region=" + current.Id);
                 _phase = GamePhase.Exploring;
-                if (Rebuild3DRegionScene()) return true;
+                if (Rebuild3DRegionScene())
+                {
+                    StartupTiming.Mark("region-shown", "region=" + current.Id);
+                    return true;
+                }
             }
             Debug.LogWarning("Region could not be built from its prepared 3D models after several passes.");
             return false;

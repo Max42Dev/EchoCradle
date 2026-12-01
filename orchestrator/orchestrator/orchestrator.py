@@ -203,7 +203,7 @@ class ModelOrchestrator:
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> None:
-        """Nonblocking prefetch; never warm inference hosts."""
+        """Nonblocking download prefetch. Loading into memory is ``preload``; never inference."""
         with self._lifecycle:
             if self._stopped:
                 raise AdmissionError("startup", code="ORCHESTRATOR_STOPPED")
@@ -305,6 +305,27 @@ class ModelOrchestrator:
             raise self._dependency_error(role, exc) from exc
         with self._admission.request(role) as host:
             yield host
+
+    def preload(self, capability: str | Modality, *, should_stop: Callable[[], bool] | None = None,
+                mark: Callable[[str], None] | None = None) -> None:
+        """Load one selected model into memory without running any inference.
+
+        Waits for its download (provisioning), then loads it only if it fits free
+        memory. Raises ``AdmissionError`` (memory, unsupported, stopped) or
+        ``ProvisioningFailed`` wrapped as ``AdmissionError``; the caller skips the model.
+        """
+        role = self._role(capability)
+        try:
+            self._provisioned(role).result()
+        except ProvisioningFailed as exc:
+            raise self._dependency_error(role, exc) from exc
+        if mark is not None:
+            mark("provisioned")
+        ticket = self._admission.admit(role, preload=True)
+        ticket.should_stop = should_stop
+        with self._admission.use(ticket):
+            if mark is not None:
+                mark("loaded")
 
     def ensure_model(self, capability: str | Modality):
         """Prepare selection only; direct inference must still hold request()."""

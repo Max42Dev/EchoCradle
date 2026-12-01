@@ -84,7 +84,7 @@ def test_priorities_dependencies_shared_dedup_and_demand_promotion() -> None:
         "image": pipeline("image", "image", "shared"),
         "tts": pipeline("tts", "tts"),
         "agentic": pipeline("agentic", "agent"),
-    }, inventory)
+    }, inventory, priority=("agentic", "tts", "image", "image_to_3d"))
     try:
         coordinator.start()
         assert entered.wait(5)

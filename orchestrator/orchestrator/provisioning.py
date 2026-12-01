@@ -26,7 +26,7 @@ from orchestrator.pipelines import PipelineDescriptor
 from orchestrator.storage import ManagedStorage, StorageLease
 from orchestrator.store import ModelStore
 
-DEFAULT_PRIORITY = ("agentic", "tts", "stt", "image", "image_to_3d", "animation")
+DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "image_to_3d", "animation")
 
 
 @dataclass(frozen=True)

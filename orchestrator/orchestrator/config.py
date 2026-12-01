@@ -15,7 +15,9 @@ from typing import Any
 from .paths import app_dir
 
 CAPABILITIES = ("agentic", "tts", "stt", "image", "image_to_3d", "animation")
-DEFAULT_PRIORITY = CAPABILITIES
+# Download and background-load order: speech and reaction models first, then the
+# reasoning LLM, then 3D/visual generation (needed only for newly entering entities).
+DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "image_to_3d", "animation")
 
 
 class ConfigurationError(ValueError):
@@ -65,11 +67,16 @@ class ResourceConfig:
 @dataclass(frozen=True)
 class ProvisioningConfig:
     startup_prefetch: bool = True
+    #: Load each selected model into memory in ``priority`` order after startup (no inference).
+    preload: bool = True
+    #: Download and load order (first = earliest).
     priority: tuple[str, ...] = DEFAULT_PRIORITY
 
     def __post_init__(self) -> None:
         if type(self.startup_prefetch) is not bool:
             raise ConfigurationError("startup_prefetch must be a boolean")
+        if type(self.preload) is not bool:
+            raise ConfigurationError("preload must be a boolean")
         if (not isinstance(self.priority, (list, tuple))
                 or any(not isinstance(v, str) or v not in CAPABILITIES for v in self.priority)
                 or len(set(self.priority)) != len(self.priority)):
@@ -135,6 +142,7 @@ class OrchestratorConfig:
             "pipelines": dict(self.pipelines),
             "provisioning": {
                 "startup_prefetch": self.provisioning.startup_prefetch,
+                "preload": self.provisioning.preload,
                 "priority": list(self.provisioning.priority),
             },
             "storage": {f.name: getattr(self.storage, f.name) for f in fields(StorageConfig)},

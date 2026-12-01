@@ -47,6 +47,8 @@ class Ticket:
         self.evicted: tuple[str, ...] = ()
         #: Polled while this ticket's model loads; a true result aborts the load.
         self.should_stop: Callable[[], bool] | None = None
+        #: A preload loads only into free memory and never evicts another model.
+        self.preloading = False
         self._released = False
 
     @property
@@ -272,6 +274,9 @@ class RuntimeAdmission:
                 with self._condition:
                     self._loading.discard(role)
                     self._unload(role, force=True)
+                    if ticket.preloading:
+                        self._changed()
+                        raise AdmissionError(role, code="INSUFFICIENT_RESOURCES")
                     victim = self._evict_inactive(role, ticket.protected)
                     if victim is None:
                         self._changed()
@@ -293,7 +298,7 @@ class RuntimeAdmission:
 
     def admit(self, role: str, *, reserve: Iterable[str] = (),
               protected: Iterable[str] = (), keep: Iterable[str] = (),
-              exclusive: bool = True) -> Ticket:
+              exclusive: bool = True, preload: bool = False) -> Ticket:
         """Reserve ``role`` for one job now, evicting idle models if needed; never waits.
 
         ``reserve``: roles whose workspace must stay free while they are resident.
@@ -311,10 +316,15 @@ class RuntimeAdmission:
             if exclusive and role in self._active:
                 raise AdmissionError(role, code="MODEL_BUSY", resource="instance")
             self._forget_dead(role)
-            evicted = self._check_with_eviction(role, tuple(reserve), protection,
-                                                frozenset(keep))
+            if preload:
+                self._check_budget(role, tuple(reserve))  # Raises unless it fits free memory.
+                evicted = []
+            else:
+                evicted = self._check_with_eviction(role, tuple(reserve), protection,
+                                                    frozenset(keep))
             self._active[role] = self._active.get(role, 0) + 1
             ticket = Ticket(self, role, protection)
+            ticket.preloading = preload
             ticket.evicted = tuple(evicted)
             return ticket
 

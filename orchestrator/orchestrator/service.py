@@ -41,6 +41,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
 from orchestrator.config import ConfigurationError, OrchestratorConfig
 from orchestrator.paths import model_store_dir
@@ -483,6 +484,11 @@ class _Runtime:
         self.shutdown_callback = shutdown_callback
         self.instance_id = str(uuid4())
         self.state = "starting"
+        self._t0 = time.monotonic()
+        self.timeline: list[dict[str, Any]] = []
+        self.preloads: dict[str, dict[str, Any]] = {}
+        self.preload_task: asyncio.Task[Any] | None = None
+        self.mark("runtime_created")
         self.startup_error: dict[str, Any] | None = None
         self.diagnostics: dict[str, Any] = {"probe": None, "planned": {}, "actual": {}}
         self.sessions: dict[str, _Session] = {}
@@ -558,6 +564,50 @@ class _Runtime:
         self.loop = asyncio.get_running_loop()
         self.startup_task = asyncio.create_task(self.load_profile())
         self.housekeeping = asyncio.create_task(self.reaper())
+
+    def mark(self, event: str, **fields: Any) -> None:
+        """Record one startup milestone (seconds since this service object was created)."""
+        now = round(time.monotonic() - self._t0, 3)
+        if len(self.timeline) < 200:
+            self.timeline.append({"event": event, "t": now, **fields})
+        log.info("startup %s t=%.3f %s", event, now, fields or "")
+
+    async def preload_all(self) -> None:
+        """Load each selected model into memory, in configured order, in the background.
+
+        Downloads come from provisioning (same order). Loading runs no inference and
+        never evicts: a model that does not fit free memory is skipped and loads on demand.
+        """
+        selections = self.facade.resolved.selections
+        order = [c for c in self.facade.config.provisioning.priority if c in selections]
+        self.mark("preload_started", order=order)
+
+        def stopping() -> bool:
+            return self.state in ("draining", "stopped")
+
+        for capability in order:
+            if stopping():
+                break
+            began = time.monotonic()
+            entry: dict[str, Any] = {"state": "loading", "reason": None}
+            self.preloads[capability] = entry
+
+            def mark(stage: str, capability: str = capability, entry: dict[str, Any] = entry,
+                     began: float = began) -> None:
+                entry[stage] = round(time.monotonic() - began, 3)
+                self.mark(f"{capability}.{stage}")
+
+            try:
+                await asyncio.to_thread(self.facade.preload, capability,
+                                        should_stop=stopping, mark=mark)
+                entry["state"] = "loaded"
+            except AdmissionError as exc:
+                entry["state"], entry["reason"] = "skipped", exc.code
+            except Exception as exc:  # noqa: BLE001 - one model must not stop the others
+                entry["state"], entry["reason"] = "failed", type(exc).__name__
+            entry["seconds"] = round(time.monotonic() - began, 3)
+            self.mark(f"{capability}.{entry['state']}", reason=entry["reason"])
+        self.mark("preload_done")
 
     def _new_scheduler(self) -> Scheduler:
         """The job scheduler over the facade's admission; its thread starts separately."""
@@ -649,6 +699,9 @@ class _Runtime:
             if self.state == "starting":
                 self.start_scheduler()
                 self.state = "ready"
+                self.mark("ready")
+                if self.facade.config.provisioning.preload:
+                    self.preload_task = asyncio.create_task(self.preload_all())
         except Exception as exc:
             error = self.service_error(exc, startup=True)
             self.startup_error = error.body()["error"]
@@ -716,6 +769,8 @@ class _Runtime:
             "config": self.facade.config.to_dict() if self.state == "ready" else None,
             "resolved": self.facade.resolved.to_dict() if self.state == "ready" else None,
             "provisioning": snapshot.get("provisioning", {}),
+            "startup": {"timeline": list(self.timeline),
+                        "preload": {name: dict(entry) for name, entry in self.preloads.items()}},
             "kinds": kinds, **self.diagnostics,
             "limits": {
                 "sessions": 4, "queued_active_jobs": ACTIVE_LIMIT,
@@ -1567,6 +1622,8 @@ class _Runtime:
         if self.state in ("draining", "stopped"):
             return
         self.state = "draining"
+        if self.preload_task is not None:
+            self.preload_task.cancel()  # Stops before the next model; a running load is asked to stop.
         for job in list(self.jobs.values()):
             self.cancel_job(job)
         if self.scheduler is not None:

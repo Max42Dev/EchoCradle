@@ -21,7 +21,10 @@ def test_defaults_roundtrip_and_deep_immutability() -> None:
     assert config.storage.min_free_gib == 2
     assert config.storage.evict_unselected
     assert config.provisioning.startup_prefetch
-    assert config.provisioning.priority == CAPABILITIES
+    assert config.provisioning.preload
+    assert config.provisioning.priority == (
+        "stt", "tts", "agentic", "image", "image_to_3d", "animation"
+    )
     assert config.pipelines == {}
     assert OrchestratorConfig.from_dict(config.to_dict()) == config
     with pytest.raises(FrozenInstanceError):

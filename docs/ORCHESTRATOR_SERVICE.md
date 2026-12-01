@@ -198,6 +198,15 @@ Health distinctions:
   installing/ready/failed, byte progress and errors. `loaded`/`warm` are separate.
   Dependency-ready does not prove successful inference.
 
+Background preload (`provisioning.preload`, default on): once the service is
+`ready`, each selected model is downloaded if needed and then loaded into memory in
+`provisioning.priority` order (default `stt, tts, agentic, image, image_to_3d,
+animation`). Loading runs no inference and never evicts; a model that does not fit
+free memory is skipped (`preloads.<kind>.state = "skipped"`) and loads on demand.
+`GET /v1/capabilities` returns `startup.timeline` (milestones, seconds since the
+service started) and `startup.preload` (per-model state and stage times); Unity logs
+both as `TIMING` lines in Player.log.
+
 Health/capability reads are snapshots, not download triggers. After eligible
 resolution, startup prefetch and demand share a queue; requests may wait on workers
 within their deadlines. Never block the game loop or require AI installation
