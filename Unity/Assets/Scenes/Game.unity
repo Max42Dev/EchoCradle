@@ -149,7 +149,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2aea41bd140f13048beacdc4d7aed2e5, type: 3}
   m_Name: 
   m_EditorClassIdentifier: EchoCradle.Runtime::EchoCradle.Rpg.EchoCradleGameController
-  interviewSettings: {fileID: 0}
 --- !u!82 &996052745
 AudioSource:
   m_ObjectHideFlags: 0

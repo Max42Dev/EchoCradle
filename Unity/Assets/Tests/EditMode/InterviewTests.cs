@@ -254,21 +254,6 @@ public sealed class InterviewTests
     }
 
     [Test]
-    public void Speech_DiagnosticWavePreservesExactUploadedPcmAndSampleRate()
-    {
-        byte[] pcm = { 0, 0, 255, 127, 0, 128, 1, 0 };
-        byte[] wav = SpeechDiagnostics.Wave(pcm, 16000);
-        Assert.That(System.Text.Encoding.ASCII.GetString(wav, 0, 4), Is.EqualTo("RIFF"));
-        Assert.That(System.Text.Encoding.ASCII.GetString(wav, 8, 4), Is.EqualTo("WAVE"));
-        Assert.That(BitConverter.ToInt32(wav, 24), Is.EqualTo(16000));
-        Assert.That(BitConverter.ToInt16(wav, 22), Is.EqualTo(1));
-        Assert.That(BitConverter.ToInt32(wav, 40), Is.EqualTo(pcm.Length));
-        var payload = new byte[pcm.Length];
-        Array.Copy(wav, 44, payload, 0, payload.Length);
-        Assert.That(payload, Is.EqualTo(pcm));
-    }
-
-    [Test]
     public void Speech_StreamingChunksAreBoundedAndPartialHistoryIsEstimated()
     {
         var chunks = new SpeechChunks(80, 2400);
@@ -282,42 +267,5 @@ public sealed class InterviewTests
         Assert.That(SpeechChunks.EstimatedPrefix("one two three four", 50, 100), Is.EqualTo("one two"));
         Assert.Throws<InvalidOperationException>(() => chunks.Add(new string('a', 2401)));
     }
-
-    [Test]
-    public async Task Save_InvalidStateNeverBecomesDraftAndValidDraftPersistsSeedWithoutReadyMarker()
-    {
-        string root = Path.Combine(Path.GetTempPath(), "EchoCradle-test-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            JObject config = Configuration();
-            var state = new InterviewState((JObject)config["schema"]);
-            var invoke = state.SessionHandler();
-            SaveGame save = await SaveGame.CreateAsync(root, (JObject)config["save"], CancellationToken.None);
-            try { await save.SaveDraftAsync(state.Snapshot(), state, CancellationToken.None); Assert.Fail(); }
-            catch (InvalidOperationException) { }
-            JObject session = JObject.Parse(File.ReadAllText(Path.Combine(save.Folder, "session.json")));
-            Assert.That((string)session["status"], Is.EqualTo("interview"));
-            Assert.That(File.Exists(Path.Combine(save.Folder, "config.json")), Is.False);
-            state.AcceptTools(true);
-            foreach (string field in new[] { "username", "style", "ai_name" })
-                invoke("config_set", new JObject { ["field"] = field, ["value"] = "test" });
-            await save.SaveDraftAsync(state.Snapshot(), state, CancellationToken.None);
-            JObject ready = JObject.Parse(File.ReadAllText(Path.Combine(save.Folder, "session.json")));
-            Assert.That((string)ready["status"], Is.EqualTo("character_creation"));
-            Assert.That(ready["completedUtc"], Is.Null);
-            Assert.That(ready["seed"], Is.EqualTo(session["seed"]));
-            state.ValidateComplete(JObject.Parse(File.ReadAllText(Path.Combine(save.Folder, "config.json"))));
-            Assert.That(Directory.GetFiles(save.Folder, "*.tmp"), Is.Empty);
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
-    }
-
-    [TestCase("../escape")]
-    [TestCase("C:/escape")]
-    public void Save_PathTraversalIsRejected(string folder)
-    {
-        JObject settings = (JObject)Configuration()["save"].DeepClone();
-        settings["folder"] = folder;
-        Assert.Throws<ArgumentException>(() => SaveGame.CreateAsync(Path.GetTempPath(), settings, CancellationToken.None));
-    }
 }
+

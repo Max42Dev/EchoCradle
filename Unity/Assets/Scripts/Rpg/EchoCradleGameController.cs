@@ -49,9 +49,6 @@ namespace EchoCradle.Rpg
     /// </summary>
     public sealed class EchoCradleGameController : MonoBehaviour
     {
-        [SerializeField, Tooltip("Optional reference to InterviewSettings asset.")]
-        private InterviewSettings interviewSettings;
-
         [SerializeField, Tooltip("Optional exploration camera tuning; built-in defaults when empty.")]
         private ThirdPersonCameraSettings cameraSettings;
 
@@ -97,6 +94,7 @@ namespace EchoCradle.Rpg
         // 3D Scene Presentation
         private GameObject _worldRoot;
         private GameObject _playerObject;
+        private CharacterMotion _playerMotion;
         private Light _sunLight;
         private Camera _mainCamera;
         private int _renderedSceneVersion = -1;
@@ -226,6 +224,7 @@ namespace EchoCradle.Rpg
             _cameraTuning = _ownsCameraTuning ? ScriptableObject.CreateInstance<ThirdPersonCameraSettings>() : cameraSettings;
             _camera = new ThirdPersonCamera(_cameraTuning);
             _sceneAssets = gameObject.AddComponent<SceneAssetLibrary>();
+            _sceneAssets.AnimationReady += OnCharacterAnimationReady; // Same object: no unsubscribe needed.
             _nearby = new NearbyAreaPreparation(new NearbyHost(this), line => Debug.Log("NEARBY " + line));
             LoadLaunchConfiguration();
             RefreshSaveSlots();
@@ -291,17 +290,10 @@ namespace EchoCradle.Rpg
                 ? buildRoot
                 : Path.GetFullPath(Path.Combine(buildRoot, "../.."));
 
-            if (interviewSettings != null)
-            {
-                _baseConfig = interviewSettings.Read();
-            }
-            else
-            {
-                string dataFile = Path.Combine(projectRoot, "Assets", "Data", "Interview.json");
-                _baseConfig = File.Exists(dataFile)
-                    ? JObject.Parse(File.ReadAllText(dataFile, Encoding.UTF8))
-                    : DefaultRuntimeConfig();
-            }
+            string dataFile = Path.Combine(projectRoot, "Assets", "Data", "Interview.json");
+            _baseConfig = File.Exists(dataFile)
+                ? JObject.Parse(File.ReadAllText(dataFile, Encoding.UTF8))
+                : DefaultRuntimeConfig();
 
             string defaultGameCfg = Path.Combine(projectRoot, "Assets", "Data", "OrchestratorGame.json");
             if (!File.Exists(defaultGameCfg))
@@ -406,8 +398,15 @@ namespace EchoCradle.Rpg
                 RebuildAgentServices(_owner.Client);
                 string imagePipeline = (string)caps.SelectToken("kinds.image.pipeline_id");
                 string meshPipeline = (string)caps.SelectToken("kinds.image_to_3d.pipeline_id");
-                _sceneAssets.Configure(_owner.Client, imagePipeline, meshPipeline);
-                Debug.Log("SCENE_ASSETS pipelines image=" + imagePipeline + " image_to_3d=" + meshPipeline);
+                string animationPipeline = (string)caps.SelectToken("kinds.animate_3d.pipeline_id");
+                string animationState = (string)caps.SelectToken("kinds.animate_3d.state");
+                if (animationState == "unsupported" || animationState == "disabled" || animationState == "unavailable")
+                    animationPipeline = null;
+                _sceneAssets.Configure(_owner.Client, imagePipeline, meshPipeline, animationPipeline);
+                Debug.Log("SCENE_ASSETS pipelines image=" + imagePipeline + " image_to_3d=" + meshPipeline +
+                          " animate_3d=" + animationPipeline + " (" + animationState + ")");
+                // A region may already be on screen (save loaded before the service was ready).
+                if (_phase == GamePhase.Exploring) RequestCharacterAnimations();
             }
             catch (Exception ex)
             {
@@ -580,6 +579,7 @@ namespace EchoCradle.Rpg
             bool canAct = !_busy && !typing;
 
             Vector3 moveDir = Vector3.zero;
+            bool moved = false;
             float h = 0f, v = 0f;
             if (canAct)
             {
@@ -605,11 +605,16 @@ namespace EchoCradle.Rpg
                 if (!WouldCollideWithSolidProp(reg, candidate, 0.55f))
                 {
                     _playerObject.transform.position = candidate;
+                    moved = true;
                     CharacterRecord player = _repo.Player;
                     if (player != null)
                         player.Position = new Vec3Data(candidate.x, candidate.y, candidate.z);
                 }
             }
+
+            if (_playerMotion != null)
+                _playerMotion.SetGait(!moved ? CharacterMotion.Gait.Still
+                    : Input.GetKey(KeyCode.LeftShift) ? CharacterMotion.Gait.Running : CharacterMotion.Gait.Walking);
 
             // Facing: in mouse look the character faces where the camera looks (strafe / backpedal);
             // with a free cursor it turns toward its walking direction.
@@ -1528,7 +1533,28 @@ namespace EchoCradle.Rpg
         /// <summary>A region was (re)built: (re)plan background preparation of the areas behind its exits.</summary>
         private void OnRegionShown()
         {
+            _playerMotion = _playerObject != null ? _playerObject.GetComponentInChildren<CharacterMotion>() : null;
             ScheduleNearbyPreparation();
+            RequestCharacterAnimations();
+        }
+
+        /// <summary>Rigs and animates the current region's characters in the background, the player first.</summary>
+        private void RequestCharacterAnimations()
+        {
+            RegionRecord reg = _repo?.CurrentRegion;
+            if (reg == null || !_sceneAssets.CanAnimate) return;
+            RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, reg.Id);
+            string playerKey = _repo.Player != null && plan.TryGet(_repo.Player.Id, out AppearanceRequest p) ? p.Key : null;
+            _sceneAssets.RequestAnimations(plan, playerKey);
+        }
+
+        /// <summary>An animated character is decoded: show it now if it belongs to the region on screen.</summary>
+        private void OnCharacterAnimationReady(string regionId)
+        {
+            if (_phase != GamePhase.Exploring || _repo?.CurrentRegion == null ||
+                !string.Equals(regionId, _renderedRegionId, StringComparison.OrdinalIgnoreCase))
+                return;
+            Rebuild3DRegionScene();
         }
 
         private void ScheduleNearbyPreparation()
@@ -2863,9 +2889,8 @@ namespace EchoCradle.Rpg
                 ["agentic"] = "granite-4.2-8b-q4km:cuda",
                 ["tts"] = "kokoro-en-v0_19:cpu",
                 ["stt"] = "sensevoice-small:cpu",
-                ["image"] = "dreamshaper-8:cuda",
-                // image_to_3d omitted = automatic: best eligible pipeline that fits the budget.
-                ["animation"] = "placeholder-motion:cpu"
+                ["image"] = "dreamshaper-8:cuda"
+                // image_to_3d and animation omitted = automatic: best eligible pipeline that fits the budget.
             },
             ["storage"] = new JObject
             {
@@ -2875,7 +2900,7 @@ namespace EchoCradle.Rpg
             ["provisioning"] = new JObject
             {
                 ["startup_prefetch"] = true,
-                ["priority"] = new JArray("agentic", "tts", "stt", "image", "image_to_3d", "animation")
+                ["priority"] = new JArray("stt", "tts", "agentic", "image", "image_to_3d", "animation")
             }
         }.ToString();
 

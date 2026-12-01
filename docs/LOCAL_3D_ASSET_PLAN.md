@@ -323,9 +323,24 @@ in `<save slot>/assets/scene/` and imported behind a loading screen. Code:
 Built-player evidence is in
 `experiments/three-d-generation/0113-scene-asset-backends/results/unity-20261129T161422Z/`.
 A new starting region needed 9 unique models, about 251 s each (37.7 min in
-total); reloading took 1.4 s with no regeneration. Character creation in
-`Start.unity` stops honestly before animation, because contract meshes are not
-rigged yet. The paragraph below is the original audit status.
+total); reloading took 1.4 s with no regeneration. The paragraph below is the
+original audit status.
+
+**2026-12-01, animated characters in the game:** `animate_3d` now accepts
+scene-contract character meshes. `orchestrator/visual_workers/character_bridge.py`
+(Blender) samples the TripoSG texture into vertex colours and writes the geometry
+Z-up, so the proven 0110 chain (SkinTokens rig → bake → MoMask → retarget) runs
+unchanged; texture detail can be lost in the re-bake. The retarget looks through
+zero-length hub bones and ignores extra branches (tails, coat tails). Auto
+resolution selects `unirig-retarget:cuda` only when its cached deployment is
+complete, else the placeholder (then characters stay static). In `Game.unity`,
+`SceneAssetLibrary` animates the current region's characters one at a time at
+background priority, the player first, stores the animated GLB next to the static
+one (`AnimatedSha256` in the index) and rebuilds the region; `CharacterMotion`
+plays Idle, and Walk/Run while the player moves. The old `Start.unity` character
+creation (interview → image → mesh → animation review) and its preview were
+removed; the section "Unity RPG versus existing character preview" above
+describes that removed code.
 
 **2026-11-29, speed-ups 1 and 2 below (resident workers, job graphs):** done.
 DreamShaper, TripoSG and TRELLIS run as resident workers (weights loaded once,

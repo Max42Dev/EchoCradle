@@ -35,6 +35,8 @@ from .visual_workers import mesh_contract
 MAX_VISUAL_BYTES = 32 * 1024 * 1024
 Stop = Callable[[], bool] | None
 WORKERS = Path(__file__).with_name("visual_workers")
+#: Blender script turning a scene-contract character into the rig chain's input.
+BRIDGE = WORKERS / "character_bridge.py"
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -978,7 +980,7 @@ class VisualBackend:
             if not any((p / "config.json").is_file() for p in cache.glob("*")):
                 raise ValueError("Missing cached TripoSR DINO dependency")
         else:  # animate_3d; membership was checked against VISUAL_PIPELINES above.
-            files += [self._path("blender"), self._path("rig_checkpoint"),
+            files += [self._path("blender"), self._path("rig_checkpoint"), BRIDGE,
                       *[self.source / name for name in (
                           "rig_worker.py", "inspect_render.py", "texture_bake.py",
                           "motion_worker.py", "retarget_motion.py", "validate_playback.py",
@@ -1300,12 +1302,19 @@ class VisualBackend:
             source = scratch / "input.glb"
             data = _read_visual(Path(mesh), "model/gltf-binary")
             extras = _glb(data)["asset"].get("extras")
+            blender = [str(self._path("blender")), "--background", "--factory-startup",
+                       "--python-exit-code", "1", "--python"]
             if isinstance(extras, dict) and extras.get("contract") == mesh_contract.CONTRACT:
-                # The rig/retarget chain is proven only on TripoSR's Z-up character
-                # output; a normalised scene-asset mesh would be rotated and mis-scaled.
-                raise VisualError("animate_3d requires a triposr:cuda character mesh, not "
-                                  f"a normalised scene asset from {extras.get('pipeline_id')}")
-            source.write_bytes(data)
+                # The rig chain is proven on TripoSR's Z-up, vertex-coloured output. A
+                # normalised scene-contract character (TripoSG/TRELLIS) is bridged into
+                # that form first: texture sampled to vertex colours, geometry Z-up.
+                contract = scratch / "contract.glb"
+                contract.write_bytes(data)
+                run([*blender, str(BRIDGE), "--", "--input", str(contract),
+                     "--output", str(source)])
+                _read_visual(source, "model/gltf-binary")
+            else:
+                source.write_bytes(data)
             py = str(self._path("python"))
             rigged = scratch / "rigged.glb"
             run([py, str(self.source / "rig_worker.py"), "--checkout",
@@ -1317,8 +1326,6 @@ class VisualBackend:
             prepared.mkdir()
             spec = scratch / "spec.json"
             spec.write_text(json.dumps({"id": "visual", "height_m": 1.7}), encoding="utf-8")
-            blender = [str(self._path("blender")), "--background", "--factory-startup",
-                       "--python-exit-code", "1", "--python"]
             run([*blender, str(self.source / "inspect_render.py"), "--", "--input", str(rigged),
                  "--output", str(prepared), "--spec", str(spec), "--source-up", "triposr-z",
                  "--texture-resolution", str(self._config.get("texture_resolution", 1024))])

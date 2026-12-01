@@ -11,8 +11,7 @@
         "agentic": "granite-4.2-8b-q4km:cuda",
         "tts": "kokoro-en-v0_19:cpu",
         "stt": "sensevoice-small:cpu",
-        "image": "dreamshaper-8:cuda",
-        "animation": "placeholder-motion:cpu"
+        "image": "dreamshaper-8:cuda"
     },
     "storage": {
         "min_free_gib": 2.0,
@@ -21,9 +20,9 @@
     "provisioning": {
         "startup_prefetch": true,
         "priority": [
-            "agentic",
-            "tts",
             "stt",
+            "tts",
+            "agentic",
             "image",
             "image_to_3d",
             "animation"

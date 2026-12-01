@@ -24,8 +24,8 @@ package, so pytest must run from inside `orchestrator/`.
 
 ## Layout
 
-- `Unity/` — Unity 6000.6.3f1 game. Scenes `Start.unity` (menu, voice interview,
-  character creation, save slots) and `Game.unity` (RPG runtime, labelled-box world).
+- `Unity/` — Unity 6000.6.3f1 game. One scene, `Game.unity` (menu, save slots,
+  voice interview, RPG runtime with generated 3D models and animated characters).
   Code in `Assets/Scripts/{Interview,Orchestration,CharacterPreview,Rpg}`.
   Config JSON in `Assets/Data/` (`OrchestratorGame.json` selects pipelines).
 - `orchestrator/` — Python local-model service (llama.cpp, sherpa-onnx, visual

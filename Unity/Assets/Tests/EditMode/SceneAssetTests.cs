@@ -170,6 +170,47 @@ namespace EchoCradle.Tests
             Assert.That(store.TryGet(request.Key, out SceneAssetIndexEntry still) && still.Status == SceneAssetIndexEntry.StatusReady);
         }
 
+        [Test]
+        public void Store_AnimationBelongsToItsStaticMesh_AndSurvivesReload()
+        {
+            string slot = Path.Combine(_tempDir, "slot-animation");
+            var npc = new CharacterRecord { Name = "Mira", Role = "marsh keeper" };
+            AppearanceRequest request = SceneAppearance.ForCharacter(npc, Campaign());
+            byte[] glb = ContractGlb(request.Seed);
+            byte[] animated = ContractGlb(request.Seed + 1);
+            var store = new SceneAssetStore(slot);
+            store.Load();
+            string sha = store.StoreReady(new SceneAssetIndexEntry
+            {
+                Key = request.Key, Kind = "Character", Prompt = request.Prompt, Seed = request.Seed
+            }, glb, null);
+
+            // A result for a mesh that was regenerated meanwhile is dropped.
+            Assert.That(store.StoreAnimation(request.Key, new string('a', 64), animated, "unirig-retarget:cuda", 1), Is.False);
+            Assert.That(store.RecordAnimationFailure(request.Key, new string('a', 64), "stale"), Is.EqualTo(0));
+
+            Assert.That(store.RecordAnimationFailure(request.Key, sha, "rig failed"), Is.EqualTo(1));
+            Assert.That(store.StoreAnimation(request.Key, sha, animated, "unirig-retarget:cuda", 240), Is.True);
+            var reloaded = new SceneAssetStore(slot);
+            reloaded.Load();
+            Assert.That(reloaded.TryGet(request.Key, out SceneAssetIndexEntry entry), Is.True);
+            Assert.That(entry.IsAnimated);
+            Assert.That(entry.Sha256, Is.EqualTo(sha), "the static mesh stays the row's mesh");
+            Assert.That(entry.AnimatedSha256, Is.EqualTo(SceneAppearance.Sha256Hex(animated)));
+            Assert.That(entry.AnimationPipelineId, Is.EqualTo("unirig-retarget:cuda"));
+            Assert.That(entry.AnimationAttempts, Is.EqualTo(2));
+            Assert.That(entry.AnimationError, Is.Empty);
+            Assert.That(reloaded.ReadVerifiedGlb(entry.AnimatedSha256), Is.EqualTo(animated));
+
+            // An animation that no longer imports is dropped; the character stays static.
+            reloaded.RecordAnimationFailure(request.Key, sha, "import: broken");
+            Assert.That(reloaded.TryGet(request.Key, out SceneAssetIndexEntry dropped) && !dropped.IsAnimated);
+
+            // Regenerating the static mesh starts without an animation.
+            store.StoreReady(new SceneAssetIndexEntry { Key = request.Key, Kind = "Character", Seed = request.Seed }, ContractGlb(9u), null);
+            Assert.That(store.TryGet(request.Key, out SceneAssetIndexEntry fresh) && !fresh.IsAnimated && fresh.AnimationAttempts == 0);
+        }
+
         // ---------------- validator ----------------
 
         [Test]

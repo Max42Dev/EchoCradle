@@ -354,13 +354,21 @@ def test_contract_violations_are_never_published(packaged, tmp_path, monkeypatch
     assert not list(tmp_path.glob(".visual-*"))
 
 
-def test_animation_refuses_normalised_scene_asset(packaged, runner, tmp_path):
-    mesh = tmp_path / "prop.glb"
+def test_animation_bridges_normalised_character_before_rigging(packaged, runner, tmp_path):
+    mesh = tmp_path / "character.glb"
     contract_glb(mesh)
-    with pytest.raises(VisualError, match="triposr:cuda character mesh"):
-        packaged.animate_3d(mesh, tmp_path / "anim.glb", seed=1,
-                            pipeline_id="unirig-retarget:cuda")
-    assert not runner
+    packaged.animate_3d(mesh, tmp_path / "anim.glb", seed=1, pipeline_id="unirig-retarget:cuda")
+    commands = [command for command, _ in runner]
+    bridge = commands[0]
+    assert any(arg.endswith("character_bridge.py") for arg in bridge)
+    bridged = Path(bridge[bridge.index("--output") + 1])
+    rig = commands[1]
+    assert any(arg.endswith("rig_worker.py") for arg in rig)
+    assert rig[rig.index("--input") + 1] == str(bridged)
+    # The bridged mesh is Z-up like TripoSR, so the chain keeps its proven orientation.
+    inspect = next(c for c in commands if any(a.endswith("inspect_render.py") for a in c))
+    assert inspect[inspect.index("--source-up") + 1] == "triposr-z"
+    assert (tmp_path / "anim.glb").is_file()
 
 
 def _image_to_3d_catalog(deployment: Path, monkeypatch) -> PipelineCatalog:

@@ -2,19 +2,22 @@
 
 Unity **6000.6.3f1**, Windows x64. Open this `Unity` directory in Unity Hub.
 
-- **`Assets/Scenes/Game.unity`** (first build scene) is the game: main menu with
-  New World, per-story save slots with older snapshots (load), fullscreen/voice
-  toggles and Exit, then the RPG runtime (`Assets/Scripts/Rpg`).
-- **`Assets/Scenes/Start.unity`** is the earlier voice-interview prototype,
-  documented below. It is generated on first import if absent. New game begins
-  the voice interview; its own Load game button is disabled (loading lives in
-  `Game.unity`). Completion stops Play Mode in the editor and exits a standalone game.
+**`Assets/Scenes/Game.unity`** is the only scene: main menu with New World,
+per-story save slots with older snapshots (load), fullscreen/voice toggles and
+Exit, then the RPG runtime (`Assets/Scripts/Rpg`). The voice interview that sets
+up a new world runs inside it. It is generated on first import if absent.
 
-The orchestrator starts loading text/TTS/STT models asynchronously as soon as
-the application opens. The menu shows preparation status; New game reuses the
-loaded service (or waits for the in-progress startup). No save folder is created
-until New game. Cancel returns to the menu without unloading the voice models.
-Closing the application from the menu also shuts down its owned service.
+The orchestrator starts and preloads its models in the background as soon as the
+application opens; the menu shows its status. Closing the application also shuts
+down its owned service.
+
+Every entity is a generated 3D model (DreamShaper → TripoSG). Characters are
+also rigged and animated in the background (`animate_3d`: SkinTokens rig, MoMask
+Idle/Walk/Run/Jump/Attack clips, Blender retarget), the player first. Until a
+character's animated model is ready it stands static; then the region rebuilds
+with it. The animated GLB is stored next to the static one in the save slot's
+`assets/scene/` folder, so it is generated only once. `CharacterMotion` plays the
+clips: Idle by default, Walk/Run while the player moves.
 
 ## Local prerequisites
 
@@ -30,9 +33,8 @@ Closing the application from the menu also shuts down its owned service.
 
 ## Configuration
 
-`Assets/Data/Interview.json` contains all interview prompts,
-the string-field JSON schema, UI text, generation bounds, voice settings and
-save filenames. `Assets/Data/InterviewSettings.asset` references that document.
+`Assets/Data/Interview.json` contains the interview's string-field JSON schema,
+prompts, generation bounds and voice settings.
 
 ### Source-defined tools with the official MCP SDK
 
@@ -112,24 +114,6 @@ context. This is **not exact word alignment**, physical-hearing measurement,
 server reconciliation, or echo cancellation. Remote desktop audio buffering can
 reduce interruption accuracy. Tune VAD durations/gain in config after live tests.
 
-## Saves
-
-New game immediately creates:
-
-`%USERPROFILE%/AppData/LocalLow/EchoCradle/EchoCradle/Saves/<random-id>/`
-
-`session.json` records a random deterministic-generation seed, timestamps and
-`status: interview`. As soon as all required fields are recorded, the client stops
-microphone capture, playback and generation, atomically writes `config.json` and publishes
-`status: ready`. The config contains `username`, `style`, `ai_name`, and an
-No story question is part of this interview. No farewell, quiet interval, or additional
-utterance is required. Cancelled/error sessions remain incomplete and
-are not loadable; no generated transcript or microphone recording is saved.
-
-The path is Unity's `Application.persistentDataPath`; it appears on screen. No
-Git-backed save system is included; loading RPG saves is handled by `Game.unity`'s
-save-slot menu, not this interview flow.
-
 ## Validation
 
 ### Deterministic PCM replay regression harness
@@ -158,9 +142,8 @@ recognizer accuracy. Fake service transcripts are protocol controls, not STT
 evidence. No saved-WAV real Silero/recognition replay is added in this change:
 that remains an opt-in integration task with human-labelled 16 kHz mono WAV
 controls and already-cached models/service (no provisioning/downloads). Full
-`InterviewController` FIFO/admission, late TTS/playback suppression, cancellation
-during callbacks, real recognition and save completion still need integration
-acceptance. The new tests have not been run as part of this change; the main
+Late TTS/playback suppression, cancellation during callbacks and real
+recognition still need integration acceptance. The new tests have not been run as part of this change; the main
 assistant must compile and run them in Unity.
 
 ### Orchestrator contract (2026-10-10)
@@ -255,5 +238,5 @@ provide a world style and companion name; confirm a ready save and orderly exit.
 Also test cancel, missing microphone, ending Play Mode during model startup,
 and retry after an error. Model/STT quality still affects conversation success.
 
-Build Windows x64 with the Start scene enabled in Build Profiles. Python and
+Build Windows x64 (`EchoCradle.Editor.ProjectSetup.BuildWindows`). Python and
 cached runtime paths must remain available to the development build.

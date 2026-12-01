@@ -31,7 +31,9 @@ namespace EchoCradle.CharacterPreview
         }
 
         /// <param name="holder">Inactive transform at the origin that parents templates.</param>
-        public static async Task<GlbTemplate> CreateAsync(byte[] bytes, Transform holder, string name, int maximumBytes)
+        /// <param name="includeAnimation">Keep the GLB's legacy animation clips (rigged characters).</param>
+        public static async Task<GlbTemplate> CreateAsync(byte[] bytes, Transform holder, string name, int maximumBytes,
+            bool includeAnimation = false)
         {
             if (holder == null) throw new ArgumentNullException(nameof(holder));
             EmbeddedGlbImport.ValidateContainer(bytes, maximumBytes);
@@ -43,19 +45,26 @@ namespace EchoCradle.CharacterPreview
                 root.transform.SetParent(holder, false);
                 importer = await EmbeddedGlbImport.LoadAsync(bytes);
                 if (root == null) throw new OperationCanceledException("Template holder was destroyed during import.");
-                await EmbeddedGlbImport.InstantiateAsync(importer, root.transform, holder.gameObject.layer, includeAnimation: false);
+                await EmbeddedGlbImport.InstantiateAsync(importer, root.transform, holder.gameObject.layer, includeAnimation);
                 if (root == null) throw new OperationCanceledException("Template holder was destroyed during import.");
+                if (includeAnimation && root.GetComponentInChildren<Animation>(true) == null)
+                    throw new InvalidDataException("GLB has no animation clips.");
 
                 Bounds bounds = default;
                 bool any = false;
                 int triangles = 0;
                 Matrix4x4 toRoot = root.transform.worldToLocalMatrix;
+                var meshes = new System.Collections.Generic.List<(Mesh mesh, Transform at)>();
                 foreach (MeshFilter filter in root.GetComponentsInChildren<MeshFilter>(true))
+                    meshes.Add((filter.sharedMesh, filter.transform));
+                // Rigged characters: the bind-pose mesh in the skinned renderer's space.
+                foreach (SkinnedMeshRenderer skinned in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    meshes.Add((skinned.sharedMesh, skinned.transform));
+                foreach ((Mesh mesh, Transform at) in meshes)
                 {
-                    Mesh mesh = filter.sharedMesh;
                     if (mesh == null) continue;
                     for (int s = 0; s < mesh.subMeshCount; s++) triangles += (int)(mesh.GetIndexCount(s) / 3);
-                    Matrix4x4 m = toRoot * filter.transform.localToWorldMatrix;
+                    Matrix4x4 m = toRoot * at.localToWorldMatrix;
                     Bounds b = mesh.bounds;
                     Vector3 c = b.center, e = b.extents;
                     for (int i = 0; i < 8; i++)

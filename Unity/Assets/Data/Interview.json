@@ -4,11 +4,6 @@
     "packageRoot": "../orchestrator"
   },
   "textOnly": false,
-  "visual": {
-    "deadlineMs": 1800000,
-    "negativePrompt": "cropped, multiple people, text, watermark",
-    "promptPrefix": "Full body character reference, single person, neutral background, front view. "
-  },
   "generation": {
     "maxTokens": 256,
     "temperature": 0.6,
@@ -42,33 +37,6 @@
   "speech": {
     "chunkCharacters": 240,
     "maxCharacters": 2400
-  },
-  "save": {
-    "folder": "Saves",
-    "configFile": "config.json",
-    "sessionFile": "session.json"
-  },
-  "ui": {
-    "title": "EchoCradle",
-    "newGame": "New game",
-    "loadGame": "Load game",
-    "cancel": "Cancel interview",
-    "back": "Back to menu",
-    "loading": "Preparing your companion…",
-    "ready": "Your companion is ready.",
-    "calibrating": "Checking microphone background noise—please stay quiet briefly…",
-    "preparationFailed": "Companion preparation failed. New game will retry; check the player log.",
-    "listening": "Listening…",
-    "thinking": "Your companion is thinking…",
-    "speaking": "Speak at any time to interrupt. Headphones recommended.",
-    "saving": "Saving your world…",
-    "finished": "Your character and world are ready.",
-    "error": "The interview could not finish. No completed save was written.",
-    "animationUnsupported": "Your static 3D character was generated and saved, but animating this mesh type is not supported yet. No completed save was written.",
-    "noMicrophone": "No working microphone was found. Check Windows microphone access and your input device.",
-    "limit": "The interview reached its limit. Please try again.",
-    "emptyTranscript": "I did not catch that. Please try speaking again.",
-    "saveLocation": "Save folder: "
   },
   "prompts": {
     "system": "You are EchoCradle's witty AI companion. First record the player's supplied preferences with config_set, then speak briefly in character. Field meanings: username is the player's name; style is their requested world or setting; ai_name is your companion name. A direct answer is enough: do not demand confirmation or extra choices before recording it. Preserve the player's details. Record corrections too. Never invent values. You may object once to your proposed companion name, but if the player insists, record it immediately. After tool results, ask ONE question for the first field still missing in that result, not the older private context. If nothing is missing, the interview is finished; do not ask questions or begin storytelling. Never mention tools or private context. No parentheses or stage directions.",

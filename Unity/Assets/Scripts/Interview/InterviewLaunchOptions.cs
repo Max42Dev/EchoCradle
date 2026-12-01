@@ -11,23 +11,14 @@ namespace EchoCradle.Interview
         public string Python { get; }
         public string PackageRoot { get; }
         public string ConfigPath { get; }
-        public bool Smoke { get; }
-        public string SmokeTranscript { get; }
-        public string SmokeOutput { get; }
 
         public InterviewLaunchOptions(JObject config, string projectRoot, string[] arguments)
         {
             TextOnly = Array.IndexOf(arguments, "--text-only") >= 0 || (bool?)config["textOnly"] == true;
-            Smoke = Array.IndexOf(arguments, "--character-smoke") >= 0;
-            if (Smoke && !TextOnly) throw new ArgumentException("Character smoke requires --text-only.");
             Python = Resolve(projectRoot, Option(arguments, "--orchestrator-python") ?? (string)config["service"]["pythonExecutable"]);
             PackageRoot = Resolve(projectRoot, Option(arguments, "--orchestrator-root") ?? (string)config["service"]["packageRoot"]);
             string path = Option(arguments, "--orchestrator-config") ?? (string)config["service"]["configPath"];
             ConfigPath = string.IsNullOrWhiteSpace(path) ? null : Resolve(projectRoot, path);
-            SmokeTranscript = Option(arguments, "--character-smoke-transcript");
-            if (SmokeTranscript != null) SmokeTranscript = Resolve(projectRoot, SmokeTranscript);
-            SmokeOutput = Option(arguments, "--character-smoke-output");
-            if (SmokeOutput != null) SmokeOutput = Resolve(projectRoot, SmokeOutput);
         }
 
         public static string Resolve(string root, string value) =>

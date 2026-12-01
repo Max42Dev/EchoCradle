@@ -379,7 +379,7 @@ class PipelineCatalog:
                     label=f"{model.family} / {model.id} ({device})",
                 ))
         # Discover trusted local metadata only. Never construct a host or claim that
-        # these cached-only stacks can be automatically installed. image_to_3d rows
+        # these cached-only stacks can be automatically installed. image_to_3d/animation rows
         # get key/file/snapshot checks (no git) so an incomplete backend is excluded
         # and can never outrank the placeholder; pins are re-verified per job.
         from .visual import DREAMSHAPER, DREAMSHAPER_PROFILE, RECONSTRUCTIONS
@@ -422,7 +422,7 @@ class PipelineCatalog:
                 if not deployment.is_file():
                     warnings.append("Cached visual deployment configuration is missing")
                 exclusions: tuple[str, ...] = ()
-                if capability == "image_to_3d":
+                if capability in ("image_to_3d", "animation"):
                     exclusions = tuple(f"Cached deployment incomplete: {reason}"
                                        for reason in deployment_reasons(
                                            deployed, capability, pipeline_id))

@@ -26,7 +26,7 @@ Everything runs **locally** — no cloud APIs required.
   mcp.json                # Local MCP server configuration
 docs/
   SETUP.md                # Full environment setup guide
-Unity/                    # Unity 6000.6.3f1 voice-interview prototype
+Unity/                    # Unity 6000.6.3f1 game (Game.unity)
 ```
 
 ## Getting Started
@@ -34,10 +34,10 @@ Unity/                    # Unity 6000.6.3f1 voice-interview prototype
 See **[docs/SETUP.md](docs/SETUP.md)** for the complete setup guide, including
 installing Unity, Blender, Ollama, ComfyUI, and wiring up the MCP servers.
 
-The Unity game lives in `Unity/`. `Game.unity` (first in the build) is the main
+The Unity game lives in `Unity/`. `Game.unity` (its only scene) is the main
 menu and RPG runtime: new world, loading per-story save slots including older
-snapshots, fullscreen/voice toggles. Its world renders as labelled boxes.
-`Start.unity` is the earlier voice-interview/character-review prototype. Default configuration **resolves and runs locally** on hardware that fits:
+snapshots, fullscreen/voice toggles. Every entity is a generated 3D model;
+characters are rigged and animated in the background. Default configuration **resolves and runs locally** on hardware that fits:
 pipelines are operationally eligible, while **none is cleared for distribution**
 under the [complete-stack audit](docs/PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility);
 audit findings surface as resolution warnings.

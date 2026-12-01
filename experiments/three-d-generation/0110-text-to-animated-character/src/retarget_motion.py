@@ -33,14 +33,11 @@ def main() -> None:
     meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     target.animation_data_clear()
     roots = [b for b in target.data.bones if b.parent is None]
-    if len(roots) != 1 or len(roots[0].children) != 3:
-        raise RuntimeError("Expected pelvis with exactly three primary body branches")
+    if len(roots) != 1:
+        raise RuntimeError("Expected one pelvis root bone")
     pelvis = roots[0]
     world = lambda b: target.matrix_world @ b.head_local
-    upper = [b for b in pelvis.children if world(b).z > world(pelvis).z]
-    lower = [b for b in pelvis.children if world(b).z < world(pelvis).z]
-    if len(upper) != 1 or len(lower) != 2:
-        raise RuntimeError("Cannot distinguish spine and two legs from rest positions")
+    upper, lower = body_branches(target, pelvis, world)
     mapping = {"Hips": pelvis.name}
 
     def chain(bone: object, count: int) -> list:
@@ -60,12 +57,10 @@ def main() -> None:
     for role, bone in zip(("Spine", "Spine1", "Spine2"), spine):
         mapping[role] = bone.name
     fork = spine[-1]
-    if len(fork.children) != 3:
-        raise RuntimeError("Expected upper spine with neck and two shoulder branches")
-    neck = max(fork.children, key=lambda b: world(b).z)
+    neck, shoulders = upper_branches(fork, world)
     for role, bone in zip(("Neck", "Head"), chain(neck, 2)):
         mapping[role] = bone.name
-    for shoulder in [b for b in fork.children if b != neck]:
+    for shoulder in shoulders:
         side = "Left" if world(shoulder).x > world(fork).x else "Right"
         for role, bone in zip(("Shoulder", "Arm", "ForeArm", "Hand"), chain(shoulder, 4)):
             mapping[side + role] = bone.name
@@ -102,6 +97,79 @@ def main() -> None:
     (args.output / "retarget_report.json").write_text(json.dumps(report, indent=2))
     bpy.ops.wm.save_as_mainfile(filepath=str(args.output / f"{args.asset_id}.blend"))
     print(json.dumps(report))
+
+
+def body_branches(target: object, pelvis: object, world) -> tuple[list, list]:
+    """The spine branch and the two leg branches below the pelvis.
+
+    Learned rigs may put zero-length hub bones between pelvis and legs and grow extra
+    branches (tails, coat tails). Hubs at the pelvis are looked through; the spine is
+    the branch reaching highest, the legs the left/right pair reaching lowest. Extra
+    branches stay unmapped and follow the hips.
+    """
+    bones = list(target.data.bones)
+    height = max(world(b).z for b in bones) - min(world(b).z for b in bones)
+    if height <= 0:
+        raise RuntimeError("Degenerate skeleton height")
+    hub = 0.02 * height
+    origin = world(pelvis)
+
+    def branches(bone):
+        for child in bone.children:
+            if (world(child) - origin).length < hub and child.children:
+                yield from branches(child)
+            else:
+                yield child
+
+    def reach(bone, pick):
+        return pick([world(b).z for b in [bone, *bone.children_recursive]])
+
+    candidates = list(branches(pelvis))
+    spine = max(candidates, key=lambda b: reach(b, max))
+    if reach(spine, max) <= origin.z:
+        raise RuntimeError("Cannot find a spine above the pelvis")
+    side = lambda b: world(b).x - origin.x
+    legs = [b for b in candidates if b != spine and reach(b, min) < origin.z - 0.25 * height
+            and abs(side(b)) > hub]
+    left = [b for b in legs if side(b) > 0]
+    right = [b for b in legs if side(b) < 0]
+    if not left or not right:
+        raise RuntimeError("Cannot distinguish spine and two legs from rest positions")
+    lowest = lambda group: min(group, key=lambda b: reach(b, min))
+    return [spine], [lowest(left), lowest(right)]
+
+
+def upper_branches(fork: object, world) -> tuple:
+    """Neck and the two shoulders at the upper spine.
+
+    The neck is the branch reaching highest; each side's shoulder is the branch that
+    is an unbranched chain of at least four bones (shoulder, arm, forearm, hand).
+    Extra branches (learned clothing or accessory bones) stay unmapped.
+    """
+    def length(bone) -> int:
+        count = 1
+        while len(bone.children) == 1:
+            bone = bone.children[0]
+            count += 1
+        return count if not bone.children else 0
+
+    def reach(bone):
+        return max(world(b).z for b in [bone, *bone.children_recursive])
+
+    if not fork.children:
+        raise RuntimeError("Expected upper spine with neck and two shoulder branches")
+    neck = max(fork.children, key=reach)
+    if length(neck) < 2:
+        raise RuntimeError("Expected a neck and head chain")
+    arms = [b for b in fork.children if b != neck and length(b) >= 4]
+    left = [b for b in arms if world(b).x > world(fork).x]
+    right = [b for b in arms if world(b).x < world(fork).x]
+    if not left or not right:
+        raise RuntimeError("Expected upper spine with neck and two shoulder branches")
+    # The arm reaching furthest sideways from the spine on each side.
+    widest = lambda group: max(group, key=lambda b: max(
+        abs(world(x).x - world(fork).x) for x in [b, *b.children_recursive]))
+    return neck, [widest(left), widest(right)]
 
 
 def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:

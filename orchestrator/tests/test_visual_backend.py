@@ -183,7 +183,8 @@ def runner(monkeypatch):
         output = Path(command[command.index("--output") + 1]) if "--output" in command else None
         if any(name.endswith("dreamshaper_worker.py") for name in command):
             output.write_bytes(png())
-        elif any(name.endswith(("triposr_worker.py", "rig_worker.py")) for name in command):
+        elif any(name.endswith(("triposr_worker.py", "rig_worker.py", "character_bridge.py"))
+                 for name in command):
             output.write_bytes(glb())
         elif any(name.endswith("inspect_render.py") for name in command):
             (output / "SK_visual.glb").write_bytes(glb())

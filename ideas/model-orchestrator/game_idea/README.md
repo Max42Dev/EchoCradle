@@ -58,7 +58,7 @@ An experimental result is not proof that a capability is available through the p
 - [Configuration](../../configuration.md): use its proposed typed JSON source-of-truth direction here; Unity objects are disposable views, with ScriptableObjects only as optional authoring adapters.
 - [Git-backed state](../../git-state.md): remains an exploration, not a dependency of the first playable slice.
 - [Earlier Model Orchestrator design](../modelorchestrator.md): historical service concept. The [role clarification](model-orchestrator-role.md) distinguishes current implementation from target scope; the [API sketch](model-orchestrator-api.md) is proposed, not today's wire contract.
-- [Unity character flow](../../../docs/UNITY_CHARACTER_FLOW.md), [service](../../../docs/ORCHESTRATOR_SERVICE.md), [pipeline eligibility](../../../docs/PIPELINE_ELIGIBILITY.md), and [visual API status](../../../docs/VISUAL_GENERATION_API.md): implementation evidence and constraints.
+- [Service](../../../docs/ORCHESTRATOR_SERVICE.md), [pipeline eligibility](../../../docs/PIPELINE_ELIGIBILITY.md), and [visual API status](../../../docs/VISUAL_GENERATION_API.md): implementation evidence and constraints.
 
 This folder is a proposal and does not silently replace global project instructions or declare the existing configuration/save explorations accepted.
 

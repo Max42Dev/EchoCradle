@@ -62,9 +62,9 @@ def test_visual_contract_visible_without_cached_deployment(
     assert entry.quality == quality
     assert (entry.resident_vram_gib, entry.resident_ram_gib) == resident
     assert not entry.distribution_eligible
-    # Reconstruction rows are excluded when their deployment is missing, so an
+    # Reconstruction and animation rows are excluded when their deployment is missing, so an
     # absent backend can never outrank the placeholder box.
-    assert entry.eligible is (role != "image_to_3d")
+    assert entry.eligible is (role == "image")
     if role == "image_to_3d":
         assert any("Cached deployment incomplete" in reason
                    for reason in entry.eligibility_reasons)

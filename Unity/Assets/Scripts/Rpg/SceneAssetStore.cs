@@ -30,6 +30,15 @@ namespace EchoCradle.Rpg
         public int Attempts { get; set; }
         public string LastError { get; set; } = "";
         public string UpdatedUtc { get; set; } = "";
+
+        // Characters only: the rigged, animated version of the static mesh (Sha256).
+        public string AnimatedSha256 { get; set; } = "";
+        public string AnimationPipelineId { get; set; } = "";
+        public double AnimationSeconds { get; set; }
+        public int AnimationAttempts { get; set; }
+        public string AnimationError { get; set; } = "";
+
+        public bool IsAnimated => !string.IsNullOrEmpty(AnimatedSha256);
     }
 
     internal sealed class SceneAssetIndexDocument
@@ -83,6 +92,7 @@ namespace EchoCradle.Rpg
                 {
                     if (e == null || !IsHex64(e.Key)) continue;
                     if (e.Status == SceneAssetIndexEntry.StatusReady && !IsHex64(e.Sha256)) continue;
+                    if (!string.IsNullOrEmpty(e.AnimatedSha256) && !IsHex64(e.AnimatedSha256)) e.AnimatedSha256 = "";
                     _entries[e.Key] = e;
                 }
             }
@@ -174,6 +184,51 @@ namespace EchoCradle.Rpg
                 WriteIndexLocked();
                 return row.Attempts;
             }
+        }
+
+        /// <summary>
+        /// Stores the animated GLB of a ready character row. False when the row is gone or
+        /// now points at another mesh (regenerated meanwhile): the result is then dropped.
+        /// </summary>
+        public bool StoreAnimation(string key, string staticSha256, byte[] glb, string pipelineId, double seconds)
+        {
+            if (glb == null || glb.Length == 0 || glb.Length > MaxGlbBytes) throw new InvalidDataException("GLB size out of range.");
+            string sha = SceneAppearance.Sha256Hex(glb);
+            lock (_sync)
+            {
+                if (!IsCurrent(key, staticSha256, out SceneAssetIndexEntry row)) return false;
+                WriteContentAddressed(GlbPath(sha), glb);
+                row.AnimatedSha256 = sha;
+                row.AnimationPipelineId = pipelineId ?? "";
+                row.AnimationSeconds = seconds;
+                row.AnimationAttempts++;
+                row.AnimationError = "";
+                row.UpdatedUtc = DateTime.UtcNow.ToString("O");
+                WriteIndexLocked();
+                return true;
+            }
+        }
+
+        /// <summary>Records a failed animation attempt (or drops a stored animation that no longer imports).</summary>
+        public int RecordAnimationFailure(string key, string staticSha256, string error)
+        {
+            lock (_sync)
+            {
+                if (!IsCurrent(key, staticSha256, out SceneAssetIndexEntry row)) return 0;
+                row.AnimatedSha256 = "";
+                row.AnimationAttempts++;
+                row.AnimationError = error == null ? "" : (error.Length > 300 ? error.Substring(0, 300) : error);
+                row.UpdatedUtc = DateTime.UtcNow.ToString("O");
+                WriteIndexLocked();
+                return row.AnimationAttempts;
+            }
+        }
+
+        private bool IsCurrent(string key, string staticSha256, out SceneAssetIndexEntry row)
+        {
+            row = null;
+            return key != null && _entries.TryGetValue(key, out row) && row.Status == SceneAssetIndexEntry.StatusReady &&
+                   string.Equals(row.Sha256, staticSha256, StringComparison.Ordinal);
         }
 
         /// <summary>Reads and hash-verifies a stored GLB. Throws when missing or corrupt.</summary>
