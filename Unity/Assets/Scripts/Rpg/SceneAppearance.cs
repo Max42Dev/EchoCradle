@@ -7,7 +7,10 @@ namespace EchoCradle.Rpg
     public enum AppearanceKind
     {
         Object,
-        Character
+        /// <summary>Humanoid NPC, monster or player: standing figure, rigged and animated.</summary>
+        Character,
+        /// <summary>Non-humanoid NPC or monster: generated and fitted like an object, static.</summary>
+        Creature
     }
 
     /// <summary>One generated-appearance request. Entities with the same key share one asset.</summary>
@@ -54,6 +57,12 @@ namespace EchoCradle.Rpg
         public const string CharacterSuffix =
             "full body character, standing, front view, plain white background";
 
+        public const string CreatureSuffix =
+            "single creature, full body, centered, plain white background, three-quarter view, game asset";
+
+        public const string CreatureNegative =
+            "text, watermark, logo, multiple creatures, person, humanoid, cropped, cut off, scenery, landscape, busy background";
+
         public const string ObjectNegative =
             "text, watermark, logo, multiple objects, cropped, cut off, people, scenery, landscape, busy background";
 
@@ -99,6 +108,10 @@ namespace EchoCradle.Rpg
             if (string.IsNullOrWhiteSpace(subject)) subject = Clip(character.Name, MaxNameChars);
             if (string.IsNullOrWhiteSpace(subject)) subject = "adventurer";
             string theme = Clip(campaign.WorldTheme, MaxThemeChars);
+            // The player is always humanoid; a creature body never gets the standing-figure prompt.
+            if (character.Kind != EntityKind.Player && character.Body == BodyShape.Creature)
+                return Create(NormalizePrompt(Join(subject, Styled(theme), CreatureSuffix)), CreatureNegative,
+                    AppearanceKind.Creature, campaign.Seed, character.Name);
             string prompt = NormalizePrompt(Join(subject, Styled(theme), CharacterSuffix));
             return Create(prompt, CharacterNegative, AppearanceKind.Character, campaign.Seed, character.Name);
         }
@@ -154,7 +167,7 @@ namespace EchoCradle.Rpg
         /// <summary>sha256 over (recipe, kind, campaign seed, normalized prompt), lower-case hex.</summary>
         public static string ComputeKey(string normalizedPrompt, AppearanceKind kind, uint campaignSeed)
         {
-            string material = RecipeVersion + "|" + (kind == AppearanceKind.Character ? "character" : "object") +
+            string material = RecipeVersion + "|" + kind.ToString().ToLowerInvariant() +
                               "|" + campaignSeed + "|" + (normalizedPrompt ?? "");
             return Sha256Hex(Encoding.UTF8.GetBytes(material));
         }

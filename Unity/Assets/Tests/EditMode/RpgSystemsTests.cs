@@ -326,6 +326,10 @@ namespace EchoCradle.Tests
                 Assert.That(world.Characters.Values.Where(c => c.Kind == EntityKind.Npc).Select(c => c.Name),
                     Is.EquivalentTo(new[] { "Bram Ironbellow", "Sylva Ashweaver" }));
                 Assert.That(world.Characters.Values.Single(c => c.Kind == EntityKind.Monster).Name, Is.EqualTo("Ashen Wyvern"));
+                // The authored body shape picks the toolchain: a wyvern is a creature, the guildfolk humanoid.
+                Assert.That(world.Characters.Values.Single(c => c.Kind == EntityKind.Monster).Body, Is.EqualTo(BodyShape.Creature));
+                Assert.That(world.Characters.Values.Where(c => c.Kind == EntityKind.Npc).All(c => c.Body == BodyShape.Humanoid));
+                Assert.That(world.Characters.Values.Single(c => c.Kind == EntityKind.Player).Body, Is.EqualTo(BodyShape.Humanoid));
                 Assert.That(world.Situations.Values.Single().Title, Is.EqualTo("Pact of the Smoldering Roost"));
 
                 foreach (string banned in forbiddenSciFiPlaceholders)
@@ -623,21 +627,24 @@ namespace EchoCradle.Tests
                             ["name"] = isStart ? "Bram Ironbellow" : "Lyra Windscale",
                             ["role"] = isStart ? "Master Furnace-Wright" : "Eyrie Herald",
                             ["personality"] = "gruff, honorable",
-                            ["goal"] = "Keep the great bellows from bursting before the wyrm parley"
+                            ["goal"] = "Keep the great bellows from bursting before the wyrm parley",
+                            ["humanoid"] = true
                         },
                         new JObject
                         {
                             ["name"] = isStart ? "Sylva Ashweaver" : "Oren Flint",
                             ["role"] = isStart ? "Dragon-Oath Chronicler" : "Cliff Scout",
                             ["personality"] = "shrewd, patient",
-                            ["goal"] = "Decipher the scorched treaty tablets"
+                            ["goal"] = "Decipher the scorched treaty tablets",
+                            ["humanoid"] = true
                         }
                     },
                     ["threat"] = new JObject
                     {
                         ["name"] = isStart ? "Ashen Wyvern" : "Cinder Drake",
                         ["role"] = "Feral Cliff Predator",
-                        ["goal"] = "Seize warmforge coal and drive travelers from the ledge"
+                        ["goal"] = "Seize warmforge coal and drive travelers from the ledge",
+                        ["humanoid"] = false
                     },
                     ["props"] = new JArray
                     {

@@ -333,11 +333,22 @@ Z-up, so the proven 0110 chain (SkinTokens rig → bake → MoMask → retarget)
 unchanged; texture detail can be lost in the re-bake. The retarget looks through
 zero-length hub bones and ignores extra branches (tails, coat tails). Auto
 resolution selects `unirig-retarget:cuda` only when its cached deployment is
-complete, else the placeholder (then characters stay static). In `Game.unity`,
-`SceneAssetLibrary` animates the current region's characters one at a time at
-background priority, the player first, stores the animated GLB next to the static
-one (`AnimatedSha256` in the index) and rebuilds the region; `CharacterMotion`
-plays Idle, and Walk/Run while the player moves. The old `Start.unity` character
+complete, else the placeholder (then characters stay static). In `Game.unity`
+animation is part of region preparation: `RegionAssetPreparer` submits picture →
+3D model → animation per character in the region's job graph (blocking behind the
+loading screen, background for the areas behind the exits), animates an already
+stored static mesh alone, stores the animated GLB next to the static one
+(`AnimatedSha256` in the index) and shows the region only when everything is
+ready. A body the rig cannot map is shown static after two animation seeds.
+Characters carry a body shape (`CharacterRecord.Body`, set by the world-building
+LLM and god mode): humanoid NPCs, monsters and the player take the character
+toolchain (standing-figure prompt, rig, animation); non-humanoid NPCs and monsters
+are `Creature` appearances (own prompt, object fit, static). The retarget maps
+learned rigs structurally: spines of two or more bones, offset hip bones, fingers
+and extra branches (`tests/test_retarget_topology.py` holds four real rigs).
+Play-test 2026-12-01 on a saved world: 3 characters animated behind the loading
+screen in about 20 min (~290 s each), reload afterwards 2.5 s with no generation.
+`CharacterMotion` plays Idle, and Walk/Run while the player moves. The old `Start.unity` character
 creation (interview → image → mesh → animation review) and its preview were
 removed; the section "Unity RPG versus existing character preview" above
 describes that removed code.

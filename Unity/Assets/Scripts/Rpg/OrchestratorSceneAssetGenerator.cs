@@ -20,6 +20,9 @@ namespace EchoCradle.Rpg
     {
         private const int ImageDeadlineMs = 10 * 60 * 1000;
         private const int MeshDeadlineMs = 20 * 60 * 1000;
+        /// <summary>Rig + five motions + retarget measured ~270 s on the L4; generous for queueing.</summary>
+        private const int AnimationDeadlineMs = 30 * 60 * 1000;
+        private const int MaxBatchJobs = 32;
         private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
 
         private readonly OrchestratorClient _client;
@@ -44,22 +47,30 @@ namespace EchoCradle.Rpg
         private sealed class Pending
         {
             public SceneAssetJob Job;
-            public string ImageRef, MeshRef;
+            public string ImageRef, MeshRef, AnimationRef;
             public GeneratedSceneAsset Asset;
-            public bool PictureFetched, Finished;
+            public bool PictureFetched, MeshFetched, Finished;
         }
 
         public async Task GenerateAsync(IReadOnlyList<SceneAssetJob> jobs, Func<SceneAssetOutcome, Task<bool>> onOutcome,
             Action<SceneGraphProgress> onProgress, Func<double> clock, CancellationToken token)
         {
             if (jobs == null || jobs.Count == 0) return;
-            // A batch holds at most 32 jobs: two per appearance.
-            for (int offset = 0; offset < jobs.Count; offset += 16)
+            // A batch holds at most 32 jobs: one to three per appearance (picture, 3D model, animation).
+            var slice = new List<SceneAssetJob>();
+            int size = 0;
+            foreach (SceneAssetJob job in jobs)
             {
-                var slice = new List<SceneAssetJob>();
-                for (int i = offset; i < Math.Min(jobs.Count, offset + 16); i++) slice.Add(jobs[i]);
-                if (!await GenerateGraphAsync(slice, onOutcome, onProgress, clock, token)) return;
+                if (size + job.GraphJobs > MaxBatchJobs)
+                {
+                    if (!await GenerateGraphAsync(slice, onOutcome, onProgress, clock, token)) return;
+                    slice = new List<SceneAssetJob>();
+                    size = 0;
+                }
+                slice.Add(job);
+                size += job.GraphJobs;
             }
+            if (slice.Count > 0) await GenerateGraphAsync(slice, onOutcome, onProgress, clock, token);
         }
 
         private async Task<bool> GenerateGraphAsync(List<SceneAssetJob> jobs, Func<SceneAssetOutcome, Task<bool>> onOutcome,
@@ -68,26 +79,52 @@ namespace EchoCradle.Rpg
             var graph = new List<OrchestratorBatchJob>();
             var pending = new List<Pending>();
             OrchestratorPriority priority = Priority;
-            for (int i = 0; i < jobs.Count; i++)
+            var uploads = new List<string>();
+            OrchestratorBatch batch;
+            try
             {
-                SceneAssetJob job = jobs[i];
-                var item = new Pending
+                for (int i = 0; i < jobs.Count; i++)
                 {
-                    Job = job, ImageRef = "asset" + i + "-picture", MeshRef = "asset" + i + "-mesh",
-                    Asset = new GeneratedSceneAsset { ImagePipelineId = _imagePipelineId }
-                };
-                pending.Add(item);
-                graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, new JObject
-                {
-                    ["text"] = job.Request.Prompt, ["negative_prompt"] = job.Request.NegativePrompt,
-                    ["seed"] = job.Seed, ["deadline_ms"] = ImageDeadlineMs
-                }));
-                graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", priority, new JObject
-                {
-                    ["seed"] = job.Seed, ["deadline_ms"] = MeshDeadlineMs
-                }, inputJob: item.ImageRef));
+                    SceneAssetJob job = jobs[i];
+                    var item = new Pending { Job = job, Asset = new GeneratedSceneAsset { ImagePipelineId = _imagePipelineId } };
+                    pending.Add(item);
+                    if (job.AnimateOnly)
+                    {
+                        // The static mesh is stored already: animate an uploaded copy.
+                        string uploaded = await _client.UploadModelAsync(job.InputGlb, token);
+                        uploads.Add(uploaded);
+                        item.AnimationRef = "asset" + i + "-animation";
+                        graph.Add(new OrchestratorBatchJob(item.AnimationRef, "animate_3d", priority, new JObject
+                        {
+                            ["seed"] = job.Seed, ["deadline_ms"] = AnimationDeadlineMs, ["input_artifact_id"] = uploaded
+                        }));
+                        continue;
+                    }
+                    item.ImageRef = "asset" + i + "-picture";
+                    item.MeshRef = "asset" + i + "-mesh";
+                    graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, new JObject
+                    {
+                        ["text"] = job.Request.Prompt, ["negative_prompt"] = job.Request.NegativePrompt,
+                        ["seed"] = job.Seed, ["deadline_ms"] = ImageDeadlineMs
+                    }));
+                    graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", priority, new JObject
+                    {
+                        ["seed"] = job.Seed, ["deadline_ms"] = MeshDeadlineMs
+                    }, inputJob: item.ImageRef));
+                    if (!job.Animate) continue;
+                    item.AnimationRef = "asset" + i + "-animation";
+                    graph.Add(new OrchestratorBatchJob(item.AnimationRef, "animate_3d", priority, new JObject
+                    {
+                        ["seed"] = job.Seed, ["deadline_ms"] = AnimationDeadlineMs
+                    }, inputJob: item.MeshRef));
+                }
+                batch = await _client.SubmitBatchAsync(graph, token);
             }
-            OrchestratorBatch batch = await _client.SubmitBatchAsync(graph, token);
+            finally
+            {
+                // A submitted job holds its own copy of the input bytes: the uploads are no longer needed.
+                foreach (string id in uploads) await ReleaseQuietlyAsync(id);
+            }
             var startedAt = new Dictionary<string, double>();
             bool finished = false;
             lock (_sync) _activeBatches.Add(batch.BatchId);
@@ -103,36 +140,10 @@ namespace EchoCradle.Rpg
                     foreach (Pending item in pending)
                     {
                         if (item.Finished) continue;
-                        OrchestratorBatchEntry picture = entries[item.ImageRef], mesh = entries[item.MeshRef];
                         SceneAssetOutcome outcome = null;
                         try
                         {
-                            if (picture.State == "succeeded" && !item.PictureFetched)
-                            {
-                                // Fetch the picture at once: the server keeps artifacts for ten minutes.
-                                OrchestratorVisualResult png = await _client.FetchVisualResultAsync(picture, item.Job.Seed, token);
-                                item.Asset.Png = png.Payload;
-                                item.Asset.ArtifactIds.Add(png.ArtifactId);
-                                item.Asset.ImageSeconds = await RunSecondsAsync(picture.JobId, token);
-                                item.PictureFetched = true;
-                            }
-                            if (mesh.State == "succeeded" && item.PictureFetched)
-                            {
-                                OrchestratorVisualResult glb = await _client.FetchVisualResultAsync(mesh, item.Job.Seed, token);
-                                item.Asset.Glb = glb.Payload;
-                                item.Asset.ArtifactIds.Add(glb.ArtifactId);
-                                item.Asset.MeshSeconds = await RunSecondsAsync(mesh.JobId, token);
-                                outcome = new SceneAssetOutcome(item.Job, item.Asset, null);
-                            }
-                            else if (mesh.IsTerminal && mesh.State != "succeeded")
-                            {
-                                // A failed picture cancels its mesh: report the picture's error then.
-                                OrchestratorBatchEntry cause = picture.IsTerminal && picture.State != "succeeded" ? picture : mesh;
-                                OrchestratorJob failed = await _client.GetJobAsync(cause.JobId, token);
-                                Exception error = failed.Error ?? new OrchestratorException("JOB_FAILED", jobId: failed.JobId,
-                                    phase: "inference");
-                                outcome = new SceneAssetOutcome(item.Job, item.Asset, error);
-                            }
+                            outcome = await PollAsync(item, entries, token);
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested)
                         {
@@ -174,6 +185,86 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <summary>Fetches finished steps of one appearance; returns its outcome once nothing more will come.</summary>
+        private async Task<SceneAssetOutcome> PollAsync(Pending item, Dictionary<string, OrchestratorBatchEntry> entries,
+            CancellationToken token)
+        {
+            OrchestratorBatchEntry animation = item.AnimationRef != null ? entries[item.AnimationRef] : null;
+            if (item.Job.AnimateOnly)
+            {
+                if (!animation.IsTerminal) return null;
+                await FetchAnimationAsync(item, animation, token);
+                return new SceneAssetOutcome(item.Job, item.Asset, null);
+            }
+            OrchestratorBatchEntry picture = entries[item.ImageRef], mesh = entries[item.MeshRef];
+            if (picture.State == "succeeded" && !item.PictureFetched)
+            {
+                // Fetch each result at once: the server keeps artifacts for ten minutes.
+                OrchestratorVisualResult png = await _client.FetchVisualResultAsync(picture, item.Job.Seed, token);
+                item.Asset.Png = png.Payload;
+                item.Asset.ArtifactIds.Add(png.ArtifactId);
+                item.Asset.ImageSeconds = await RunSecondsAsync(picture.JobId, token);
+                item.PictureFetched = true;
+            }
+            if (mesh.State == "succeeded" && item.PictureFetched && !item.MeshFetched)
+            {
+                OrchestratorVisualResult glb = await _client.FetchVisualResultAsync(mesh, item.Job.Seed, token);
+                item.Asset.Glb = glb.Payload;
+                item.Asset.ArtifactIds.Add(glb.ArtifactId);
+                item.Asset.MeshSeconds = await RunSecondsAsync(mesh.JobId, token);
+                item.MeshFetched = true;
+            }
+            if (item.MeshFetched)
+            {
+                if (animation != null && !animation.IsTerminal) return null;
+                if (animation != null) await FetchAnimationAsync(item, animation, token);
+                return new SceneAssetOutcome(item.Job, item.Asset, null);
+            }
+            if (mesh.IsTerminal && mesh.State != "succeeded")
+            {
+                // A failed picture cancels its mesh (and animation): report the first error.
+                OrchestratorBatchEntry cause = picture.IsTerminal && picture.State != "succeeded" ? picture : mesh;
+                return new SceneAssetOutcome(item.Job, item.Asset, await JobErrorAsync(cause, token));
+            }
+            return null;
+        }
+
+        /// <summary>The animated model, or the animation step's error (the mesh itself is fine).</summary>
+        private async Task FetchAnimationAsync(Pending item, OrchestratorBatchEntry animation, CancellationToken token)
+        {
+            if (animation.State != "succeeded")
+            {
+                item.Asset.AnimationError = await JobErrorAsync(animation, token);
+                return;
+            }
+            try
+            {
+                OrchestratorVisualResult glb = await _client.FetchVisualResultAsync(animation, item.Job.Seed, token);
+                item.Asset.AnimatedGlb = glb.Payload;
+                item.Asset.ArtifactIds.Add(glb.ArtifactId);
+                item.Asset.AnimationSeconds = await RunSecondsAsync(animation.JobId, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error) { item.Asset.AnimationError = error; }
+        }
+
+        private async Task<Exception> JobErrorAsync(OrchestratorBatchEntry entry, CancellationToken token)
+        {
+            OrchestratorJob failed = await _client.GetJobAsync(entry.JobId, token);
+            return failed.Error ?? new OrchestratorException(entry.State == "cancelled" ? "JOB_CANCELLED" : "JOB_FAILED",
+                jobId: failed.JobId, phase: "inference");
+        }
+
+        private async Task ReleaseQuietlyAsync(string id)
+        {
+            try
+            {
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                    await _client.ReleaseArtifactAsync(id, timeout.Token);
+            }
+            catch (Exception) { } // Artifacts also expire by TTL.
+        }
+
         private async Task<double> RunSecondsAsync(string jobId, CancellationToken token)
         {
             OrchestratorJob job = await _client.GetJobAsync(jobId, token);
@@ -188,8 +279,10 @@ namespace EchoCradle.Rpg
             var progress = new SceneGraphProgress();
             foreach (Pending item in pending)
             {
-                foreach ((string reference, string step) in new[] { (item.MeshRef, "3D model"), (item.ImageRef, "picture") })
+                foreach ((string reference, string step) in new[]
+                         { (item.AnimationRef, "animation"), (item.MeshRef, "3D model"), (item.ImageRef, "picture") })
                 {
+                    if (reference == null) continue;
                     OrchestratorBatchEntry entry = entries[reference];
                     if (entry.State != "running") continue;
                     if (!startedAt.ContainsKey(reference)) startedAt[reference] = clock();

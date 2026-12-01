@@ -84,7 +84,8 @@ namespace EchoCradle.Rpg
                     ["timings"] = JArray.FromObject(prep.Timings.Select(t => new
                     {
                         t.Name, t.Seed, t.SeedAttempts, t.TransientWaits, image_s = Math.Round(t.ImageSeconds, 1),
-                        mesh_s = Math.Round(t.MeshSeconds, 1), total_s = Math.Round(t.TotalSeconds, 1), t.MeshPipelineId
+                        mesh_s = Math.Round(t.MeshSeconds, 1), animation_s = Math.Round(t.AnimationSeconds, 1),
+                        total_s = Math.Round(t.TotalSeconds, 1), t.MeshPipelineId
                     })),
                     ["attemptLog"] = new JArray(prep.AttemptLog)
                 };
@@ -119,6 +120,8 @@ namespace EchoCradle.Rpg
             steps.Add(new JObject { ["step"] = "all_generated", ["ok"] = views > 0 && views == generated && boxes == 0,
                 ["entities"] = views, ["generatedVisuals"] = generated, ["boxes"] = boxes,
                 ["decodedTemplates"] = _game.SceneAssets.DecodedTemplateCount });
+
+            yield return CheckAnimations(steps);
 
             // Close-ups of several kinds, then selection through the real raycast path.
             foreach (WorldObjectKind kind in new[] { WorldObjectKind.Prop, WorldObjectKind.Npc, WorldObjectKind.Monster,
@@ -172,13 +175,87 @@ namespace EchoCradle.Rpg
             report["storedAssets"] = JArray.FromObject(_game.SceneAssets.StoredEntries().Select(e => new
             {
                 e.Key, e.Status, e.Kind, e.Prompt, e.Seed, e.Sha256, e.ByteLength, e.ImagePipelineId, e.MeshPipelineId,
-                e.Backend, e.ImageSeconds, e.MeshSeconds, e.LastError
+                e.Backend, e.ImageSeconds, e.MeshSeconds, e.LastError, e.AnimatedSha256, e.AnimationPipelineId,
+                e.AnimationSeconds, e.AnimationAttempts, e.AnimationError
             }));
             report["generationCallsThisRun"] = _game.SceneAssets.GenerationsStarted;
             if (load != null)
                 steps.Add(new JObject { ["step"] = "reload_without_regeneration", ["ok"] = generationsWhileEntering == 0 &&
                     prep != null && prep.Cached == prep.UniqueAppearances, ["generationCalls"] = generationsWhileEntering });
             Finish(report, steps.All(x => (bool?)x["ok"] == true));
+        }
+
+        /// <summary>
+        /// Every standing character is animated (its skeleton actually moves over time) or was
+        /// given up as static after its animation attempts; the player also walks and runs.
+        /// </summary>
+        private IEnumerator CheckAnimations(JArray steps)
+        {
+            var standing = _game.SpawnedViews.Values.Where(v => v != null &&
+                (v.Kind == WorldObjectKind.Npc || v.Kind == WorldObjectKind.Monster || v.Kind == WorldObjectKind.Player)).ToList();
+            // Humanoids get the character toolchain; creatures are static by design.
+            bool Creature(WorldObjectView v) => v.Kind != WorldObjectKind.Player &&
+                _game.Repository.Characters.TryGetValue(v.EntityId, out CharacterRecord c) && c.Body == BodyShape.Creature;
+            var characters = standing.Where(v => !Creature(v)).ToList();
+            var creatures = standing.Where(Creature).ToList();
+            var entries = _game.SceneAssets.StoredEntries().Where(e => e.Kind == "Character").ToList();
+            var details = new JArray();
+            int animated = 0, moving = 0;
+            var poses = new Dictionary<Transform, Quaternion>();
+            foreach (WorldObjectView v in characters)
+            {
+                CharacterMotion motion = v.GetComponentInChildren<CharacterMotion>();
+                SkinnedMeshRenderer skin = v.GetComponentInChildren<SkinnedMeshRenderer>();
+                details.Add(new JObject { ["entity"] = v.EntityId, ["kind"] = v.Kind.ToString(), ["label"] = v.DisplayLabel,
+                    ["animated"] = motion != null && motion.IsAnimated, ["bones"] = skin != null ? skin.bones.Length : 0 });
+                if (motion != null && motion.IsAnimated) animated++;
+                if (skin != null)
+                    foreach (Transform bone in skin.bones)
+                        if (bone != null) poses[bone] = bone.localRotation;
+            }
+            yield return new WaitForSeconds(1.0f);
+            foreach (WorldObjectView v in characters)
+            {
+                SkinnedMeshRenderer skin = v.GetComponentInChildren<SkinnedMeshRenderer>();
+                if (skin != null && skin.bones.Any(b => b != null && poses.TryGetValue(b, out Quaternion was) &&
+                                                         Quaternion.Angle(was, b.localRotation) > 0.5f))
+                    moving++;
+            }
+            int givenUp = entries.Count(e => !e.IsAnimated && e.AnimationAttempts >= RegionAssetPreparer.MaxAnimationAttempts);
+            bool canAnimate = _game.SceneAssets.CanAnimate;
+            steps.Add(new JObject
+            {
+                ["step"] = "characters_animated",
+                ["ok"] = canAnimate && characters.Count > 0 && animated + givenUp >= characters.Count && moving == animated &&
+                         creatures.All(v => v.GetComponentInChildren<CharacterMotion>() == null),
+                ["animationPipeline"] = _game.SceneAssets.AnimationPipelineId, ["canAnimate"] = canAnimate,
+                ["characters"] = characters.Count, ["animated"] = animated, ["skeletonMoving"] = moving,
+                ["givenUpStatic"] = givenUp, ["details"] = details,
+                ["creaturesStatic"] = new JArray(creatures.Select(v => v.DisplayLabel)),
+                ["creaturesAnimated"] = creatures.Count(v => v.GetComponentInChildren<CharacterMotion>() != null),
+                ["storedCharacters"] = JArray.FromObject(entries.Select(e => new
+                {
+                    e.Prompt, e.IsAnimated, e.AnimationAttempts, e.AnimationSeconds, e.AnimationError
+                }))
+            });
+
+            WorldObjectView player = characters.FirstOrDefault(v => v.Kind == WorldObjectKind.Player);
+            CharacterMotion playerMotion = player != null ? player.GetComponentInChildren<CharacterMotion>() : null;
+            if (playerMotion == null || !playerMotion.IsAnimated) yield break;
+            FrameEntity(player);
+            yield return Shot("player-idle");
+            var gaits = new JObject();
+            foreach (CharacterMotion.Gait gait in new[] { CharacterMotion.Gait.Walking, CharacterMotion.Gait.Running })
+            {
+                _game.PlayerGaitOverride = gait; // What WASD (and Shift) would set.
+                yield return new WaitForSeconds(0.6f);
+                Animation anim = player.GetComponentInChildren<Animation>();
+                string clip = gait == CharacterMotion.Gait.Running ? CharacterMotion.Run : CharacterMotion.Walk;
+                gaits[clip] = anim != null && anim.IsPlaying(clip);
+                yield return Shot("player-" + clip.ToLowerInvariant());
+            }
+            _game.PlayerGaitOverride = null;
+            steps.Add(new JObject { ["step"] = "player_walk_run", ["ok"] = gaits.Properties().All(p => (bool)p.Value), ["clips"] = gaits });
         }
 
         /// <summary>Background preparation of the next area, measured on the real game paths.</summary>

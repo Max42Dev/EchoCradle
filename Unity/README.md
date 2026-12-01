@@ -11,13 +11,24 @@ The orchestrator starts and preloads its models in the background as soon as the
 application opens; the menu shows its status. Closing the application also shuts
 down its owned service.
 
-Every entity is a generated 3D model (DreamShaper → TripoSG). Characters are
-also rigged and animated in the background (`animate_3d`: SkinTokens rig, MoMask
-Idle/Walk/Run/Jump/Attack clips, Blender retarget), the player first. Until a
-character's animated model is ready it stands static; then the region rebuilds
-with it. The animated GLB is stored next to the static one in the save slot's
+Every entity is a generated 3D model (DreamShaper → TripoSG), and every humanoid
+character is also rigged and animated (`animate_3d`: SkinTokens rig, MoMask
+Idle/Walk/Run/Jump/Attack clips, Blender retarget). Each NPC and monster has a
+body shape (`CharacterRecord.Body`, answered by the world-building LLM and god
+mode): humanoid NPCs, humanoid monsters and the player use the character
+toolchain (standing-figure prompt, rig, animations); non-humanoid NPCs and
+monsters (beasts, serpents, swarms, slimes...) are a `Creature` appearance with
+their own prompt, fitted like an object and static; objects stay objects. Animation is part of region
+preparation, exactly like the 3D models: a character's job graph is picture →
+3D model → animation, a region is shown only when all its models and animations
+are ready (loading screen), and the areas behind its exits are prepared the same
+way in the background. A character whose static mesh is already stored only gets
+the animation step. A body the humanoid rig cannot map (a serpent, a slime) is
+tried with two animation seeds and then shown static rather than blocking the
+region. The animated GLB is stored next to the static one in the save slot's
 `assets/scene/` folder, so it is generated only once. `CharacterMotion` plays the
-clips: Idle by default, Walk/Run while the player moves.
+clips: Idle by default, Walk/Run while the player moves. Without a real
+animation pipeline (placeholder or missing deployment) characters are static.
 
 ## Local prerequisites
 

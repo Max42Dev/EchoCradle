@@ -57,10 +57,6 @@ namespace EchoCradle.Rpg
         private string _meshPipelineId = "";
         private string _unavailableReason = "The local AI orchestrator is not running, so 3D models cannot be generated.";
         private string _animationPipelineId = "";
-        private readonly List<string> _animationQueue = new List<string>();
-        private readonly Dictionary<string, string> _animationRegion = new Dictionary<string, string>(StringComparer.Ordinal);
-        private CancellationTokenSource _animationCts;
-        private bool _animating;
         private int _epoch;
         private bool _preparing;
         private bool _preparingBackground;
@@ -85,15 +81,13 @@ namespace EchoCradle.Rpg
         public string MeshPipelineId => _meshPipelineId;
         public string AnimationPipelineId => _animationPipelineId;
 
-        /// <summary>Characters get rigged and animated in the background (real pipelines only).</summary>
+        /// <summary>
+        /// Characters need their rigged, animated model before a region counts as ready (real
+        /// pipelines only; otherwise characters are static).
+        /// </summary>
         public bool CanAnimate => _client != null && _unavailableReason.Length == 0 &&
                                   _animationPipelineId.Length > 0 && !IsPlaceholder(_animationPipelineId);
 
-        /// <summary>Characters still waiting for (or getting) their animations.</summary>
-        public int PendingAnimations => _animationQueue.Count + (_animating ? 1 : 0);
-
-        /// <summary>Raised on the main thread when a character's animated model is stored and decoded (its region id).</summary>
-        public event Action<string> AnimationReady;
         public string ImagePipelineId => _imagePipelineId;
         public string StoreFolder => _store?.Folder ?? "";
         public int StoredCount => _store?.Count ?? 0;
@@ -166,7 +160,11 @@ namespace EchoCradle.Rpg
                     : null;
                 return new RegionAssetPreparer(_store, generator, _unavailableReason,
                     log: line => Debug.Log(tag + line), accept: (request, glb, token) => AcceptGeneratedAsync(glb, epoch, token),
-                    claims: _claims);
+                    claims: _claims, acceptAnimated: (request, glb, token) => AcceptGeneratedAsync(glb, epoch, token, animated: true))
+                {
+                    AnimateCharacters = CanAnimate,
+                    AnimationPipelineId = _animationPipelineId
+                };
             }
             _preparer = Create(OrchestratorPriority.Blocking, "SCENE_ASSET ");
             _preparer.PromoteWhenWaiting = true;
@@ -178,10 +176,15 @@ namespace EchoCradle.Rpg
         {
             if (plan == null || _store == null) return false;
             foreach (AppearanceRequest request in plan.Unique)
-                if (!_store.TryGet(request.Key, out SceneAssetIndexEntry e) || e.Status != SceneAssetIndexEntry.StatusReady)
+                if (!_store.TryGet(request.Key, out SceneAssetIndexEntry e) || e.Status != SceneAssetIndexEntry.StatusReady ||
+                    !AnimationDone(request, e))
                     return false;
             return true;
         }
+
+        /// <summary>Not a character, animation off, animated, or given up (shown static).</summary>
+        private bool AnimationDone(AppearanceRequest request, SceneAssetIndexEntry entry) =>
+            !CanAnimate || request.Kind != AppearanceKind.Character || RegionAssetPreparer.AnimationSettled(entry);
 
         /// <summary>How many of the given appearance keys are stored ready.</summary>
         public int CountStored(IEnumerable<string> keys)
@@ -204,7 +207,8 @@ namespace EchoCradle.Rpg
             foreach (AppearanceRequest request in plan.Unique)
             {
                 if (!_store.TryGet(request.Key, out SceneAssetIndexEntry e) || e.Status != SceneAssetIndexEntry.StatusReady ||
-                    !_templates.ContainsKey(e.Sha256))
+                    !_templates.ContainsKey(e.Sha256) || !AnimationDone(request, e) ||
+                    (e.IsAnimated && !_templates.ContainsKey(e.AnimatedSha256)))
                     return false;
             }
             return true;
@@ -256,6 +260,7 @@ namespace EchoCradle.Rpg
                     progress.ImportIndex = 0;
                     AppearanceRequest broken = null;
                     string brokenError = "";
+                    bool animationBroken = false;
                     foreach (AppearanceRequest request in plan.Unique)
                     {
                         progress.ImportIndex++;
@@ -267,8 +272,11 @@ namespace EchoCradle.Rpg
                         }
                         if (_templates.ContainsKey(entry.Sha256))
                         {
-                            await ImportStoredAnimationAsync(store, entry, epoch, token);
-                            continue;
+                            if (await ImportStoredAnimationAsync(store, entry, epoch, token)) continue;
+                            animationBroken = true;
+                            broken = request;
+                            brokenError = "stored animation did not import";
+                            break;
                         }
                         try
                         {
@@ -280,7 +288,13 @@ namespace EchoCradle.Rpg
                                 return b;
                             }, token);
                             await ImportTemplateAsync(sha, bytes, epoch, token);
-                            await ImportStoredAnimationAsync(store, entry, epoch, token);
+                            if (!await ImportStoredAnimationAsync(store, entry, epoch, token))
+                            {
+                                animationBroken = true;
+                                broken = request;
+                                brokenError = "stored animation did not import";
+                                break;
+                            }
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested || epoch != _epoch)
                         {
@@ -296,7 +310,8 @@ namespace EchoCradle.Rpg
                     if (broken == null) return result;
                     Debug.LogWarning("SCENE_ASSET stored model for '" + broken.DisplayName + "' did not import (" + brokenError +
                                      "); regenerating it.");
-                    try { store.Forget(broken.Key); }
+                    // A broken animation is animated again; the static mesh stays.
+                    try { if (!animationBroken) store.Forget(broken.Key); }
                     catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                     {
                         result.Failure = new PreparationFailure(broken, "Cannot write the 3D asset folder: " + error.Message, 0);
@@ -318,13 +333,13 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>Trial import of a freshly generated mesh; failures make the preparer try the next seed.</summary>
-        private async Task AcceptGeneratedAsync(byte[] glb, int epoch, CancellationToken token)
+        private async Task AcceptGeneratedAsync(byte[] glb, int epoch, CancellationToken token, bool animated = false)
         {
             string sha = SceneAppearance.Sha256Hex(glb);
             if (_templates.ContainsKey(sha)) return;
             try
             {
-                await ImportTemplateAsync(sha, glb, epoch, token);
+                await ImportTemplateAsync(sha, glb, epoch, token, animated);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested || epoch != _epoch)
             {
@@ -332,7 +347,7 @@ namespace EchoCradle.Rpg
             }
             catch (Exception error)
             {
-                throw new InvalidDataException("Generated mesh did not import: " + error.Message);
+                throw new InvalidDataException((animated ? "Animated model" : "Generated mesh") + " did not import: " + error.Message);
             }
         }
 
@@ -360,18 +375,19 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
-        /// Decodes a character's stored animated model next to its static one. A broken file is
-        /// dropped (the character stays static and is animated again later); never fails the region.
+        /// Decodes a character's stored animated model next to its static one. False when it no
+        /// longer imports: it is forgotten, so the next preparation pass animates the character again.
         /// </summary>
-        private async Task ImportStoredAnimationAsync(SceneAssetStore store, SceneAssetIndexEntry entry, int epoch,
+        private async Task<bool> ImportStoredAnimationAsync(SceneAssetStore store, SceneAssetIndexEntry entry, int epoch,
             CancellationToken token)
         {
-            if (!entry.IsAnimated || _templates.ContainsKey(entry.AnimatedSha256)) return;
+            if (!CanAnimate || !entry.IsAnimated || _templates.ContainsKey(entry.AnimatedSha256)) return true;
             try
             {
                 string sha = entry.AnimatedSha256;
                 byte[] bytes = await Task.Run(() => store.ReadVerifiedGlb(sha), token);
                 await ImportTemplateAsync(sha, bytes, epoch, token, animated: true);
+                return true;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested || epoch != _epoch)
             {
@@ -379,105 +395,9 @@ namespace EchoCradle.Rpg
             }
             catch (Exception error)
             {
-                Debug.LogWarning("CHARACTER_ANIMATION stored animation for '" + entry.Prompt + "' did not import (" +
-                                 error.Message + "); the character stays static.");
-                store.RecordAnimationFailure(entry.Key, entry.Sha256, "import: " + error.Message);
-            }
-        }
-
-        /// <summary>
-        /// Queues rigging + animation of the plan's characters (static mesh ready, not yet animated).
-        /// One runs at a time at background priority; <paramref name="firstKey"/> (the player) goes first.
-        /// Results are stored with the save and raise <see cref="AnimationReady"/>.
-        /// </summary>
-        public void RequestAnimations(RegionAppearancePlan plan, string firstKey = null)
-        {
-            if (plan == null || _store == null || !CanAnimate) return;
-            foreach (AppearanceRequest request in plan.Unique)
-            {
-                if (request.Kind != AppearanceKind.Character || _animationQueue.Contains(request.Key)) continue;
-                if (!_store.TryGet(request.Key, out SceneAssetIndexEntry entry) || entry.Status != SceneAssetIndexEntry.StatusReady ||
-                    entry.IsAnimated || entry.AnimationAttempts >= MaxAnimationAttempts)
-                    continue;
-                _animationRegion[request.Key] = plan.RegionId;
-                if (request.Key == firstKey) _animationQueue.Insert(0, request.Key);
-                else _animationQueue.Add(request.Key);
-            }
-            if (!_animating && _animationQueue.Count > 0)
-            {
-                _animationCts ??= new CancellationTokenSource();
-                _ = RunAnimationQueueAsync(_epoch, _animationCts.Token);
-            }
-        }
-
-        private const int MaxAnimationAttempts = 2;
-        private const int AnimationDeadlineMs = 30 * 60 * 1000;
-
-        private async Task RunAnimationQueueAsync(int epoch, CancellationToken token)
-        {
-            _animating = true;
-            try
-            {
-                while (_animationQueue.Count > 0 && epoch == _epoch && !token.IsCancellationRequested && CanAnimate)
-                {
-                    string key = _animationQueue[0];
-                    _animationQueue.RemoveAt(0);
-                    await AnimateAsync(key, epoch, token);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception error) { Debug.LogWarning("CHARACTER_ANIMATION queue stopped: " + error.Message); }
-            finally
-            {
-                _animating = false;
-            }
-        }
-
-        private async Task AnimateAsync(string key, int epoch, CancellationToken token)
-        {
-            SceneAssetStore store = _store;
-            if (store == null || !store.TryGet(key, out SceneAssetIndexEntry entry) ||
-                entry.Status != SceneAssetIndexEntry.StatusReady || entry.IsAnimated)
-                return;
-            string region = _animationRegion.TryGetValue(key, out string r) ? r : "";
-            string staticSha = entry.Sha256;
-            double started = Time.realtimeSinceStartupAsDouble;
-            Debug.Log("CHARACTER_ANIMATION start key=" + key.Substring(0, 12) + " pipeline=" + _animationPipelineId);
-            OrchestratorVisualResult result = null;
-            try
-            {
-                byte[] mesh = await Task.Run(() => store.ReadVerifiedGlb(staticSha), token);
-                result = await _client.Animate3DAsync(mesh, entry.Seed, AnimationDeadlineMs, token,
-                    OrchestratorPriority.Background);
-                byte[] animated = result.Payload;
-                string sha = SceneAppearance.Sha256Hex(animated);
-                if (!_templates.ContainsKey(sha)) await ImportTemplateAsync(sha, animated, epoch, token, animated: true);
-                double seconds = Time.realtimeSinceStartupAsDouble - started;
-                if (!store.StoreAnimation(key, staticSha, animated, _animationPipelineId, seconds)) return;
-                Debug.Log("CHARACTER_ANIMATION ready key=" + key.Substring(0, 12) + " seconds=" + seconds.ToString("F0"));
-                AnimationReady?.Invoke(region);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested || epoch != _epoch)
-            {
-                throw;
-            }
-            catch (Exception error)
-            {
-                string reason = RegionAssetPreparer.Describe(error);
-                int attempts = store.RecordAnimationFailure(key, staticSha, reason);
-                Debug.LogWarning("CHARACTER_ANIMATION failed key=" + key.Substring(0, 12) + " attempt=" + attempts + ": " + reason);
-            }
-            finally
-            {
-                if (result != null)
-                {
-                    try
-                    {
-                        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-                            await _client.ReleaseArtifactAsync(result.ArtifactId, timeout.Token);
-                    }
-                    catch (Exception) { } // Artifacts also expire by TTL.
-                }
+                Debug.LogWarning("CHARACTER_ANIMATION stored animation for '" + entry.Prompt + "' did not import: " + error.Message);
+                store.ForgetAnimation(entry.Key, entry.Sha256);
+                return false;
             }
         }
 
@@ -558,10 +478,6 @@ namespace EchoCradle.Rpg
         private void ReleaseAll()
         {
             _epoch++;
-            _animationCts?.Cancel(); // Not disposed: a running animation job still checks its token.
-            _animationCts = null;
-            _animationQueue.Clear();
-            _animationRegion.Clear();
             foreach (GlbTemplate template in _templates.Values) template.Dispose();
             _templates.Clear();
         }

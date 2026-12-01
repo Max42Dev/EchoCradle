@@ -18,22 +18,46 @@ namespace EchoCradle.Rpg
         public string ImagePipelineId { get; set; } = "";
         public double ImageSeconds { get; set; }
         public double MeshSeconds { get; set; }
+        /// <summary>Characters: the rigged, animated model (null when the animation step failed).</summary>
+        public byte[] AnimatedGlb { get; set; }
+        public double AnimationSeconds { get; set; }
+        /// <summary>Why the animation step failed (the static mesh may still be fine).</summary>
+        public Exception AnimationError { get; set; }
         /// <summary>Server artifacts to release once the bytes are stored.</summary>
         public List<string> ArtifactIds { get; } = new List<string>();
     }
 
-    /// <summary>One appearance to generate with one seed (attempt is 1-based).</summary>
+    /// <summary>
+    /// One appearance to generate with one seed (attempt is 1-based): picture → 3D model, plus
+    /// the animation for characters (<see cref="Animate"/>). An animation-only job
+    /// (<see cref="InputGlb"/> set) animates an already stored static mesh with an animation seed.
+    /// </summary>
     public sealed class SceneAssetJob
     {
         public AppearanceRequest Request { get; }
         public uint Seed { get; }
         public int Attempt { get; }
+        public bool Animate { get; }
+        /// <summary>Animation-only: the stored static mesh to rig and animate.</summary>
+        public byte[] InputGlb { get; }
+        public string InputSha256 { get; }
+        public bool AnimateOnly => InputGlb != null;
+        /// <summary>Orchestrator jobs in this job's graph.</summary>
+        public int GraphJobs => AnimateOnly ? 1 : Animate ? 3 : 2;
 
-        public SceneAssetJob(AppearanceRequest request, uint seed, int attempt)
+        public SceneAssetJob(AppearanceRequest request, uint seed, int attempt, bool animate = false)
         {
             Request = request ?? throw new ArgumentNullException(nameof(request));
             Seed = seed;
             Attempt = attempt;
+            Animate = animate;
+        }
+
+        public SceneAssetJob(AppearanceRequest request, uint seed, int attempt, byte[] inputGlb, string inputSha256)
+            : this(request, seed, attempt, true)
+        {
+            InputGlb = inputGlb ?? throw new ArgumentNullException(nameof(inputGlb));
+            InputSha256 = inputSha256 ?? throw new ArgumentNullException(nameof(inputSha256));
         }
     }
 
@@ -57,7 +81,7 @@ namespace EchoCradle.Rpg
     {
         /// <summary>The job whose step is running (null while everything waits).</summary>
         public SceneAssetJob Current;
-        /// <summary>"picture" or "3D model".</summary>
+        /// <summary>"picture", "3D model" or "animation".</summary>
         public string Step = "";
         /// <summary>Clock value (preparer clock) when <see cref="Current"/>'s step started.</summary>
         public double CurrentStartedAt;
@@ -204,6 +228,7 @@ namespace EchoCradle.Rpg
         public int TransientWaits;
         public double ImageSeconds;
         public double MeshSeconds;
+        public double AnimationSeconds;
         public double TotalSeconds;
         public string MeshPipelineId = "";
     }
@@ -232,6 +257,11 @@ namespace EchoCradle.Rpg
     public sealed class RegionAssetPreparer
     {
         public const int MaxSeedAttempts = 4;
+        /// <summary>
+        /// Animation seeds tried per character. A body the humanoid rig cannot map (a serpent,
+        /// a slime) never animates; after these attempts it is shown static instead of blocking.
+        /// </summary>
+        public const int MaxAnimationAttempts = 2;
         public static readonly double[] TransientWaitSeconds = { 15, 30, 60 };
         public const double MaxTransientWaitSeconds = 30 * 60;
 
@@ -243,7 +273,24 @@ namespace EchoCradle.Rpg
         private readonly Func<TimeSpan, CancellationToken, Task> _delay;
         private readonly Action<string> _log;
         private readonly Func<AppearanceRequest, byte[], CancellationToken, Task> _accept;
+        private readonly Func<AppearanceRequest, byte[], CancellationToken, Task> _acceptAnimated;
         private readonly AppearanceClaims _claims;
+
+        /// <summary>
+        /// Characters also need their animated model (rig + clips) before they count as ready.
+        /// Off when no real animation pipeline is available: characters are then static.
+        /// </summary>
+        public bool AnimateCharacters { get; set; }
+
+        /// <summary>Recorded with stored animations.</summary>
+        public string AnimationPipelineId { get; set; } = "";
+
+        public bool NeedsAnimation(AppearanceRequest request) =>
+            AnimateCharacters && request.Kind == AppearanceKind.Character;
+
+        /// <summary>Animated, or given up after <see cref="MaxAnimationAttempts"/> (shown static).</summary>
+        public static bool AnimationSettled(SceneAssetIndexEntry entry) =>
+            entry.IsAnimated || entry.AnimationAttempts >= MaxAnimationAttempts;
         private readonly Stopwatch _uptime = Stopwatch.StartNew();
 
         public PreparationStatus Status { get; private set; } = new PreparationStatus();
@@ -259,8 +306,10 @@ namespace EchoCradle.Rpg
         public RegionAssetPreparer(SceneAssetStore store, ISceneAssetGenerator generator, string unavailableReason,
             Func<byte[], uint, SceneMeshProvenance> validate = null, Func<double> clock = null,
             Func<TimeSpan, CancellationToken, Task> delay = null, Action<string> log = null,
-            Func<AppearanceRequest, byte[], CancellationToken, Task> accept = null, AppearanceClaims claims = null)
+            Func<AppearanceRequest, byte[], CancellationToken, Task> accept = null, AppearanceClaims claims = null,
+            Func<AppearanceRequest, byte[], CancellationToken, Task> acceptAnimated = null)
         {
+            _acceptAnimated = acceptAnimated;
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _generator = generator;
             _unavailableReason = string.IsNullOrEmpty(unavailableReason) ? "Local 3D generation is unavailable." : unavailableReason;
@@ -286,6 +335,16 @@ namespace EchoCradle.Rpg
             byte[] digest;
             using (SHA256 sha = SHA256.Create())
                 digest = sha.ComputeHash(Encoding.UTF8.GetBytes("retry|" + request.Key + "|" + attempt + "|" + request.Seed));
+            uint value = (uint)(digest[0] | digest[1] << 8 | digest[2] << 16 | digest[3] << 24);
+            return value == 0 ? 1u : value;
+        }
+
+        /// <summary>Seed of animation attempt <paramref name="attempt"/> (1-based) of a character.</summary>
+        public static uint AnimationSeed(AppearanceRequest request, uint meshSeed, int attempt)
+        {
+            byte[] digest;
+            using (SHA256 sha = SHA256.Create())
+                digest = sha.ComputeHash(Encoding.UTF8.GetBytes("animate|" + request.Key + "|" + attempt + "|" + meshSeed));
             uint value = (uint)(digest[0] | digest[1] << 8 | digest[2] << 16 | digest[3] << 24);
             return value == 0 ? 1u : value;
         }
@@ -376,6 +435,30 @@ namespace EchoCradle.Rpg
             return result;
         }
 
+        /// <summary>The next animation attempt of a stored character, or null when it is animated or given up.</summary>
+        private async Task<SceneAssetJob> AnimationJobAsync(AppearanceRequest request, SceneAssetIndexEntry entry,
+            CancellationToken token)
+        {
+            if (!NeedsAnimation(request) || AnimationSettled(entry)) return null;
+            string sha = entry.Sha256;
+            byte[] glb = await Task.Run(() => _store.ReadVerifiedGlb(sha), token);
+            int attempt = entry.AnimationAttempts + 1;
+            return new SceneAssetJob(request, AnimationSeed(request, entry.Seed, attempt), attempt, glb, sha);
+        }
+
+        private void Release(Dictionary<string, AppearanceClaims.Claim> held, string key)
+        {
+            if (!held.TryGetValue(key, out AppearanceClaims.Claim claim)) return;
+            held.Remove(key);
+            _claims?.Release(claim);
+        }
+
+        private Task<bool> IntactAsync(string sha, CancellationToken token) => Task.Run(() =>
+        {
+            try { _store.ReadVerifiedGlb(sha); return true; }
+            catch (Exception error) when (error is IOException || error is InvalidDataException) { return false; }
+        }, token);
+
         private static async Task WhenAllAsync(List<Task> tasks, CancellationToken token)
         {
             var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -399,19 +482,24 @@ namespace EchoCradle.Rpg
                 if (_store.TryGet(request.Key, out SceneAssetIndexEntry entry) && entry.Status == SceneAssetIndexEntry.StatusReady)
                 {
                     string sha = entry.Sha256;
-                    if (alreadyVerified != null && alreadyVerified(sha))
+                    bool intact = (alreadyVerified != null && alreadyVerified(sha)) || await IntactAsync(sha, token);
+                    if (intact && NeedsAnimation(request) && entry.IsAnimated &&
+                        !(alreadyVerified != null && alreadyVerified(entry.AnimatedSha256)) &&
+                        !await IntactAsync(entry.AnimatedSha256, token))
+                    {
+                        Log(result, "stored animation of " + request.Key + " failed its hash check; animating again");
+                        _store.ForgetAnimation(request.Key, sha);
+                        _store.TryGet(request.Key, out entry);
+                    }
+                    if (intact && (!NeedsAnimation(request) || AnimationSettled(entry)))
                     {
                         status.Cached++;
                         continue;
                     }
-                    bool intact = await Task.Run(() =>
-                    {
-                        try { _store.ReadVerifiedGlb(sha); return true; }
-                        catch (Exception error) when (error is IOException || error is InvalidDataException) { return false; }
-                    }, token);
                     if (intact)
                     {
-                        status.Cached++;
+                        // Static mesh stored, animation still missing: an animation-only job.
+                        missing.Add(request);
                         continue;
                     }
                     if (_claims != null && _claims.IsClaimed(request.Key))
@@ -474,12 +562,33 @@ namespace EchoCradle.Rpg
             var queue = new List<SceneAssetJob>();
             foreach (AppearanceRequest request in missing)
             {
+                bool stored = _store.TryGet(request.Key, out SceneAssetIndexEntry entry);
+                if (stored && entry.Status == SceneAssetIndexEntry.StatusReady)
+                {
+                    // Only the animation is missing (or was generated for another area that gave up).
+                    SceneAssetJob animateOnly;
+                    try { animateOnly = await AnimationJobAsync(request, entry, token); }
+                    catch (Exception error) when (error is IOException || error is InvalidDataException)
+                    {
+                        result.Failure = new PreparationFailure(request, "Stored 3D model unreadable: " + error.Message, 0);
+                        return;
+                    }
+                    if (animateOnly == null)
+                    {
+                        status.Cached++;
+                        status.ToGenerate--;
+                        Release(held, request.Key);
+                        continue;
+                    }
+                    attempts[request.Key] = new AttemptState { First = 1 };
+                    queue.Add(animateOnly);
+                    continue;
+                }
                 // Continue after seeds that already produced unusable output (also across Retry and
                 // restarts), so the sequence stays deterministic without replaying known failures.
-                int first = _store.TryGet(request.Key, out SceneAssetIndexEntry failed) &&
-                            failed.Status == SceneAssetIndexEntry.StatusFailed ? failed.Attempts + 1 : 1;
+                int first = stored && entry.Status == SceneAssetIndexEntry.StatusFailed ? entry.Attempts + 1 : 1;
                 attempts[request.Key] = new AttemptState { First = first };
-                queue.Add(new SceneAssetJob(request, AttemptSeed(request, first), first));
+                queue.Add(new SceneAssetJob(request, AttemptSeed(request, first), first, NeedsAnimation(request)));
             }
 
             while (queue.Count > 0 && result.Failure == null)
@@ -493,33 +602,78 @@ namespace EchoCradle.Rpg
                 foreach (SceneAssetJob job in round)
                 {
                     GenerationsStarted++;
-                    Log(result, $"generate '{job.Request.DisplayName}' key={job.Request.Key} attempt={job.Attempt} seed={job.Seed}");
+                    Log(result, $"{(job.AnimateOnly ? "animate" : job.Animate ? "generate+animate" : "generate")} '{job.Request.DisplayName}' key={job.Request.Key} attempt={job.Attempt} seed={job.Seed}");
                 }
                 var done = new HashSet<SceneAssetJob>();
 
-                async Task<bool> OnOutcome(SceneAssetOutcome outcome)
+                // An appearance is complete: stored (and animated, or given up), so waiting preparations may use it.
+                void Complete(SceneAssetJob job, AssetTiming timing)
                 {
-                    SceneAssetJob job = outcome.Job;
-                    done.Add(job);
                     AttemptState state = attempts[job.Request.Key];
-                    (AssetTiming timing, Exception error) = await AcceptAsync(job, outcome, token);
                     if (timing != null)
                     {
                         timing.SeedAttempts = job.Attempt;
                         timing.TransientWaits = state.Waits;
                         timing.TotalSeconds = _clock() - roundStarted;
                         result.Timings.Add(timing);
-                        status.Generated++;
-                        status.GenerateIndex = Math.Min(status.Generated + 1, status.ToGenerate);
-                        Log(result, $"ready '{job.Request.DisplayName}' attempt={job.Attempt} seed={job.Seed} mesh={timing.MeshPipelineId} " +
-                                    $"image={timing.ImageSeconds:F1}s mesh={timing.MeshSeconds:F1}s total={timing.TotalSeconds:F1}s");
-                        // Stored: anyone waiting for this appearance can use it now.
-                        if (held.TryGetValue(job.Request.Key, out AppearanceClaims.Claim claim))
+                    }
+                    status.Generated++;
+                    status.GenerateIndex = Math.Min(status.Generated + 1, status.ToGenerate);
+                    Release(held, job.Request.Key);
+                }
+
+                // Transient refusal: wait and retry the same job. False when the wait budget is spent.
+                bool WaitAndRetry(SceneAssetJob job, string described)
+                {
+                    AttemptState state = attempts[job.Request.Key];
+                    double wait = TransientWaitSeconds[Math.Min(state.Waits, TransientWaitSeconds.Length - 1)];
+                    if (state.Waited + wait > MaxTransientWaitSeconds)
+                    {
+                        result.Failure = new PreparationFailure(job.Request,
+                            "Resources stayed unavailable for " + (int)(state.Waited / 60) + " min: " + described, job.Attempt);
+                        return false;
+                    }
+                    state.Waits++;
+                    state.Waited += wait;
+                    roundWait = Math.Max(roundWait, wait);
+                    waitReason = "Waiting for GPU/RAM (" + described + ")";
+                    queue.Add(job); // Same seed: a refusal says nothing about the output.
+                    return true;
+                }
+
+                async Task<bool> OnOutcome(SceneAssetOutcome outcome)
+                {
+                    SceneAssetJob job = outcome.Job;
+                    done.Add(job);
+                    AttemptState state = attempts[job.Request.Key];
+                    if (job.AnimateOnly)
+                    {
+                        try
                         {
-                            held.Remove(job.Request.Key);
-                            _claims?.Release(claim);
+                            return await OnAnimationAsync(job, outcome.Asset, outcome.Error, job.InputGlb, job.InputSha256, null);
                         }
-                        return true;
+                        finally
+                        {
+                            if (outcome.Asset != null)
+                            {
+                                try { await _generator.ReleaseAsync(outcome.Asset); }
+                                catch (Exception) { }
+                            }
+                        }
+                    }
+                    (AssetTiming timing, Exception error) = await AcceptAsync(job, outcome, token);
+                    if (timing != null)
+                    {
+                        Log(result, $"stored '{job.Request.DisplayName}' attempt={job.Attempt} seed={job.Seed} mesh={timing.MeshPipelineId} " +
+                                    $"image={timing.ImageSeconds:F1}s mesh={timing.MeshSeconds:F1}s");
+                        if (!job.Animate)
+                        {
+                            Complete(job, timing);
+                            return true;
+                        }
+                        // The graph's animation step ran on this mesh: accept it, or retry the animation alone.
+                        byte[] mesh = outcome.Asset.Glb;
+                        return await OnAnimationAsync(job, outcome.Asset, null, mesh, SceneAppearance.Sha256Hex(mesh), timing);
                     }
                     string described = Describe(error);
                     AttemptFailureKind kind = Classify(error);
@@ -547,21 +701,66 @@ namespace EchoCradle.Rpg
                                 " further seeds (Retry continues with new seeds); last error: " + described, MaxSeedAttempts);
                             return false;
                         }
-                        queue.Add(new SceneAssetJob(job.Request, AttemptSeed(job.Request, next), next));
+                        queue.Add(new SceneAssetJob(job.Request, AttemptSeed(job.Request, next), next, job.Animate));
                         return true;
                     }
-                    double wait = TransientWaitSeconds[Math.Min(state.Waits, TransientWaitSeconds.Length - 1)];
-                    if (state.Waited + wait > MaxTransientWaitSeconds)
+                    return WaitAndRetry(job, described);
+                }
+
+                // The animation step of a character finished (or failed) on the stored mesh staticSha.
+                async Task<bool> OnAnimationAsync(SceneAssetJob job, GeneratedSceneAsset asset, Exception error,
+                    byte[] staticGlb, string staticSha, AssetTiming timing)
+                {
+                    error = error ?? asset?.AnimationError;
+                    if (error == null)
                     {
-                        result.Failure = new PreparationFailure(job.Request,
-                            "Resources stayed unavailable for " + (int)(state.Waited / 60) + " min: " + described, job.Attempt);
+                        try
+                        {
+                            byte[] animated = asset?.AnimatedGlb ?? throw new InvalidDataException("Generator returned no animated model.");
+                            if (_acceptAnimated != null) await _acceptAnimated(job.Request, animated, token);
+                            double seconds = asset.AnimationSeconds;
+                            bool stored = await Task.Run(() => _store.StoreAnimation(job.Request.Key, staticSha, animated,
+                                AnimationPipelineId, Math.Round(seconds, 1)), token);
+                            if (!stored) throw new InvalidDataException("The stored mesh changed while it was animated.");
+                            if (timing != null) timing.AnimationSeconds = seconds;
+                            Log(result, $"animated '{job.Request.DisplayName}' animation={seconds:F1}s");
+                            Complete(job, timing);
+                            return true;
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception accepted)
+                        {
+                            error = accepted;
+                        }
+                    }
+                    string described = Describe(error);
+                    AttemptFailureKind kind = Classify(error);
+                    Log(result, $"animation failed '{job.Request.DisplayName}' kind={kind}: {described}");
+                    if (kind == AttemptFailureKind.Environment)
+                    {
+                        result.Failure = new PreparationFailure(job.Request, described, job.Attempt);
                         return false;
                     }
-                    state.Waits++;
-                    state.Waited += wait;
-                    roundWait = Math.Max(roundWait, wait);
-                    waitReason = "Waiting for GPU/RAM (" + described + ")";
-                    queue.Add(job); // Same seed: a refusal says nothing about the output.
+                    if (kind == AttemptFailureKind.Transient)
+                    {
+                        SceneAssetJob retry = job.AnimateOnly ? job : new SceneAssetJob(job.Request,
+                            AnimationSeed(job.Request, job.Seed, 1), 1, staticGlb, staticSha);
+                        return WaitAndRetry(retry, described);
+                    }
+                    int tried = await Task.Run(() => _store.RecordAnimationFailure(job.Request.Key, staticSha, described), token);
+                    if (tried >= MaxAnimationAttempts)
+                    {
+                        // A body the humanoid rig cannot map: show it static rather than never loading.
+                        Log(result, $"'{job.Request.DisplayName}' stays static after {tried} animation attempts: {described}");
+                        Complete(job, timing);
+                        return true;
+                    }
+                    uint meshSeed = _store.TryGet(job.Request.Key, out SceneAssetIndexEntry row) ? row.Seed : job.Seed;
+                    queue.Add(new SceneAssetJob(job.Request, AnimationSeed(job.Request, meshSeed, tried + 1), tried + 1,
+                        staticGlb, staticSha));
                     return true;
                 }
 

@@ -331,6 +331,15 @@ namespace EchoCradle.Rpg
 
         // ---------------- Region, Plot, Inhabitants, Props & Items Authoring ----------------
 
+        /// <summary>Body shape question for authored characters (humanoids are rigged and animated).</summary>
+        public const string HumanoidHint =
+            "True if the body is human-shaped: upright on two legs with two arms and a head (people, elves, " +
+            "goblins, golems, robots). False for beasts, serpents, insects, swarms, slimes, plants, spirits or machines without that shape.";
+
+        /// <summary>Missing answers keep the default (humanoid).</summary>
+        public static BodyShape ParseBody(JToken humanoid) =>
+            humanoid != null && humanoid.Type == JTokenType.Boolean && !(bool)humanoid ? BodyShape.Creature : BodyShape.Humanoid;
+
         public static JObject BuildRegionBlueprintSchema() =>
             ToolDefBuilder.Obj(
                 "Complete setting-authentic region bundle authored for the campaign.",
@@ -343,14 +352,16 @@ namespace EchoCradle.Rpg
                         ("name", ToolDefBuilder.Str("Character name", 2, 40), true),
                         ("role", ToolDefBuilder.Str("Setting-appropriate calling or title", 2, 64), true),
                         ("personality", ToolDefBuilder.Str("Two comma-separated traits", 3, 64), true),
-                        ("goal", ToolDefBuilder.Str("What they want right now", 4, 140), true)),
+                        ("goal", ToolDefBuilder.Str("What they want right now", 4, 140), true),
+                        ("humanoid", ToolDefBuilder.Bool(HumanoidHint), true)),
                     minItems: 1,
                     maxItems: 2), true),
                 ("threat", ToolDefBuilder.Obj(
                     "An active hostile creature, adversary, or guardian native to this setting.",
                     ("name", ToolDefBuilder.Str("Creature or adversary name", 2, 44), true),
                     ("role", ToolDefBuilder.Str("Creature/adversary classification", 2, 64), true),
-                    ("goal", ToolDefBuilder.Str("Instinct or immediate motive", 4, 130), true)), true),
+                    ("goal", ToolDefBuilder.Str("Instinct or immediate motive", 4, 130), true),
+                    ("humanoid", ToolDefBuilder.Bool(HumanoidHint), true)), true),
                 ("props", ToolDefBuilder.Arr(
                     "2 interactive physical landmarks or objects in the scene.",
                     ToolDefBuilder.Obj(
@@ -584,6 +595,7 @@ namespace EchoCradle.Rpg
                     {
                         Id = "npc.draft-" + (++npcIdx),
                         Kind = EntityKind.Npc,
+                        Body = ParseBody(n["humanoid"]),
                         Name = name,
                         Role = role,
                         Description = $"{name} ({role})",
@@ -615,6 +627,7 @@ namespace EchoCradle.Rpg
                     {
                         Id = "mob.draft-1",
                         Kind = EntityKind.Monster,
+                        Body = ParseBody(threatObj["humanoid"]),
                         Name = tName,
                         Role = tRole,
                         Description = $"{tName} ({tRole})",

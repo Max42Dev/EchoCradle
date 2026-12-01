@@ -54,17 +54,24 @@ namespace EchoCradle.CharacterPreview
                 bool any = false;
                 int triangles = 0;
                 Matrix4x4 toRoot = root.transform.worldToLocalMatrix;
-                var meshes = new System.Collections.Generic.List<(Mesh mesh, Transform at)>();
+                var meshes = new System.Collections.Generic.List<(Mesh mesh, Matrix4x4 toWorld)>();
                 foreach (MeshFilter filter in root.GetComponentsInChildren<MeshFilter>(true))
-                    meshes.Add((filter.sharedMesh, filter.transform));
-                // Rigged characters: the bind-pose mesh in the skinned renderer's space.
+                    meshes.Add((filter.sharedMesh, filter.transform.localToWorldMatrix));
+                // Rigged characters: skinned vertices are drawn through bone * bind pose, not the
+                // renderer's own transform. The template is in rest pose, so bone 0 gives that matrix.
                 foreach (SkinnedMeshRenderer skinned in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                    meshes.Add((skinned.sharedMesh, skinned.transform));
-                foreach ((Mesh mesh, Transform at) in meshes)
+                {
+                    Mesh mesh = skinned.sharedMesh;
+                    bool bound = mesh != null && skinned.bones.Length > 0 && skinned.bones[0] != null &&
+                                 mesh.bindposes.Length > 0;
+                    meshes.Add((mesh, bound ? skinned.bones[0].localToWorldMatrix * mesh.bindposes[0]
+                        : skinned.transform.localToWorldMatrix));
+                }
+                foreach ((Mesh mesh, Matrix4x4 toWorld) in meshes)
                 {
                     if (mesh == null) continue;
                     for (int s = 0; s < mesh.subMeshCount; s++) triangles += (int)(mesh.GetIndexCount(s) / 3);
-                    Matrix4x4 m = toRoot * at.localToWorldMatrix;
+                    Matrix4x4 m = toRoot * toWorld;
                     Bounds b = mesh.bounds;
                     Vector3 c = b.center, e = b.extents;
                     for (int i = 0; i < 8; i++)

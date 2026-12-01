@@ -53,9 +53,12 @@ def main() -> None:
         side = "Left" if world(leg).x > world(pelvis).x else "Right"
         for role, bone in zip(("UpLeg", "Leg", "Foot", "Toe"), chain(leg, 4)):
             mapping[side + role] = bone.name
-    spine = chain(upper[0], 3)
-    for role, bone in zip(("Spine", "Spine1", "Spine2"), spine):
+    # The fork (neck and shoulders) is Spine2; a short spine leaves Spine1 (or Spine) out.
+    spine = upper
+    roles = {1: ("Spine2",), 2: ("Spine", "Spine2")}.get(len(spine), ("Spine", "Spine1"))
+    for role, bone in zip(roles, spine):
         mapping[role] = bone.name
+    mapping["Spine2"] = spine[-1].name
     fork = spine[-1]
     neck, shoulders = upper_branches(fork, world)
     for role, bone in zip(("Neck", "Head"), chain(neck, 2)):
@@ -102,56 +105,72 @@ def main() -> None:
 def body_branches(target: object, pelvis: object, world) -> tuple[list, list]:
     """The spine branch and the two leg branches below the pelvis.
 
-    Learned rigs may put zero-length hub bones between pelvis and legs and grow extra
-    branches (tails, coat tails). Hubs at the pelvis are looked through; the spine is
-    the branch reaching highest, the legs the left/right pair reaching lowest. Extra
-    branches stay unmapped and follow the hips.
+    Learned rigs vary run to run: hip bones (zero-length or slightly offset) may sit
+    between pelvis and legs, the spine may have two or more bones before the neck and
+    shoulder fork, and extra branches grow (tails, coat tails, clothing). Returns the
+    spine bones from the pelvis up to the fork (the fork last) and the first bone
+    (thigh) of the left and right leg. A leg is an unbranched chain of at least four
+    bones (thigh, shin, foot, toe) outside the spine that reaches the ground; per side
+    the lowest one is used. Everything else stays unmapped and follows its parent.
     """
     bones = list(target.data.bones)
     height = max(world(b).z for b in bones) - min(world(b).z for b in bones)
     if height <= 0:
         raise RuntimeError("Degenerate skeleton height")
-    hub = 0.02 * height
+    tolerance = 0.02 * height
     origin = world(pelvis)
-
-    def branches(bone):
-        for child in bone.children:
-            if (world(child) - origin).length < hub and child.children:
-                yield from branches(child)
-            else:
-                yield child
 
     def reach(bone, pick):
         return pick([world(b).z for b in [bone, *bone.children_recursive]])
 
-    candidates = list(branches(pelvis))
-    spine = max(candidates, key=lambda b: reach(b, max))
-    if reach(spine, max) <= origin.z:
+    def run(bone) -> list:
+        chain = [bone]
+        while len(chain[-1].children) == 1:
+            chain.append(chain[-1].children[0])
+        return chain
+
+    if not pelvis.children:
         raise RuntimeError("Cannot find a spine above the pelvis")
+    spine = max(pelvis.children, key=lambda b: reach(b, max))
+    if reach(spine, max) <= origin.z + 0.1 * height:
+        raise RuntimeError("Cannot find a spine above the pelvis")
+    spine_chain = run(spine)
+    if len(spine_chain[-1].children) < 3:
+        raise RuntimeError("Expected upper spine with neck and two shoulder branches")
+    in_spine = {spine, *spine.children_recursive}
     side = lambda b: world(b).x - origin.x
-    legs = [b for b in candidates if b != spine and reach(b, min) < origin.z - 0.25 * height
-            and abs(side(b)) > hub]
+    legs = []
+    for bone in pelvis.children_recursive:
+        if bone in in_spine or (bone.parent is not pelvis and len(bone.parent.children) == 1):
+            continue  # Only chain starts: a child of the pelvis or of a branching bone.
+        chain = run(bone)
+        if len(chain) < 4 or reach(bone, min) >= origin.z - 0.25 * height:
+            continue
+        thigh = chain[-4]  # The last four bones are thigh, shin, foot, toe.
+        if abs(side(thigh)) > tolerance:
+            legs.append(thigh)
     left = [b for b in legs if side(b) > 0]
     right = [b for b in legs if side(b) < 0]
     if not left or not right:
         raise RuntimeError("Cannot distinguish spine and two legs from rest positions")
     lowest = lambda group: min(group, key=lambda b: reach(b, min))
-    return [spine], [lowest(left), lowest(right)]
+    return spine_chain, [lowest(left), lowest(right)]
 
 
 def upper_branches(fork: object, world) -> tuple:
     """Neck and the two shoulders at the upper spine.
 
-    The neck is the branch reaching highest; each side's shoulder is the branch that
-    is an unbranched chain of at least four bones (shoulder, arm, forearm, hand).
-    Extra branches (learned clothing or accessory bones) stay unmapped.
+    The neck is the branch reaching highest; each side's shoulder is the branch with
+    at least four bones (shoulder, arm, forearm, hand) before it first branches (learned
+    fingers may branch below the hand). Extra branches (clothing or accessory bones)
+    stay unmapped.
     """
     def length(bone) -> int:
         count = 1
         while len(bone.children) == 1:
             bone = bone.children[0]
             count += 1
-        return count if not bone.children else 0
+        return count
 
     def reach(bone):
         return max(world(b).z for b in [bone, *bone.children_recursive])

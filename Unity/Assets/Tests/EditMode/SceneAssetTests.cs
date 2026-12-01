@@ -241,6 +241,10 @@ namespace EchoCradle.Tests
             public int Released;
             public TaskCompletionSource<bool> Block;
 
+            /// <summary>When set, used instead of <see cref="Behaviour"/> and sees the whole job.</summary>
+            public Func<SceneAssetJob, GeneratedSceneAsset> JobBehaviour;
+            public readonly List<SceneAssetJob> Jobs = new List<SceneAssetJob>();
+
             public async Task GenerateAsync(IReadOnlyList<SceneAssetJob> jobs, Func<SceneAssetOutcome, Task<bool>> onOutcome,
                 Action<SceneGraphProgress> onProgress, Func<double> clock, CancellationToken token)
             {
@@ -248,7 +252,17 @@ namespace EchoCradle.Tests
                 if (GraphError != null) throw GraphError;
                 foreach (SceneAssetJob job in jobs)
                 {
+                    Jobs.Add(job);
                     Seeds.Add(job.Seed);
+                    if (JobBehaviour != null)
+                    {
+                        await Task.Yield();
+                        GeneratedSceneAsset produced;
+                        try { produced = JobBehaviour(job); }
+                        catch (Exception error) { if (!await onOutcome(new SceneAssetOutcome(job, null, error))) return; continue; }
+                        if (!await onOutcome(new SceneAssetOutcome(job, produced, null))) return;
+                        continue;
+                    }
                     onProgress(new SceneGraphProgress { Current = job, Step = "3D model", CurrentStartedAt = clock() });
                     if (Block != null)
                     {
@@ -320,6 +334,141 @@ namespace EchoCradle.Tests
             // Offline (no generator) with everything stored still prepares.
             PreparationResult offline = await new RegionAssetPreparer(reloaded, null, "offline").PrepareAsync(requests, CancellationToken.None);
             Assert.That(offline.Ok, Is.True);
+        }
+
+        [Test]
+        public async Task BodyShape_PicksToolchain_HumanoidsAnimate_CreaturesAndObjectsDoNot()
+        {
+            CharacterRecord Make(EntityKind kind, BodyShape body, string role) =>
+                new CharacterRecord { Kind = kind, Body = body, Name = "N", Role = role, IsHostile = kind == EntityKind.Monster };
+            AppearanceRequest humanNpc = SceneAppearance.ForCharacter(Make(EntityKind.Npc, BodyShape.Humanoid, "lantern smith"), Campaign());
+            AppearanceRequest humanMonster = SceneAppearance.ForCharacter(Make(EntityKind.Monster, BodyShape.Humanoid, "bandit"), Campaign());
+            AppearanceRequest creatureNpc = SceneAppearance.ForCharacter(Make(EntityKind.Npc, BodyShape.Creature, "talking toad"), Campaign());
+            AppearanceRequest creatureMonster = SceneAppearance.ForCharacter(Make(EntityKind.Monster, BodyShape.Creature, "rust serpent"), Campaign());
+            AppearanceRequest player = SceneAppearance.ForCharacter(Make(EntityKind.Player, BodyShape.Creature, "tinkerer"), Campaign());
+            AppearanceRequest prop = Requests("Anvil")[0];
+
+            Assert.That(new[] { humanNpc, humanMonster, player }.All(r => r.Kind == AppearanceKind.Character), "the player is always humanoid");
+            Assert.That(new[] { creatureNpc, creatureMonster }.All(r => r.Kind == AppearanceKind.Creature));
+            Assert.That(creatureMonster.Prompt, Does.Contain("creature").And.Not.Contain("standing"));
+            Assert.That(creatureMonster.NegativePrompt, Does.Contain("humanoid"));
+            Assert.That(humanMonster.Prompt, Does.Contain("full body character, standing"));
+            Assert.That(creatureMonster.Key, Is.Not.EqualTo(SceneAppearance.ForCharacter(
+                Make(EntityKind.Monster, BodyShape.Humanoid, "rust serpent"), Campaign()).Key), "the body shape is part of the key");
+
+            // Only humanoids get the animation step; creatures and objects are static.
+            var gen = new FakeGenerator { JobBehaviour = job => Asset(ContractGlb(job.Seed)) };
+            var preparer = new RegionAssetPreparer(NewStore(), gen, "") { AnimateCharacters = true };
+            Assert.That(preparer.NeedsAnimation(humanNpc) && preparer.NeedsAnimation(humanMonster));
+            Assert.That(preparer.NeedsAnimation(creatureNpc) || preparer.NeedsAnimation(creatureMonster) || preparer.NeedsAnimation(prop), Is.False);
+            PreparationResult result = await preparer.PrepareAsync(new[] { creatureMonster, prop }, CancellationToken.None);
+            Assert.That(result.Ok && gen.Jobs.All(j => !j.Animate));
+
+            // A creature is fitted into its footprint like an object, not scaled to a standing height.
+            var bounds = new Bounds(new Vector3(0f, 0.25f, 0f), new Vector3(2f, 0.5f, 1f));
+            var footprint = new Vector3(1.15f, 1.55f, 1.15f);
+            SceneAssetPlacement creature = SceneAssetFit.Compute(footprint, bounds, AppearanceKind.Creature, Quaternion.identity);
+            Assert.That(creature.FittedBounds.size.x, Is.LessThanOrEqualTo(footprint.x + 1e-4f));
+        }
+
+        private static AppearanceRequest CharacterRequest(string role) =>
+            SceneAppearance.ForCharacter(new CharacterRecord { Kind = EntityKind.Npc, Name = "Mira", Role = role }, Campaign());
+
+        private static readonly byte[] AnimatedBytes = { 7, 7, 7 };
+
+        [Test]
+        public async Task Preparer_CharacterIsReadyOnlyWithItsAnimation_ObjectsNeedNone()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest character = CharacterRequest("marsh keeper");
+            AppearanceRequest prop = Requests("Anvil")[0];
+            var gen = new FakeGenerator
+            {
+                JobBehaviour = job =>
+                {
+                    GeneratedSceneAsset a = Asset(ContractGlb(job.Seed));
+                    if (job.Animate) a.AnimatedGlb = AnimatedBytes;
+                    return a;
+                }
+            };
+            var animatedImports = new List<byte[]>();
+            var preparer = new RegionAssetPreparer(store, gen, "",
+                acceptAnimated: (request, glb, token) => { animatedImports.Add(glb); return Task.CompletedTask; })
+            {
+                AnimateCharacters = true, AnimationPipelineId = "unirig-retarget:cuda"
+            };
+            PreparationResult result = await preparer.PrepareAsync(new[] { character, prop }, CancellationToken.None);
+            Assert.That(result.Ok, Is.True, result.Failure?.Error);
+            Assert.That(gen.Jobs.Count, Is.EqualTo(2), "one graph job per appearance");
+            Assert.That(gen.Jobs.Find(j => j.Request == character).Animate, Is.True);
+            Assert.That(gen.Jobs.Find(j => j.Request == prop).Animate, Is.False);
+            Assert.That(animatedImports.Count, Is.EqualTo(1), "the animated model is trial-imported");
+            Assert.That(store.TryGet(character.Key, out SceneAssetIndexEntry entry) && entry.IsAnimated);
+            Assert.That(entry.AnimationPipelineId, Is.EqualTo("unirig-retarget:cuda"));
+            Assert.That(store.ReadVerifiedGlb(entry.AnimatedSha256), Is.EqualTo(AnimatedBytes));
+            Assert.That(store.TryGet(prop.Key, out SceneAssetIndexEntry propEntry) && !propEntry.IsAnimated);
+        }
+
+        [Test]
+        public async Task Preparer_FailedAnimationRetriesAloneThenStaysStatic()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest serpent = CharacterRequest("rust serpent");
+            var gen = new FakeGenerator
+            {
+                JobBehaviour = job =>
+                {
+                    GeneratedSceneAsset a = job.AnimateOnly ? new GeneratedSceneAsset() : Asset(ContractGlb(job.Seed));
+                    a.AnimationError = NewOrchestratorException("HOST_FAILED"); // the rig cannot map this body
+                    return a;
+                }
+            };
+            var preparer = new RegionAssetPreparer(store, gen, "") { AnimateCharacters = true };
+            PreparationResult result = await preparer.PrepareAsync(new[] { serpent }, CancellationToken.None);
+
+            Assert.That(result.Ok, Is.True, "a body that never animates must not block the region");
+            Assert.That(gen.Jobs.Count, Is.EqualTo(2));
+            Assert.That(gen.Jobs[0].AnimateOnly, Is.False);
+            Assert.That(gen.Jobs[1].AnimateOnly, Is.True, "the retry animates the stored mesh, it does not regenerate it");
+            Assert.That(store.TryGet(serpent.Key, out SceneAssetIndexEntry entry), Is.True);
+            Assert.That(gen.Jobs[1].InputSha256, Is.EqualTo(entry.Sha256));
+            Assert.That(gen.Jobs[1].Seed, Is.Not.EqualTo(gen.Jobs[0].Seed), "the retry uses the next animation seed");
+            Assert.That(entry.IsAnimated, Is.False);
+            Assert.That(entry.AnimationAttempts, Is.EqualTo(RegionAssetPreparer.MaxAnimationAttempts));
+            Assert.That(RegionAssetPreparer.AnimationSettled(entry), Is.True);
+
+            // Settled: the next preparation reuses it without any job.
+            var again = new FakeGenerator { JobBehaviour = job => throw new InvalidOperationException("must not run") };
+            PreparationResult second = await new RegionAssetPreparer(store, again, "") { AnimateCharacters = true }
+                .PrepareAsync(new[] { serpent }, CancellationToken.None);
+            Assert.That(second.Ok && second.Cached == 1 && again.Jobs.Count == 0);
+        }
+
+        [Test]
+        public async Task Preparer_StoredStaticCharacterOnlyGetsAnimated_AndAnimationOffNeedsNone()
+        {
+            SceneAssetStore store = NewStore();
+            AppearanceRequest character = CharacterRequest("fungal scout");
+            var staticOnly = new FakeGenerator { JobBehaviour = job => Asset(ContractGlb(job.Seed)) };
+            PreparationResult first = await new RegionAssetPreparer(store, staticOnly, "").PrepareAsync(new[] { character }, CancellationToken.None);
+            Assert.That(first.Ok && staticOnly.Jobs.Count == 1 && !staticOnly.Jobs[0].Animate, "animation off: static characters");
+            Assert.That(store.TryGet(character.Key, out SceneAssetIndexEntry before) && !before.IsAnimated);
+
+            var gen = new FakeGenerator
+            {
+                JobBehaviour = job =>
+                {
+                    Assert.That(job.AnimateOnly, Is.True, "the stored mesh is not generated again");
+                    return new GeneratedSceneAsset { AnimatedGlb = AnimatedBytes, AnimationSeconds = 270 };
+                }
+            };
+            PreparationResult result = await new RegionAssetPreparer(store, gen, "") { AnimateCharacters = true }
+                .PrepareAsync(new[] { character }, CancellationToken.None);
+            Assert.That(result.Ok, Is.True, result.Failure?.Error);
+            Assert.That(gen.Jobs.Count, Is.EqualTo(1));
+            Assert.That(gen.Jobs[0].InputGlb, Is.EqualTo(store.ReadVerifiedGlb(before.Sha256)));
+            Assert.That(store.TryGet(character.Key, out SceneAssetIndexEntry after) && after.IsAnimated && after.Sha256 == before.Sha256);
+            Assert.That(after.AnimationSeconds, Is.EqualTo(270));
         }
 
         [Test]

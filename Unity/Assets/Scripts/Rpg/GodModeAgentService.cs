@@ -51,7 +51,8 @@ namespace EchoCradle.Rpg
                 ("name", ToolDefBuilder.Str("Character or creature name", 2, 48), true),
                 ("role", ToolDefBuilder.Str("Occupation or creature type", 2, 48), true),
                 ("goal", ToolDefBuilder.Str("Primary goal", 3, 120), true),
-                ("hostile", ToolDefBuilder.Bool("True for hostile monster, false for friendly/talkable NPC"), true)),
+                ("hostile", ToolDefBuilder.Bool("True for hostile monster, false for friendly/talkable NPC"), true),
+                ("humanoid", ToolDefBuilder.Bool(WorldGenerationCoordinator.HumanoidHint), true)),
             ToolDefBuilder.Function("god_spawn_prop", "Spawn a new labeled 3D box prop/landmark in the current area.",
                 ("label", ToolDefBuilder.Str("Text shown on the box", 2, 48), true),
                 ("description", ToolDefBuilder.Str("Description", 3, 140), true),
@@ -96,7 +97,7 @@ namespace EchoCradle.Rpg
                             .Select(c => new JObject
                             {
                                 ["id"] = c.Id, ["name"] = c.Name, ["kind"] = c.Kind.ToString(),
-                                ["hostile"] = c.IsHostile, ["defeated"] = c.IsDefeated,
+                                ["hostile"] = c.IsHostile, ["humanoid"] = c.Body == BodyShape.Humanoid, ["defeated"] = c.IsDefeated,
                                 ["pos"] = $"{c.Position.X:F1},{c.Position.Y:F1},{c.Position.Z:F1}"
                             }));
                         var props = new JArray((reg?.Props ?? new List<PropRecord>()).Take(10).Select(p => new JObject
@@ -287,6 +288,7 @@ namespace EchoCradle.Rpg
                         {
                             Id = id,
                             Kind = hostile ? EntityKind.Monster : EntityKind.Npc,
+                            Body = WorldGenerationCoordinator.ParseBody(args["humanoid"]),
                             Name = name,
                             Role = role,
                             Description = $"{name} ({role})",

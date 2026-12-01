@@ -31,6 +31,22 @@ namespace EchoCradle.Orchestration
             VisualAsync(new JObject { ["kind"] = "animate_3d", ["priority"] = OrchestratorPriorities.Wire(priority),
                 ["seed"] = seed, ["deadline_ms"] = deadlineMs }, glb, "model/gltf-binary", token);
 
+        /// <summary>
+        /// Uploads a validated GLB as a server artifact, e.g. a stored mesh that a batch
+        /// <c>animate_3d</c> job consumes via <c>input_artifact_id</c>. Release it when done.
+        /// </summary>
+        public async Task<string> UploadModelAsync(byte[] glb, CancellationToken token = default)
+        {
+            byte[] copy = (byte[])(glb ?? throw new ArgumentNullException(nameof(glb))).Clone();
+            VisualContainer.Validate(copy, "model/gltf-binary");
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime))
+            {
+                JObject upload = await JsonAsync(HttpMethod.Post, "/v1/artifacts", null, linked.Token,
+                    binary: copy, mediaType: "model/gltf-binary").ConfigureAwait(false);
+                return OrchestratorWire.Id(upload["artifact_id"]);
+            }
+        }
+
         public async Task ReleaseArtifactAsync(string artifactId, CancellationToken token = default)
         {
             OrchestratorWire.Id(new JValue(artifactId));

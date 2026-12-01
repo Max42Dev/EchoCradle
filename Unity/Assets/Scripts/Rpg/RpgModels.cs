@@ -80,6 +80,17 @@ namespace EchoCradle.Rpg
         Monster
     }
 
+    /// <summary>
+    /// How a character's body is built, independent of NPC/monster: a humanoid gets the character
+    /// toolchain (standing figure, rig and animations), a creature (beast, serpent, swarm, slime,
+    /// plant...) is generated and placed like an object and stays static.
+    /// </summary>
+    public enum BodyShape
+    {
+        Humanoid,
+        Creature
+    }
+
     public sealed class Vec3Data
     {
         public float X { get; set; }
@@ -157,6 +168,7 @@ namespace EchoCradle.Rpg
         public string Id { get; set; } = "";
         public int Revision { get; set; } = 1;
         public EntityKind Kind { get; set; } = EntityKind.Npc;
+        public BodyShape Body { get; set; } = BodyShape.Humanoid;
         public string Name { get; set; } = "";
         public string Role { get; set; } = "";
         public string Description { get; set; } = "";

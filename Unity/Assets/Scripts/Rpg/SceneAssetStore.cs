@@ -224,6 +224,18 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <summary>Drops a stored animation whose file vanished or failed its hash (not counted as an attempt).</summary>
+        public void ForgetAnimation(string key, string staticSha256)
+        {
+            lock (_sync)
+            {
+                if (!IsCurrent(key, staticSha256, out SceneAssetIndexEntry row) || !row.IsAnimated) return;
+                row.AnimatedSha256 = "";
+                row.UpdatedUtc = DateTime.UtcNow.ToString("O");
+                WriteIndexLocked();
+            }
+        }
+
         private bool IsCurrent(string key, string staticSha256, out SceneAssetIndexEntry row)
         {
             row = null;

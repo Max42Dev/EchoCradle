@@ -224,7 +224,6 @@ namespace EchoCradle.Rpg
             _cameraTuning = _ownsCameraTuning ? ScriptableObject.CreateInstance<ThirdPersonCameraSettings>() : cameraSettings;
             _camera = new ThirdPersonCamera(_cameraTuning);
             _sceneAssets = gameObject.AddComponent<SceneAssetLibrary>();
-            _sceneAssets.AnimationReady += OnCharacterAnimationReady; // Same object: no unsubscribe needed.
             _nearby = new NearbyAreaPreparation(new NearbyHost(this), line => Debug.Log("NEARBY " + line));
             LoadLaunchConfiguration();
             RefreshSaveSlots();
@@ -404,10 +403,7 @@ namespace EchoCradle.Rpg
                     animationPipeline = null;
                 _sceneAssets.Configure(_owner.Client, imagePipeline, meshPipeline, animationPipeline);
                 Debug.Log("SCENE_ASSETS pipelines image=" + imagePipeline + " image_to_3d=" + meshPipeline +
-                          " animate_3d=" + animationPipeline + " (" + animationState + ")");
-                // A region may already be on screen (save loaded before the service was ready).
-                if (_phase == GamePhase.Exploring) RequestCharacterAnimations();
-            }
+                          " animate_3d=" + animationPipeline + " (" + animationState + ")");            }
             catch (Exception ex)
             {
                 if (owner != null)
@@ -456,6 +452,9 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>Automated play-tests frame close-ups; normal play follows the player.</summary>
+        /// <summary>Automated play-tests hold the player's gait (no keyboard); null = driven by movement.</summary>
+        public CharacterMotion.Gait? PlayerGaitOverride { get; set; }
+
         public void SetCameraOverride(Vector3 position, Vector3 lookAt)
         {
             _cameraOverride = true;
@@ -613,8 +612,8 @@ namespace EchoCradle.Rpg
             }
 
             if (_playerMotion != null)
-                _playerMotion.SetGait(!moved ? CharacterMotion.Gait.Still
-                    : Input.GetKey(KeyCode.LeftShift) ? CharacterMotion.Gait.Running : CharacterMotion.Gait.Walking);
+                _playerMotion.SetGait(PlayerGaitOverride ?? (!moved ? CharacterMotion.Gait.Still
+                    : Input.GetKey(KeyCode.LeftShift) ? CharacterMotion.Gait.Running : CharacterMotion.Gait.Walking));
 
             // Facing: in mouse look the character faces where the camera looks (strafe / backpedal);
             // with a free cursor it turns toward its walking direction.
@@ -1535,26 +1534,6 @@ namespace EchoCradle.Rpg
         {
             _playerMotion = _playerObject != null ? _playerObject.GetComponentInChildren<CharacterMotion>() : null;
             ScheduleNearbyPreparation();
-            RequestCharacterAnimations();
-        }
-
-        /// <summary>Rigs and animates the current region's characters in the background, the player first.</summary>
-        private void RequestCharacterAnimations()
-        {
-            RegionRecord reg = _repo?.CurrentRegion;
-            if (reg == null || !_sceneAssets.CanAnimate) return;
-            RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, reg.Id);
-            string playerKey = _repo.Player != null && plan.TryGet(_repo.Player.Id, out AppearanceRequest p) ? p.Key : null;
-            _sceneAssets.RequestAnimations(plan, playerKey);
-        }
-
-        /// <summary>An animated character is decoded: show it now if it belongs to the region on screen.</summary>
-        private void OnCharacterAnimationReady(string regionId)
-        {
-            if (_phase != GamePhase.Exploring || _repo?.CurrentRegion == null ||
-                !string.Equals(regionId, _renderedRegionId, StringComparison.OrdinalIgnoreCase))
-                return;
-            Rebuild3DRegionScene();
         }
 
         private void ScheduleNearbyPreparation()
@@ -2395,7 +2374,7 @@ namespace EchoCradle.Rpg
                 GUI.Label(new Rect(x + 180f, iy + 42f, w - 200f, 28f), _busyMessage, _feedStyle);
         }
 
-        /// <summary>Loading screen: honest progress while a region's 3D models are prepared.</summary>
+        /// <summary>Loading screen: honest progress while a region's 3D models and animations are prepared.</summary>
         private void DrawPreparingGui()
         {
             float w = Mathf.Min(760f, Screen.width - 40f);
@@ -2410,7 +2389,7 @@ namespace EchoCradle.Rpg
             string line1, line2 = "";
             if (_prepFailure != null)
             {
-                line1 = "3D models cannot be prepared: " + _prepFailure.Error;
+                line1 = "3D models and animations cannot be prepared: " + _prepFailure.Error;
                 line2 = (_prepFailure.Request != null ? "Affected: " + _prepFailure.Request.DisplayName + ". " : "") +
                         "Fix the cause (local AI service, GPU, disk), then Retry.";
             }
@@ -2428,18 +2407,18 @@ namespace EchoCradle.Rpg
             }
             else if (st != null && !string.IsNullOrEmpty(st.WaitingReason))
             {
-                line1 = $"Preparing {st.ToGenerate} 3D models";
+                line1 = $"Preparing {st.ToGenerate} 3D models and animations";
                 line2 = st.WaitingReason + (st.WaitUntil > now ? $", retrying in {Mathf.Max(0, (int)(st.WaitUntil - now))} s" : "");
             }
             else
             {
-                line1 = "Checking stored 3D models…";
+                line1 = "Checking stored 3D models and animations…";
             }
             GUI.Label(new Rect(x + 24f, y + 64f, w - 48f, 48f), line1, _bannerStyle);
             if (line2.Length > 0) GUI.Label(new Rect(x + 24f, y + 114f, w - 48f, 40f), line2, _feedStyle);
             if (st != null)
             {
-                string totals = $"{st.UniqueCount} unique 3D models: {st.Cached} already stored, {st.Generated} generated now" +
+                string totals = $"{st.UniqueCount} unique 3D models (characters with animations): {st.Cached} already stored, {st.Generated} made now" +
                                 (_prepShowsBackground ? " (prepared in the background while you played)" : "") +
                                 $"  |  elapsed {(int)(now - st.StartedAt) / 60}:{(int)(now - st.StartedAt) % 60:D2}";
                 GUI.Label(new Rect(x + 24f, y + 156f, w - 48f, 26f), totals, _feedStyle);
