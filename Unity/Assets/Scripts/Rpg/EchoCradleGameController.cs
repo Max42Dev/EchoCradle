@@ -52,6 +52,9 @@ namespace EchoCradle.Rpg
         [SerializeField, Tooltip("Optional reference to InterviewSettings asset.")]
         private InterviewSettings interviewSettings;
 
+        [SerializeField, Tooltip("Optional exploration camera tuning; built-in defaults when empty.")]
+        private ThirdPersonCameraSettings cameraSettings;
+
         private JObject _baseConfig;
         private InterviewLaunchOptions _launchOptions;
         private OwnedOrchestrator _owner;
@@ -99,10 +102,19 @@ namespace EchoCradle.Rpg
         private int _renderedSceneVersion = -1;
         private string _renderedRegionId = "";
         private readonly Dictionary<string, WorldObjectView> _spawnedViews = new Dictionary<string, WorldObjectView>(StringComparer.OrdinalIgnoreCase);
-        private float _cameraYaw;
-        private float _cameraPitch = 28f;
-        private float _cameraDistance = 11f;
+        // Third-person mouse look: the mouse steers the camera and the character faces where it looks.
+        private ThirdPersonCameraSettings _cameraTuning;
+        private bool _ownsCameraTuning;
+        private ThirdPersonCamera _camera;
+        private bool _mouseLook = true;
+        private bool _cursorCaptured;
+        private float _playerYaw;
+        private bool _textFieldFocused;
+        private bool _focusChatRequested;
+        private bool _clearFocusRequested;
+        private bool _automated;
         private bool _cameraOverride;
+        private readonly RaycastHit[] _selectionHits = new RaycastHit[16];
         private Vector3 _cameraOverridePosition;
         private Vector3 _cameraOverrideTarget;
 
@@ -152,7 +164,10 @@ namespace EchoCradle.Rpg
         private readonly GUIContent _cachedFeedContent = new GUIContent("");
 
         // Cached IMGUI styles (allocated once)
-        private GUIStyle _headerStyle, _boxStyle, _feedStyle, _buttonStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle;
+        private GUIStyle _headerStyle, _boxStyle, _feedStyle, _buttonStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle, _crosshairStyle;
+
+        private const string ControlsMouseLook = "WASD: Move | Mouse: Look | Click/F: Interact | Shift: Sprint\nEnter: Chat | Alt (hold) / Tab: Cursor | Wheel: Zoom";
+        private const string ControlsFreeCursor = "WASD: Move | RMB/QE: Camera | Click/F: Interact | Shift: Sprint\nEnter: Chat | Tab: Mouse look | Wheel: Zoom";
 
         // Public API for automated PlayMode / smoke testing
         public GamePhase Phase => _phase;
@@ -207,15 +222,25 @@ namespace EchoCradle.Rpg
             Application.runInBackground = true;
             Application.wantsToQuit += WantsToQuit;
             SetupAudioAndCamera();
+            _ownsCameraTuning = cameraSettings == null;
+            _cameraTuning = _ownsCameraTuning ? ScriptableObject.CreateInstance<ThirdPersonCameraSettings>() : cameraSettings;
+            _camera = new ThirdPersonCamera(_cameraTuning);
             _sceneAssets = gameObject.AddComponent<SceneAssetLibrary>();
             _nearby = new NearbyAreaPreparation(new NearbyHost(this), line => Debug.Log("NEARBY " + line));
             LoadLaunchConfiguration();
             RefreshSaveSlots();
 
+            // Automated play-tests never grab the mouse.
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--rpg-smoke") >= 0)
+            {
+                _automated = true;
                 gameObject.AddComponent<RpgSmokeDriver>();
+            }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--scene-asset-smoke") >= 0)
+            {
+                _automated = true;
                 gameObject.AddComponent<SceneAssetSmokeDriver>();
+            }
 
             _companionBootstrapTask = BootstrapOrchestratorAsync();
         }
@@ -420,6 +445,7 @@ namespace EchoCradle.Rpg
             }
 
             UpdateInteractiveHold();
+            UpdateCursorCapture();
             if (_phase != GamePhase.Exploring || _repo == null) return;
             UpdateNearbyStatus();
 
@@ -438,22 +464,67 @@ namespace EchoCradle.Rpg
             _cameraOverrideTarget = lookAt;
         }
 
-        public void ClearCameraOverride() => _cameraOverride = false;
+        public void ClearCameraOverride()
+        {
+            _cameraOverride = false;
+            _camera.Snap();
+        }
+
+        /// <summary>True while the mouse steers the camera (cursor locked and hidden).</summary>
+        public bool MouseLookActive => _cursorCaptured;
+
+        /// <summary>
+        /// Locks the cursor for mouse look while exploring; frees it for the HUD (panel open,
+        /// typing, Alt held, Tab/Esc toggled off), menus, loading screens and play-tests.
+        /// </summary>
+        private void UpdateCursorCapture()
+        {
+            bool exploring = _phase == GamePhase.Exploring && _repo != null && _playerObject != null;
+            bool freeCursorHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+            bool capture = ThirdPersonCamera.ShouldCaptureCursor(_mouseLook, exploring, Application.isFocused,
+                _activeTab != HudTab.None, _textFieldFocused, freeCursorHeld, _cameraOverride, _automated);
+            // Re-assert too when something else (the Editor's Esc, focus loss) unlocked the cursor.
+            if (capture == _cursorCaptured && (!capture || Cursor.lockState == CursorLockMode.Locked)) return;
+            SetCursorCaptured(capture);
+        }
+
+        private void SetCursorCaptured(bool capture)
+        {
+            _cursorCaptured = capture;
+            Cursor.lockState = capture ? CursorLockMode.Locked : CursorLockMode.None;
+            Cursor.visible = !capture;
+        }
 
         private void LateUpdate()
         {
             if (_phase != GamePhase.Exploring || _mainCamera == null) return;
+            Transform cam = _mainCamera.transform;
             if (_cameraOverride)
             {
-                _mainCamera.transform.position = _cameraOverridePosition;
-                _mainCamera.transform.LookAt(_cameraOverrideTarget);
+                cam.position = _cameraOverridePosition;
+                cam.LookAt(_cameraOverrideTarget);
                 return;
             }
             if (_playerObject == null) return;
-            Quaternion rot = Quaternion.Euler(_cameraPitch, _cameraYaw, 0f);
-            Vector3 target = _playerObject.transform.position + new Vector3(0f, 1.3f, 0f);
-            _mainCamera.transform.position = target - (rot * Vector3.forward * _cameraDistance);
-            _mainCamera.transform.LookAt(target);
+
+            // Trail the player, then pull in where solid geometry (props, NPCs, the floor) blocks
+            // the view. Entity colliders of non-solid things, the player included, are triggers.
+            float dt = Time.deltaTime;
+            Vector3 pivot = _camera.UpdatePivot(_playerObject.transform.position, dt);
+            float freeDistance = float.PositiveInfinity;
+            if (Physics.SphereCast(pivot, _cameraTuning.CollisionRadius, _camera.BackDirection, out RaycastHit hit,
+                    _camera.Distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                freeDistance = hit.distance;
+            cam.position = _camera.PlaceCamera(freeDistance, dt);
+            cam.rotation = _camera.Rotation;
+        }
+
+        /// <summary>The mouse is over the 3D view, not over a HUD panel (only meaningful with a free cursor).</summary>
+        private bool PointerOverWorld()
+        {
+            Vector3 m = Input.mousePosition;
+            if (m.x <= 340f || m.y <= 155f || m.y >= Screen.height - 120f) return false;
+            return _activeTab == HudTab.None || m.x < Screen.width - 438f;
         }
 
         private void HandleExplorationMovementAndHotkeys()
@@ -469,39 +540,60 @@ namespace EchoCradle.Rpg
                 PlaySfx(_sfxSuccess);
             }
 
-            // Right-mouse drag or Q/E rotates camera
-            if (Input.GetMouseButton(1))
+            bool typing = _textFieldFocused;
+
+            // Esc leaves the chat box, else frees the cursor; Tab toggles mouse look; Enter opens the chat box.
+            if (Input.GetKeyDown(KeyCode.Escape))
             {
-                _cameraYaw += Input.GetAxis("Mouse X") * 3.5f;
-                _cameraPitch = Mathf.Clamp(_cameraPitch - Input.GetAxis("Mouse Y") * 2.5f, 12f, 68f);
+                if (typing) _clearFocusRequested = true;
+                else _mouseLook = false;
             }
-            if (Input.GetKey(KeyCode.Q)) _cameraYaw -= 75f * Time.deltaTime;
-            if (Input.GetKey(KeyCode.E)) _cameraYaw += 75f * Time.deltaTime;
+            if (!typing)
+            {
+                // Alt+Tab switches windows; it must not toggle mouse look as well.
+                bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+                if (Input.GetKeyDown(KeyCode.Tab) && !altHeld) _mouseLook = !_mouseLook;
+                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) _focusChatRequested = true;
+            }
+
+            // Camera: the mouse while the cursor is captured, right-drag while it is free, Q/E, scroll zoom.
+            if (_cursorCaptured || (Input.GetMouseButton(1) && GUIUtility.hotControl == 0))
+                _camera.Look(Input.GetAxis("Mouse X"), Input.GetAxis("Mouse Y"));
+            if (!typing)
+            {
+                if (Input.GetKey(KeyCode.Q)) _camera.Turn(-_cameraTuning.KeyTurnSpeed * Time.deltaTime);
+                if (Input.GetKey(KeyCode.E)) _camera.Turn(_cameraTuning.KeyTurnSpeed * Time.deltaTime);
+            }
             float scroll = Input.GetAxis("Mouse ScrollWheel");
-            if (Mathf.Abs(scroll) > 0.001f)
-                _cameraDistance = Mathf.Clamp(_cameraDistance - scroll * 6f, 5f, 24f);
+            if (Mathf.Abs(scroll) > 0.001f && (_cursorCaptured || PointerOverWorld()))
+                _camera.Zoom(scroll);
 
-            // Left-click selects any world entity (raycast against its invisible collider)
-            if (Input.GetMouseButtonDown(0) && GUIUtility.hotControl == 0 && Input.mousePosition.x > 340f && Input.mousePosition.y > 155f)
-                TrySelectAtScreenPoint(Input.mousePosition);
+            // Left-click selects a world entity: under the crosshair in mouse look, else under the cursor.
+            if (Input.GetMouseButtonDown(0) && GUIUtility.hotControl == 0)
+            {
+                if (_cursorCaptured) TrySelectAtScreenPoint(new Vector3(Screen.width * 0.5f, Screen.height * 0.5f, 0f));
+                else if (PointerOverWorld()) TrySelectAtScreenPoint(Input.mousePosition);
+            }
 
-            // Don't move WASD while typing in text fields if GUI has keyboard focus on a TextField
-            if (_playerObject == null || _busy) return;
-            if (GUI.GetNameOfFocusedControl() == "ChatBox" || GUI.GetNameOfFocusedControl() == "GodBox")
-                return;
+            if (_playerObject == null) return;
+            // No walking while an action runs or while typing in a text field.
+            bool canAct = !_busy && !typing;
 
+            Vector3 moveDir = Vector3.zero;
             float h = 0f, v = 0f;
-            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) h -= 1f;
-            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) h += 1f;
-            if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) v += 1f;
-            if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) v -= 1f;
+            if (canAct)
+            {
+                if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) h -= 1f;
+                if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) h += 1f;
+                if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) v += 1f;
+                if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) v -= 1f;
+            }
 
             if (Mathf.Abs(h) > 0.01f || Mathf.Abs(v) > 0.01f)
             {
-                Quaternion flatYaw = Quaternion.Euler(0f, _cameraYaw, 0f);
-                Vector3 dir = (flatYaw * new Vector3(h, 0f, v)).normalized;
+                moveDir = (_camera.FlatRotation * new Vector3(h, 0f, v)).normalized;
                 float speed = Input.GetKey(KeyCode.LeftShift) ? 9.5f : 6.0f;
-                Vector3 candidate = _playerObject.transform.position + dir * (speed * Time.deltaTime);
+                Vector3 candidate = _playerObject.transform.position + moveDir * (speed * Time.deltaTime);
 
                 RegionRecord reg = _repo.CurrentRegion;
                 float boundX = (reg?.Width ?? 32f) * 0.5f - 1.0f;
@@ -519,7 +611,19 @@ namespace EchoCradle.Rpg
                 }
             }
 
-            if (Input.GetKeyDown(KeyCode.F))
+            // Facing: in mouse look the character faces where the camera looks (strafe / backpedal);
+            // with a free cursor it turns toward its walking direction.
+            bool turn = _cursorCaptured || moveDir != Vector3.zero;
+            if (turn)
+            {
+                float targetYaw = _cursorCaptured ? _camera.Yaw : ThirdPersonCamera.HeadingOf(moveDir);
+                _playerYaw = ThirdPersonCamera.TurnToward(_playerYaw, targetYaw, _cameraTuning.CharacterTurnSpeed, Time.deltaTime);
+                _playerObject.transform.rotation = Quaternion.Euler(0f, _playerYaw, 0f);
+                CharacterRecord playerRecord = _repo.Player;
+                if (playerRecord != null) playerRecord.FacingYaw = _playerYaw; // Saved with the next save.
+            }
+
+            if (canAct && Input.GetKeyDown(KeyCode.F))
             {
                 WorldObjectView target = _selectedTarget != null ? _selectedTarget : FindNearestInteractable(4.5f);
                 if (target != null)
@@ -535,10 +639,26 @@ namespace EchoCradle.Rpg
         {
             if (_mainCamera == null || _phase != GamePhase.Exploring) return null;
             Ray ray = _mainCamera.ScreenPointToRay(screenPoint);
-            if (!Physics.Raycast(ray, out RaycastHit hit, 80f)) return null;
-            WorldObjectView view = hit.collider.GetComponent<WorldObjectView>();
-            if (view == null) view = hit.collider.GetComponentInParent<WorldObjectView>();
-            if (view == null || view.Kind == WorldObjectKind.Player) return null;
+            // The player stands under the crosshair in mouse look: look past it. The nearest entity
+            // wins unless solid scenery without an entity (floor, rails) is in front of it.
+            int count = Physics.RaycastNonAlloc(ray, _selectionHits, 80f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide);
+            WorldObjectView view = null;
+            float nearest = float.PositiveInfinity;
+            float blocked = float.PositiveInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = _selectionHits[i];
+                WorldObjectView candidate = hit.collider.GetComponentInParent<WorldObjectView>();
+                if (candidate == null)
+                {
+                    if (!hit.collider.isTrigger) blocked = Mathf.Min(blocked, hit.distance);
+                    continue;
+                }
+                if (candidate.Kind == WorldObjectKind.Player || hit.distance >= nearest) continue;
+                nearest = hit.distance;
+                view = candidate;
+            }
+            if (view == null || nearest > blocked) return null;
             _selectedTarget = view;
             PlaySfx(_sfxInteract);
             return view;
@@ -730,6 +850,10 @@ namespace EchoCradle.Rpg
             WorldRepository repo = _repo;
             RegionRecord current = repo.CurrentRegion;
             _renderedSceneVersion = -1;
+            // Face where the save left off, with the camera behind the character.
+            _playerYaw = ThirdPersonCamera.SanitizeYaw(repo.Player?.FacingYaw ?? 0f);
+            _camera = new ThirdPersonCamera(_cameraTuning);
+            _camera.SetYaw(_playerYaw);
             if (!await PrepareAndShowCurrentRegionAsync(title + (current != null ? ": " + current.Name : "")))
             {
                 if (_repo == repo) ReturnToMainMenu("[3D] World not shown: its 3D models are not ready. Load the save to try again.");
@@ -761,6 +885,9 @@ namespace EchoCradle.Rpg
             if (_worldRoot != null) Destroy(_worldRoot);
             _worldRoot = null;
             _playerObject = null;
+            _camera = new ThirdPersonCamera(_cameraTuning);
+            _playerYaw = 0f;
+            _mouseLook = true;
             _spawnedViews.Clear();
             _renderedRegionId = "";
             _renderedSceneVersion = -1;
@@ -1873,6 +2000,8 @@ namespace EchoCradle.Rpg
                 if (_worldRoot != null) Destroy(_worldRoot);
                 _worldRoot = root;
                 _playerObject = player;
+                // Rebuilds happen on every scene change: keep the character facing where it was.
+                if (player != null) player.transform.rotation = Quaternion.Euler(0f, _playerYaw, 0f);
                 _spawnedViews.Clear();
                 foreach (KeyValuePair<string, WorldObjectView> kv in views) _spawnedViews[kv.Key] = kv.Value;
                 _renderedRegionId = reg.Id;
@@ -1943,11 +2072,14 @@ namespace EchoCradle.Rpg
             _inputStyle = new GUIStyle(GUI.skin.textField) { fontSize = 15 };
             _dropdownItemStyle = new GUIStyle(GUI.skin.button) { fontSize = 13, alignment = TextAnchor.MiddleLeft };
             _statusStyle = new GUIStyle(GUI.skin.box) { fontSize = 12, alignment = TextAnchor.MiddleCenter, wordWrap = true };
+            _crosshairStyle = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            _crosshairStyle.normal.textColor = new Color(1f, 1f, 1f, 0.85f);
         }
 
         private void OnGUI()
         {
             EnsureGuiStyles();
+            _textFieldFocused = false; // Recomputed after the exploration HUD is drawn.
 
             if (_phase == GamePhase.MainMenu)
             {
@@ -1975,8 +2107,26 @@ namespace EchoCradle.Rpg
                 return;
             }
 
+            // Keyboard focus requests from Update (Enter opens the chat box, Esc leaves it).
+            if (_clearFocusRequested)
+            {
+                _clearFocusRequested = false;
+                GUI.FocusControl(null);
+                GUIUtility.keyboardControl = 0;
+            }
+            if (_focusChatRequested)
+            {
+                _focusChatRequested = false;
+                GUI.FocusControl("ChatBox");
+            }
+
             DrawWorld3DFloatingLabels();
             DrawExplorationHud();
+            if (_cursorCaptured)
+                GUI.Label(new Rect(Screen.width * 0.5f - 12f, Screen.height * 0.5f - 12f, 24f, 24f), "+", _crosshairStyle);
+
+            string focused = GUI.GetNameOfFocusedControl();
+            _textFieldFocused = focused == "ChatBox" || focused == "GodBox";
         }
 
         private void DrawMainMenuGui()
@@ -2351,7 +2501,7 @@ namespace EchoCradle.Rpg
 
             // Left feed + controls guide
             GUI.Box(new Rect(8f, 58f, 330f, Screen.height - 66f), "");
-            GUI.Label(new Rect(16f, 62f, 314f, 36f), "WASD: Move | RMB/QE: Camera | Click/F: Interact | Shift: Sprint", _feedStyle);
+            GUI.Label(new Rect(16f, 62f, 314f, 36f), _mouseLook ? ControlsMouseLook : ControlsFreeCursor, _feedStyle);
             DrawFeedBox(new Rect(14f, 100f, 318f, Screen.height - 252f));
 
             // Quick contextual target card (bottom-left inside panel)
@@ -2386,13 +2536,19 @@ namespace EchoCradle.Rpg
             _chatInput = GUI.TextField(new Rect(barX + 172f, barY + 2f, barW - 418f, 36f), _chatInput, 600, _inputStyle);
 
             GUI.enabled = !_busy;
-            if ((GUI.Button(new Rect(barX + barW - 240f, barY + 2f, 104f, 36f), "Act / Say", _buttonStyle) ||
-                 (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return && GUI.GetNameOfFocusedControl() == "ChatBox"))
+            bool enterInChat = Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return &&
+                               GUI.GetNameOfFocusedControl() == "ChatBox";
+            if ((GUI.Button(new Rect(barX + barW - 240f, barY + 2f, 104f, 36f), "Act / Say", _buttonStyle) || enterInChat)
                 && !string.IsNullOrWhiteSpace(_chatInput))
             {
                 string send = _chatInput;
                 _chatInput = "";
                 _ = SubmitInterviewOrChatAsync(send);
+                _clearFocusRequested = true; // Back to mouse look; Enter opens the chat box again.
+            }
+            else if (enterInChat)
+            {
+                _clearFocusRequested = true; // Enter on an empty line closes the chat box.
             }
             GUI.enabled = true;
 
@@ -2776,6 +2932,7 @@ namespace EchoCradle.Rpg
         {
             _speechCts?.Cancel();
             StopVoiceCapture();
+            if (_cursorCaptured) SetCursorCaptured(false);
         }
 
         private void OnDestroy()
@@ -2794,6 +2951,7 @@ namespace EchoCradle.Rpg
             if (_sfxSuccess != null) Destroy(_sfxSuccess);
             if (_sfxTravel != null) Destroy(_sfxTravel);
             if (_worldRoot != null) Destroy(_worldRoot);
+            if (_ownsCameraTuning && _cameraTuning != null) Destroy(_cameraTuning);
             ReleaseVoiceClip();
             _owner?.Dispose();
             _appCts.Dispose();

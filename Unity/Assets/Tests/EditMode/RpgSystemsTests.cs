@@ -350,6 +350,21 @@ namespace EchoCradle.Tests
         }
 
         [Test]
+        public async Task PlayerFacing_SurvivesSaveAndLoad()
+        {
+            var architect = new WorldGenerationCoordinator(null);
+            WorldRepository world = await architect.BuildCampaignWorldAsync(
+                "Ren", "Misty Fen", "Wisp", "Lantern-bearer", "calm", 271u, Path.Combine(_tempDir, "facing-slot"));
+            Assert.That(world.Player.FacingYaw, Is.EqualTo(0f), "A new character faces north (+Z).");
+
+            world.Player.FacingYaw = 135.5f;
+            world.SaveToDisk();
+            WorldRepository reloaded = WorldRepository.LoadFromDisk(world.SaveFolder);
+
+            Assert.That(reloaded.Player.FacingYaw, Is.EqualTo(135.5f));
+        }
+
+        [Test]
         public async Task SaveSlotHistory_MaintainsOneSlotPerStory_AllowsRewindingOlderSnapshots_And_PreservesSlotOnResave()
         {
             string savesRoot = Path.Combine(_tempDir, "RpgSaves");

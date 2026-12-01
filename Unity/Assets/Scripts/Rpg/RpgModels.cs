@@ -167,6 +167,8 @@ namespace EchoCradle.Rpg
         public bool IsDefeated { get; set; }
         public string RegionId { get; set; } = "";
         public Vec3Data Position { get; set; } = new Vec3Data(0f, 0f, 0f);
+        /// <summary>Heading in degrees (0 = +Z, clockwise seen from above); the player's is restored on load.</summary>
+        public float FacingYaw { get; set; }
         public Vec3Data Scale { get; set; } = new Vec3Data(0.9f, 1.8f, 0.7f);
         public ColorRgbData Color { get; set; } = new ColorRgbData(0.35f, 0.65f, 0.85f);
         public List<string> InventoryItemIds { get; set; } = new List<string>();
