@@ -284,3 +284,37 @@ def test_larger_context_keeps_the_budget_and_moves_more_experts_to_ram() -> None
     assert grown.cpu_moe_layers == 6 and grown.vram_gib == 10.0
     assert grown.ram_gib == default.ram_gib + 2.0
     assert TextPlacement.from_dict(profile.to_dict()) == profile
+
+
+def test_split_launch_trims_the_server_working_set(monkeypatch) -> None:
+    from orchestrator.hosts import text as text_module
+
+    trimmed = []
+    monkeypatch.setattr(text_module, "_trim_working_set", trimmed.append)
+    host = TextHost(base_url=None, placement=PROFILE, vram_budget_gib=15.0)
+    monkeypatch.setattr(host, "_ensure_binary", lambda: Path("llama-server.exe"))
+    monkeypatch.setattr(host, "_wait_for_health", lambda: None)
+    commands = []
+    monkeypatch.setattr(text_module.subprocess, "Popen",
+                        lambda cmd, **kwargs: commands.append(cmd) or Mock(pid=4242))
+    model = Mock()
+    model.role_file.return_value = Mock(is_file=lambda: True, __str__=lambda self: "m.gguf")
+    host._start_server(model)
+    assert trimmed == [4242]
+    assert "--load-mode" not in commands[0]
+    assert commands[0][commands[0].index("--cache-ram") + 1] == "1024"
+
+
+def test_full_gpu_launch_does_not_trim(monkeypatch) -> None:
+    from orchestrator.hosts import text as text_module
+
+    trimmed = []
+    monkeypatch.setattr(text_module, "_trim_working_set", trimmed.append)
+    host = TextHost(base_url=None)
+    monkeypatch.setattr(host, "_ensure_binary", lambda: Path("llama-server.exe"))
+    monkeypatch.setattr(host, "_wait_for_health", lambda: None)
+    monkeypatch.setattr(text_module.subprocess, "Popen", lambda cmd, **kwargs: Mock(pid=1))
+    model = Mock()
+    model.role_file.return_value = Mock(is_file=lambda: True, __str__=lambda self: "m.gguf")
+    host._start_server(model)
+    assert trimmed == []

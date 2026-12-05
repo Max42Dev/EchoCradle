@@ -478,25 +478,66 @@
                 }
             ],
             "size_gb": 34.59,
-            "vram_gb": 24.9,
-            "ram_gb": 2.5,
+            "vram_gb": 23.7,
+            "ram_gb": 3.5,
             "placement": {
-                "gpu_base_vram_gib": 4.5,
+                "gpu_base_vram_gib": 3.75,
                 "moe_layers": 40,
-                "expert_gib_per_layer": 0.51,
-                "host_ram_gib": 1.5,
+                "expert_gib_per_layer": [
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4532,
+                    0.4864,
+                    0.4864,
+                    0.4864,
+                    0.4864,
+                    0.4864,
+                    0.4864,
+                    0.4864,
+                    0.4864,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489,
+                    0.5489
+                ],
+                "host_ram_gib": 2.0,
                 "host_tensors": [
                     {
                         "pattern": "per_layer_token_embd",
-                        "size_gib": 10.71,
-                        "ram_gib": 1.0
+                        "size_gib": 10.73,
+                        "ram_gib": 1.5
                     }
                 ],
-                "kv_gib_per_1k_tokens": 0.03
+                "kv_gib_per_1k_tokens": 0.027
             },
             "params": {
-                "context": 16384,
-                "max_context": 131072,
+                "context": 32768,
+                "max_context": 262144,
                 "reasoning": {
                     "control": "reasoning_effort"
                 },
@@ -517,7 +558,7 @@
                     }
                 }
             },
-            "notes": "Qwen4 MoE (35B total / ~3B active) + 20.5B per-layer n-gram table. Unsloth UD-Q4_K_XL split GGUF: -m gets split 1, split 2 is the n-gram table kept in system RAM (memory-mapped). Shares VRAM and RAM via MoE expert offload. Needs llama.cpp b13005+. Placement numbers are estimates until measured."
+            "notes": "Qwen4 MoE (35B total / ~3B active) + 20.5B per-layer n-gram table. Unsloth UD-Q4_K_XL split GGUF: -m gets split 1, split 2 is the n-gram table kept in system RAM (memory-mapped, lazily read). Shares VRAM and RAM via MoE expert offload; needs llama.cpp b13005+. Measured on the L4 (exp. 0115): per-layer expert bytes exact from the GGUF, base VRAM and KV measured; 18/40 layers in RAM at a 15.4 GiB budget -> 14.9 GiB VRAM, ~29 tok/s generation, ~400 tok/s prompt. host_ram_gib assumes --cache-ram 1024; the n-gram table working set grows ~33 MiB per 1k new tokens as reclaimable page cache. MTP speculative decoding is slower on hybrid splits; keep it off."
         }
     ]
 }

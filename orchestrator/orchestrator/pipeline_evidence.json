@@ -265,7 +265,7 @@
             ]
         },
         "qwen4-35b-a3b-ud-q4kxl": {
-            "descriptor_sha256": "9ba235d2d0019be58ee34c230b8dbd0e4f6a1eb413465727783627b71cc42ad3",
+            "descriptor_sha256": "5be7fd969e5e5d2f72566e6b83ae0a82c8ca86076d760d327152c043ed68dd99",
             "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/849378c8db0d4537b7c6731738147378729d8920/LICENSE",

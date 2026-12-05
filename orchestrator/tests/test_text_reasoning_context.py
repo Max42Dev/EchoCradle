@@ -99,7 +99,7 @@ def test_every_catalog_text_model_declares_the_new_shape() -> None:
     for model in Catalog.default().by_modality(Modality.TEXT):
         params = TextModelParams.parse(model.params)
         # Small dense models stay bounded; Qwen4's hybrid attention has a small KV cache.
-        bound = 131072 if model.id == "qwen4-35b-a3b-ud-q4kxl" else 16384
+        bound = 262144 if model.id == "qwen4-35b-a3b-ud-q4kxl" else 16384
         assert params.context <= params.max_context <= bound
         assert "enable_thinking" not in model.params
         controls[model.id] = params.reasoning_control
@@ -168,7 +168,8 @@ def _host(params: dict) -> TextHost:
 def test_reasoning_effort_control_passes_the_mode(reasoning: str, expected: str) -> None:
     payload = _host(QWEN4_PARAMS)._payload([], max_tokens=8, temperature=None,
                                            reasoning=reasoning)
-    assert payload["chat_template_kwargs"] == {"reasoning_effort": expected}
+    assert payload["chat_template_kwargs"] == {"reasoning_effort": expected,
+                                               "enable_thinking": expected != "off"}
 
 
 @pytest.mark.parametrize("reasoning,enabled", [("off", False), ("low", True), ("high", True)])
@@ -468,7 +469,8 @@ def test_stream_chat_drops_reasoning_deltas() -> None:
                              _delta(content="1}")]], payloads)
     assert list(host.stream_chat([], reasoning="high", json_schema={"type": "object"},
                                  context_window=16384)) == ['{"a":', "1}"]
-    assert payloads[0]["chat_template_kwargs"] == {"reasoning_effort": "high"}
+    assert payloads[0]["chat_template_kwargs"] == {"reasoning_effort": "high",
+                                                   "enable_thinking": True}
     assert payloads[0]["response_format"]["type"] == "json_schema"
     assert host._active == 0
 
@@ -493,7 +495,8 @@ def test_tool_rounds_keep_reasoning_in_history_only() -> None:
     assert assistant["role"] == "assistant" and assistant["content"] is None
     assert assistant["reasoning_content"] == "I should call echo."
     assert payloads[1]["messages"][2]["role"] == "tool"
-    assert all(p["chat_template_kwargs"] == {"reasoning_effort": "low"} for p in payloads)
+    assert all(p["chat_template_kwargs"] == {"reasoning_effort": "low", "enable_thinking": True}
+               for p in payloads)
 
 
 def test_reasoning_off_sends_no_reasoning_history() -> None:

@@ -17,7 +17,9 @@ which sampling set to use::
 Reasoning controls:
 
 * ``reasoning_effort`` -- ``chat_template_kwargs.reasoning_effort`` gets the mode
-  verbatim (``off``/``low``/``high``).
+  verbatim (``off``/``low``/``high``) and ``enable_thinking`` agrees with it:
+  llama-server injects ``enable_thinking=true`` otherwise, and Qwen4's template
+  rejects that next to ``reasoning_effort=off`` (exp. 0115, HTTP 500).
 * ``enable_thinking`` -- ``chat_template_kwargs.enable_thinking`` is ``False`` for
   ``off`` and ``True`` for ``low``/``high`` (no gradation).
 * ``none`` -- the model does not reason; the mode is accepted and ignored.
@@ -115,6 +117,7 @@ class TextModelParams:
         kwargs = dict(self.chat_template_kwargs)
         if self.reasoning_control == "reasoning_effort":
             kwargs["reasoning_effort"] = reasoning
+            kwargs["enable_thinking"] = reasoning != "off"
         elif self.reasoning_control == "enable_thinking":
             kwargs["enable_thinking"] = reasoning != "off"
         return kwargs

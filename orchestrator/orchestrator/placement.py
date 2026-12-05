@@ -85,8 +85,11 @@ class PlacementPlan:
         ``--fit off``: the split is computed here from the resolved budget, which
         admission has already reserved; llama.cpp's own fitting would re-derive it
         from momentary free memory (and may shrink the context). ``--load-mode
-        none`` only when everything is on the GPU; otherwise the default mmap is
-        kept, which lazily read host tables require.
+        none`` only when everything is on the GPU. A split keeps the default mmap:
+        reloads take 12-44 s instead of 2-3 min (staged residency reloads after
+        visual jobs), at ~40% slower prompt processing; TextHost trims the
+        server's working set after load so copied-to-VRAM pages stop holding RAM
+        (exp. 0115). The host table stays lazily read either way.
         """
         args = ["--fit", "off"]
         if self.cpu_moe_layers:

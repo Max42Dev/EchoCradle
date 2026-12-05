@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import shutil
 import socket
 import subprocess
@@ -44,6 +45,8 @@ from orchestrator.placement import TextPlacement
 from orchestrator.runtimes import RuntimeCatalog, RuntimeDescriptor
 from orchestrator.store import InstalledModel
 from orchestrator.text_params import TextModelParams, context_bucket
+
+log = logging.getLogger(__name__)
 
 
 class ContextLimitError(HostError):
@@ -770,13 +773,21 @@ class TextHost:
             # Thinking always goes to reasoning_content, never into content.
             "--reasoning-format",
             "deepseek",
+            # Bound host RAM: llama-server's prompt cache defaults to 8 GiB and
+            # fills it within ~80k tokens (exp. 0115); placement host_ram_gib
+            # includes this cap.
+            "--cache-ram",
+            "1024",
+            "--ctx-checkpoints",
+            "8",
             "--host",
             "127.0.0.1",
             # --jinja enables the model's own chat template, which is required
             # for native tool calling and for reasoning models to behave.
             "--jinja",
         ]
-        cmd.extend(self._placement_flags())
+        placement_flags = self._placement_flags()
+        cmd.extend(placement_flags)
         if self.main_gpu is not None:
             # A resolved portfolio belongs to ONE device, never pooled GPUs.
             cmd.extend(["--split-mode", "none", "--main-gpu", str(self.main_gpu)])
@@ -787,6 +798,11 @@ class TextHost:
             stderr=subprocess.DEVNULL,
         )
         self._wait_for_health()
+        if "--load-mode" not in placement_flags:
+            # mmap loading keeps the file pages of weights already copied to VRAM
+            # resident (~15 GiB at a 18/40 split, exp. 0115). Trim them to the
+            # standby list: RAM is available again, reloads stay fast.
+            _trim_working_set(self._process.pid)
 
     def _placement_flags(self) -> list[str]:
         """Where weights live: VRAM, or split with system RAM for placement profiles."""
@@ -859,6 +875,33 @@ def _parse_params(params: dict[str, Any]) -> TextModelParams:
         return TextModelParams.parse(params)
     except ValueError as exc:
         raise HostError(f"invalid text model params: {exc}") from exc
+
+
+def _trim_working_set(pid: int) -> None:
+    """Best effort: move a process's resident pages to the OS standby list."""
+    if sys.platform != "win32" or type(pid) is not int:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.SetProcessWorkingSetSize.argtypes = (wintypes.HANDLE, ctypes.c_size_t,
+                                                  ctypes.c_size_t)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    process_set_quota, process_query_information = 0x0100, 0x0400
+    handle = kernel32.OpenProcess(process_set_quota | process_query_information, False, pid)
+    if not handle:
+        log.warning("cannot open llama-server %s to trim its working set", pid)
+        return
+    try:
+        unlimited = ctypes.c_size_t(-1).value
+        if not kernel32.SetProcessWorkingSetSize(handle, unlimited, unlimited):
+            log.warning("trimming llama-server %s working set failed: %s",
+                        pid, ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _download(url: str, dest: Path) -> None:
