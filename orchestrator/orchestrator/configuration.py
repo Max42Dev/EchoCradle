@@ -26,7 +26,7 @@ from .config import (
 from .pipelines import PipelineCatalog
 from .resolution import (
     HardwareSnapshot, ResolvedConfiguration, ResolutionError, hardware_from_report,
-    resolve_configuration, _accounting, _budget, _device_candidates,
+    resolve_configuration, _accounting, _budget, _device_candidates, _place,
 )
 
 
@@ -260,7 +260,9 @@ class ConfigurationFacade:
                     continue
                 estimates.append(pipeline)
                 estimated_pipelines[role] = pipeline.id
-            estimate_accounting = _accounting(tuple(estimates), config.resources.residency, 0.0)
+            residency = config.resources.residency
+            estimate_accounting = _accounting(
+                _place(tuple(estimates), residency, budget), residency, 0.0)
             portfolio_estimate = {
                 "resolved": False,
                 "method": "explicit selections only; full portfolio is unresolved",

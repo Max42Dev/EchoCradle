@@ -10,9 +10,10 @@ peak does not establish residency; unknown residency receives no runtime credit.
 from __future__ import annotations
 
 import ctypes
+import math
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, TYPE_CHECKING
 
@@ -278,6 +279,48 @@ def _cost(pipelines: tuple[PipelineDescriptor, ...]) -> tuple[float, float]:
     return max(0.0, vram), max(0.0, ram)
 
 
+def _placed(pipeline: PipelineDescriptor, vram_gib: float) -> PipelineDescriptor:
+    """Re-cost a placement-aware pipeline for the VRAM it may use on this device.
+
+    The allotted VRAM travels as ``vram_budget_gib`` so the host derives the same
+    split at load (``TextPlacement.plan`` is the single source of the split).
+    """
+    if pipeline.placement is None:
+        return pipeline
+    # Floor to micro-GiB steps: never round a budget up past the device.
+    allotted = math.floor(max(0.0, vram_gib) * 1e6) / 1e6
+    plan = pipeline.placement.plan(allotted)
+    return replace(
+        pipeline, peak_vram_gib=plan.vram_gib, resident_vram_gib=plan.vram_gib,
+        peak_ram_gib=plan.ram_gib, resident_ram_gib=plan.ram_gib,
+        adapter_options={**pipeline.adapter_options, "vram_budget_gib": allotted},
+        workload_limits={**pipeline.workload_limits, "placement": plan.summary()},
+    )
+
+
+def _place(selected: tuple[PipelineDescriptor, ...], residency: str,
+           budget: ResourceBudget) -> tuple[PipelineDescriptor, ...]:
+    """Split placement-aware pipelines against the VRAM the portfolio leaves them.
+
+    Staged: each capability is costed alone, so it may use the whole AI budget
+    (others are unloaded under pressure). Resident: everything coexists, so the
+    split gets what fixed-cost selections leave, in canonical role order.
+    Deterministic: a pure function of the selection, residency and budget.
+    """
+    if all(p.placement is None for p in selected):
+        return selected
+    if residency == "staged":
+        return tuple(_placed(p, budget.ai_vram_gib) for p in selected)
+    remaining = budget.ai_vram_gib - _cost(tuple(p for p in selected if p.placement is None))[0]
+    placed = []
+    for pipeline in selected:
+        if pipeline.placement is not None:
+            pipeline = _placed(pipeline, remaining)
+            remaining -= float(pipeline.peak_vram_gib)  # type: ignore[arg-type]
+        placed.append(pipeline)
+    return tuple(placed)
+
+
 def _fits(cost: tuple[float, float], budget: ResourceBudget) -> bool:
     return cost[0] <= budget.ai_vram_gib and cost[1] <= budget.ai_ram_gib
 
@@ -378,8 +421,9 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
                     )
                     if support:
                         choices.append(pipeline)
-                        if not _fits(_cost((pipeline,)), budget):
-                            vram_peak, ram_peak = _cost((pipeline,))
+                        alone = _cost((_placed(pipeline, budget.ai_vram_gib),))
+                        if not _fits(alone, budget):
+                            vram_peak, ram_peak = alone
                             limits = []
                             if vram_peak > budget.ai_vram_gib:
                                 limits.append(
@@ -416,6 +460,7 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
                         search(index + 1, selected + (pipeline,), score + ranks[pipeline.id])
                     return
                 quality = score / len(roles) if roles else 0.0
+                selected = _place(selected, residency, budget)
                 accounting = _accounting(selected, residency, quality)
                 fits = _fits((accounting.scheduled_peak_vram_gib,
                           accounting.scheduled_peak_ram_gib), budget)
