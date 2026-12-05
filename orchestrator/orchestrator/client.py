@@ -32,13 +32,17 @@ from websockets.sync.client import connect
 from orchestrator.errors import OrchestratorError
 from orchestrator.paths import model_store_dir
 from orchestrator.service_protocol import (
-    JSON_LIMIT, PCM_LIMIT, PHASES, PRIORITIES, PROTOCOL_VERSION, TERMINAL, TOOL_LIMIT,
+    JSON_LIMIT, PCM_LIMIT, PHASES, PRIORITIES, PROTOCOL_VERSION, TERMINAL,
+    TEXT_DEADLINE_LIMIT_MS, TOOL_LIMIT,
     BatchSpec, JobSpec, ServiceError, decode, encode, envelope, uuid_string,
 )
 from orchestrator.client_types import (
-    BatchJob, BatchOutcome, BatchProgress, Capabilities, JobProgress, Message, TextResult,
-    ToolOutcome, ToolRegistry, VisualResult, freeze_json,
+    BatchJob, BatchOutcome, BatchProgress, Capabilities, JobProgress, Message, Reasoning,
+    TextResult, ToolOutcome, ToolRegistry, VisualResult, freeze_json,
 )
+
+#: Text calls may run longer than other operations (long reasoning).
+TEXT_TIMEOUT_LIMIT = TEXT_DEADLINE_LIMIT_MS // 1000
 
 
 _VISUAL_LIMIT = 32 * 1024 * 1024
@@ -96,11 +100,22 @@ def _wire_error(
     )
 
 
-def _deadline(timeout: float) -> float:
+def _deadline(timeout: float, limit: int = 120) -> float:
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
-            or not 0 < timeout <= 120):
-        raise _failure("INVALID_CONFIG", "Timeout must be in (0, 120] seconds.")
+            or not 0 < timeout <= limit):
+        raise _failure("INVALID_CONFIG", f"Timeout must be in (0, {limit}] seconds.")
     return time.monotonic() + timeout
+
+
+def _text_job(timeout: float, reasoning: str, context_window: int | None) -> dict[str, Any]:
+    """Shared text-call fields: the job's run-time bound follows the caller timeout
+    (long reasoning calls may take up to ``TEXT_DEADLINE_LIMIT_MS``)."""
+    spec: dict[str, Any] = {
+        "deadline_ms": max(1000, int(timeout * 1000)), "reasoning": reasoning,
+    }
+    if context_window is not None:
+        spec["context_window"] = context_window
+    return spec
 
 
 def _remaining(deadline: float, phase: str = "transport") -> float:
@@ -644,16 +659,20 @@ class ServiceClient:
 
     def chat(
         self, messages: list[Message], *, max_tokens: int = 512,
-        temperature: float = 0.7, json_schema: dict[str, Any] | None = None,
+        temperature: float | None = None, json_schema: dict[str, Any] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive",
+        priority: str = "interactive", reasoning: Reasoning = "off",
+        context_window: int | None = None,
     ) -> TextResult:
+        """One text job. ``reasoning`` and ``context_window`` work for every model
+        (see :class:`~orchestrator.service_protocol.JobSpec`); ``temperature`` ``None``
+        uses the model's sampling default; ``timeout`` may reach 600 s."""
         _cancellation(cancellation)
-        deadline = _deadline(timeout)
+        deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
         job = self._submit({
             "kind": "text", "priority": priority, "messages": messages,
             "max_tokens": max_tokens, "temperature": temperature,
-            "json_schema": json_schema,
+            "json_schema": json_schema, **_text_job(timeout, reasoning, context_window),
         }, deadline=deadline)
         try:
             final = self._poll(job, deadline=deadline, cancellation=cancellation, snapshot=True)
@@ -740,26 +759,30 @@ class ServiceClient:
 
     def chat_with_tools(
         self, messages: list[Message], registry: ToolRegistry, *, max_tokens: int = 512,
-        temperature: float = 0.7, max_rounds: int = 4,
+        temperature: float | None = None, max_rounds: int = 4,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive",
+        priority: str = "interactive", reasoning: Reasoning = "off",
+        context_window: int | None = None,
     ) -> TextResult:
         return self.stream_chat_with_tools(
             messages, registry, max_tokens=max_tokens,
             temperature=temperature, max_rounds=max_rounds,
             cancellation=cancellation, timeout=timeout, priority=priority,
+            reasoning=reasoning, context_window=context_window,
         )
 
     def stream_chat(
         self, messages: list[Message], *, max_tokens: int = 512,
-        temperature: float = 0.7, json_schema: dict[str, Any] | None = None,
+        temperature: float | None = None, json_schema: dict[str, Any] | None = None,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive",
+        priority: str = "interactive", reasoning: Reasoning = "off",
+        context_window: int | None = None,
     ) -> TextResult:
         """Deliver deltas via caller-thread callback, return explicit final outcome."""
         _cancellation(cancellation)
-        deadline = _deadline(timeout)
+        deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
+        options = _text_job(timeout, reasoning, context_window)
         session = self._request("POST", "/v1/sessions", payload={
             "tools": [],
         }, identity=True, deadline=deadline)
@@ -767,7 +790,8 @@ class ServiceClient:
         turn = _Turn(self, session_id, str(uuid4()), None, [], on_text, cancellation, deadline,
                      priority)
         try:
-            return turn.run(messages, max_tokens, temperature, json_schema=json_schema)
+            return turn.run(messages, max_tokens, temperature, json_schema=json_schema,
+                            options=options)
         except ServiceClientError as exc:
             turn.enrich_error(exc)
             raise
@@ -795,15 +819,17 @@ class ServiceClient:
 
     def stream_chat_with_tools(
         self, messages: list[Message], registry: ToolRegistry, *, max_tokens: int = 512,
-        temperature: float = 0.7, max_rounds: int = 4,
+        temperature: float | None = None, max_rounds: int = 4,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive",
+        priority: str = "interactive", reasoning: Reasoning = "off",
+        context_window: int | None = None,
     ) -> TextResult:
         _cancellation(cancellation)
         if max_rounds != 4:
             raise _failure("UNSUPPORTED_OPTION", "Service fixes tool turns at four rounds.")
-        deadline = _deadline(timeout)
+        deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
+        options = _text_job(timeout, reasoning, context_window)
         declarations = self._tool_declarations(registry)
         names = [tool["function"]["name"] for tool in declarations]
         session = self._request("POST", "/v1/sessions", payload={
@@ -814,7 +840,7 @@ class ServiceClient:
         turn = _Turn(self, session_id, turn_id, registry, names, on_text, cancellation, deadline,
                      priority)
         try:
-            return turn.run(messages, max_tokens, temperature)
+            return turn.run(messages, max_tokens, temperature, options=options)
         except ServiceClientError as exc:
             turn.enrich_error(exc)
             raise
@@ -1629,8 +1655,8 @@ class _Turn:
             self.send("tool.result", {"call_id": identifier, "result": result}, job=True)
 
     def run(
-        self, messages: list[Message], max_tokens: int, temperature: float,
-        *, json_schema: dict[str, Any] | None = None,
+        self, messages: list[Message], max_tokens: int, temperature: float | None,
+        *, json_schema: dict[str, Any] | None = None, options: dict[str, Any] | None = None,
     ) -> TextResult:
         url = self.client._url
         socket_url = ("wss" if url.startswith("https:") else "ws") + url[url.index(":"):]
@@ -1663,7 +1689,7 @@ class _Turn:
             "messages": messages, "max_tokens": max_tokens,
             "temperature": temperature, "streaming": True,
             "json_schema": json_schema,
-            "idempotency_key": self.turn,
+            "idempotency_key": self.turn, **(options or {}),
         }, deadline=self.deadline)
         with self.lock:
             if self.job is not None and self.job != submitted["job_id"]:

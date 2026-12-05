@@ -132,6 +132,8 @@ class ModelOrchestrator:
                     n_gpu_layers=(0 if pipeline.devices == ("cpu",) else
                                   int(pipeline.adapter_options.get("n_gpu_layers", 99))),
                     context=int(pipeline.workload_limits.get("context", 4096)),
+                    max_context=(int(pipeline.workload_limits["max_context"])
+                                 if "max_context" in pipeline.workload_limits else None),
                     provision_on_load=False,
                     main_gpu=(int(self.resolved.budget.device_id.split(":")[1])
                               if pipeline.peak_vram_gib else None),
@@ -411,6 +413,13 @@ class ModelOrchestrator:
                            for role, host in self._visual_hosts.items()}}
 
     # -- text --------------------------------------------------------------
+    #
+    # Every text call takes the same options for every model: ``reasoning``
+    # ("off" | "low" | "high"; models without reasoning ignore it),
+    # ``context_window`` (tokens the call needs; default the model's configured
+    # context, at most its ``max_context``) and ``temperature`` (``None`` = the
+    # model's sampling default for the reasoning mode; explicit values win).
+    # Reasoning text is never part of the returned or streamed text.
 
     @_admitted("agentic")
     def chat(
@@ -419,7 +428,9 @@ class ModelOrchestrator:
         *,
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> str:
         """One text completion. Loads the text model on first use."""
         return self.text.chat(
@@ -427,6 +438,8 @@ class ModelOrchestrator:
             json_schema=json_schema,
             max_tokens=max_tokens,
             temperature=temperature,
+            reasoning=reasoning,
+            context_window=context_window,
         )
 
     def stream_chat(
@@ -434,15 +447,18 @@ class ModelOrchestrator:
         messages: list[dict[str, str]],
         *,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: dict[str, Any] | None = None,
         should_stop: Callable[[], bool] | None = None,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> Iterator[str]:
         """Stream a text completion as deltas."""
         # A generator must own the lane during iteration, not just construction.
         # Exhaust/close it on the creating thread before another lane can run.
         with self.request("agentic"):
-            options = {"max_tokens": max_tokens, "temperature": temperature}
+            options = {"max_tokens": max_tokens, "temperature": temperature,
+                       "reasoning": reasoning, "context_window": context_window}
             if json_schema is not None:
                 options["json_schema"] = json_schema
             if should_stop is not None:
@@ -462,8 +478,10 @@ class ModelOrchestrator:
         registry: Any,
         *,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         max_rounds: int = 4,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Chat, letting the model call tools from ``registry`` mid-turn.
 
@@ -475,6 +493,8 @@ class ModelOrchestrator:
             max_tokens=max_tokens,
             temperature=temperature,
             max_rounds=max_rounds,
+            reasoning=reasoning,
+            context_window=context_window,
         )
 
     @_admitted("agentic")
@@ -484,10 +504,12 @@ class ModelOrchestrator:
         registry: Any,
         *,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         max_rounds: int = 4,
         on_text: Any = None,
         should_stop: Any = None,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Stream a chat turn, executing tool calls, reporting text as it arrives.
 
@@ -504,6 +526,8 @@ class ModelOrchestrator:
             max_rounds=max_rounds,
             on_text=on_text,
             should_stop=should_stop,
+            reasoning=reasoning,
+            context_window=context_window,
         )
 
     # -- speech ------------------------------------------------------------

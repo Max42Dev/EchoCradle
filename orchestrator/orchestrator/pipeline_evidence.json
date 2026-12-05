@@ -5,7 +5,7 @@
     "complete_stack_approvals": [],
     "models": {
         "qwen2.5-1.5b-instruct-q4km": {
-            "descriptor_sha256": "2756df3e3f58ab9b94cc8ca8ca1c4def21a756a88199c59d29cade4a834a5c96",
+            "descriptor_sha256": "f532671566f1d62e93e2094ae16bf0d86083d151b75274cb50b6520233265c07",
             "revision": "9eadc66189c7641e1ddd226b8267a9119b2ce2d4",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/raw/989aa7980e4cf806f80c7fef2b1adb7bc71aa306/LICENSE",
@@ -20,7 +20,7 @@
             "blockers": []
         },
         "qwen2.5-3b-instruct-q4km": {
-            "descriptor_sha256": "293ee2bfb8b56efe215392d5c95ac154c250a98553bafabc9fdf79047fcf98bf",
+            "descriptor_sha256": "478712dd1fc38df20a90894ca1162f502f39ae8150a18e02b575d8473506b9b7",
             "revision": "f302c64a2269a69fb27b2f9473b362f5bb8e78d8",
             "license_expression": "LicenseRef-Qwen-Research",
             "license_source": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/raw/aa8e72537993ba99e69dfaafa59ed015b17504d1/LICENSE",
@@ -37,7 +37,7 @@
             ]
         },
         "qwen2.5-7b-instruct-q4km": {
-            "descriptor_sha256": "2a1bc0bde99a4eebe1c83a50ff47908ad75e02398f178662ef8bf869e2f35566",
+            "descriptor_sha256": "646f6dbb5ed3da2ace5b8d2d22500d7d93fc2b09204fc66fe0d65f0d35615636",
             "revision": "8911e8a47f92bac19d6f5c64a2e2095bd2f7d031",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/a09a35458c702b33eeacc393d103063234e8bc28/LICENSE",
@@ -52,7 +52,7 @@
             "blockers": []
         },
         "qwen2.5-14b-instruct-q4km": {
-            "descriptor_sha256": "91e6234e9138e2b0c40c53ead2365bba92f329dcc2a6665d6cc2faea8bfa025c",
+            "descriptor_sha256": "f5bb58979590c70c124be1afff075fd2a9f32ef90182dff3babf103f4a844d5d",
             "revision": "05244aa5d871c661c80082a15d3bce44714d068d",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct/raw/cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8/LICENSE",
@@ -67,7 +67,7 @@
             "blockers": []
         },
         "granite-4.2-3b-q4km": {
-            "descriptor_sha256": "45d50f443bd48ae4f1d62aa386d9c1bd1f325f53f908324d4bff8954e50d2422",
+            "descriptor_sha256": "e63408b903f03e87fcdaec4eb368f289c33923a8796cad0ed0b86cd0aee9368d",
             "revision": "c40945d71cd90f249a56985e8155551a9188dc30",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/ibm-granite/granite-4.2-3b/raw/4e9c275e232f10211ec88644d106a1f6a1b60e06/README.md",
@@ -82,7 +82,7 @@
             "blockers": []
         },
         "granite-4.2-8b-q4km": {
-            "descriptor_sha256": "ffb9289bfbb455aebfe431681e881f86ff3434c4e29e11c21c87cb08ceb96285",
+            "descriptor_sha256": "6cf5687a5fcb07bba40ff2ba8f8631da235cf76f7b3682b0cc80cd614979491f",
             "revision": "93f3f6a8938ee922b784cf4e5b4203cd3428df8f",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/ibm-granite/granite-4.2-8b/raw/a7042144125ce5ae64f89610e8289647fc000b9a/README.md",
@@ -97,7 +97,7 @@
             "blockers": []
         },
         "k2-horizon-7b-q4km": {
-            "descriptor_sha256": "8224e414c023b475df1fba9de4e4e809e46c58d8c65d4fbd2266f39e085828c3",
+            "descriptor_sha256": "625d6188c02f44b0d17352ed37828932d77410d5af7ec2fe61d8d8dbc052b51a",
             "revision": "7a75dbda05e3d440351543131ff3f7fa5687e879",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/IFM/K2-Horizon-7B/raw/4622f94a6632384784471fd674d5b78f8d527798/README.md",
@@ -114,7 +114,7 @@
             ]
         },
         "qwen3-8b-q4km": {
-            "descriptor_sha256": "e22dd40812fe96c6b9d4500f88c177f6ce37a13a6f22f02c74566a51a5e20342",
+            "descriptor_sha256": "75a77c510ea285e16bbf4fc929b56690a0436098c18716b72f91f430428a4f6d",
             "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
             "license_expression": "Apache-2.0",
             "license_source": "https://huggingface.co/Qwen/Qwen3-8B/raw/b968826d9c46dd6066d109eabc6255188de91218/LICENSE",

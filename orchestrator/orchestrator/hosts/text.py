@@ -9,6 +9,14 @@ The host owns the server process lifecycle: it downloads the llama.cpp binary
 and the GGUF on demand, starts ``llama-server``, waits for ``/health``, and
 stops it on unload. Structured output uses ``response_format`` with a JSON
 schema, because LLM output is untrusted (Golden Rule 5).
+
+Every call names its reasoning mode and, optionally, the context window it
+needs (see :mod:`orchestrator.text_params`). The server runs one slot whose
+n_ctx only grows: a call needing more than the running n_ctx restarts the
+server with a larger power-of-two bucket (bounded by the model's
+``max_context``) once in-flight calls have finished. Reasoning text arrives in
+``reasoning_content`` and never reaches returned or streamed text; it is kept
+only in the tool-round history sent back to the model.
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -34,6 +42,16 @@ from orchestrator.hosts.base import HostError
 from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog, RuntimeDescriptor
 from orchestrator.store import InstalledModel
+from orchestrator.text_params import TextModelParams, context_bucket
+
+
+class ContextLimitError(HostError):
+    """A call asked for a larger context window than the model may use."""
+
+    def __init__(self, window: int, maximum: int) -> None:
+        super().__init__(f"context window {window} exceeds the model maximum {maximum}")
+        self.window = window
+        self.maximum = maximum
 
 
 class TextHost:
@@ -48,6 +66,7 @@ class TextHost:
         base_url: str | None = None,
         n_gpu_layers: int = 99,
         context: int = 4096,
+        max_context: int | None = None,
         startup_timeout_s: float = 180.0,
         binary_dir: Path | None = None,
         runtime: RuntimeDescriptor | None = None,
@@ -59,7 +78,12 @@ class TextHost:
         self.base_url = base_url.rstrip("/") if base_url else None
         self.port = port
         self.n_gpu_layers = n_gpu_layers
+        #: The window of a call that names none, and n_ctx at load.
+        self.default_context = context
+        #: n_ctx of the running server (grows on demand, reset on load).
         self.context = context
+        #: Optional external bound on the model's ``max_context`` (placement/memory).
+        self.context_bound = max_context
         self.startup_timeout_s = startup_timeout_s
         self.runtime = runtime if runtime is not None else RuntimeCatalog.default().get("llama.cpp")
         self.provision_on_load = provision_on_load
@@ -67,6 +91,11 @@ class TextHost:
         self.binary_dir = binary_dir or self.runtime.cache_dir(model_store_dir())
         self._process: subprocess.Popen | None = None
         self._model: InstalledModel | None = None
+        # In-flight calls hold a lease; a context restart waits for them to finish
+        # and blocks new ones until the server is healthy again.
+        self._lifecycle = threading.Condition()
+        self._active = 0
+        self._restarting = False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -78,6 +107,8 @@ class TextHost:
         if self._model and self._model.descriptor.id == model.descriptor.id:
             return
         self.unload()
+        _parse_params(model.descriptor.params)
+        self.context = self.default_context
         if self.base_url is None:
             try:
                 self._start_server(model)
@@ -88,6 +119,10 @@ class TextHost:
         self._model = model
 
     def unload(self) -> None:
+        self._stop_process()
+        self._model = None
+
+    def _stop_process(self) -> None:
         if self._process is not None:
             self._process.terminate()
             try:
@@ -96,7 +131,94 @@ class TextHost:
                 self._process.kill()
                 self._process.wait(timeout=5)
             self._process = None
-        self._model = None
+
+    # -- context window ----------------------------------------------------
+
+    @property
+    def max_context(self) -> int:
+        """Largest window a call may request: the model's ``max_context``, further
+        bounded by ``context_bound`` (placement), never below the default window."""
+        limit = self._params().max_context
+        if self.context_bound is not None:
+            limit = min(limit, self.context_bound)
+        return max(limit, self.default_context)
+
+    def context_window(self, requested: int | None) -> int:
+        """The window a call runs with; raises :class:`ContextLimitError` above the max."""
+        window = self.default_context if requested is None else requested
+        maximum = self.max_context
+        if window > maximum:
+            raise ContextLimitError(window, maximum)
+        return window
+
+    def ensure_context(self, window: int) -> None:
+        """Make the running server's n_ctx cover ``window``; it never shrinks.
+
+        A larger window restarts llama-server with the next power-of-two bucket
+        (clamped to :attr:`max_context`) after in-flight calls finish; calls that
+        arrive meanwhile wait. If the larger server cannot start, the previous
+        n_ctx is restored and a ``HostError`` raised. An external server
+        (``base_url``) manages its own context and is never restarted.
+        """
+        maximum = self.max_context
+        if window > maximum:
+            raise ContextLimitError(window, maximum)
+        with self._lifecycle:
+            if window <= self.context or self.base_url is not None:
+                return
+            model = self._model
+            if model is None:
+                raise HostError("no text model loaded")
+            target = context_bucket(window, self.context, maximum)
+            self._restarting = True
+            try:
+                while self._active:
+                    self._lifecycle.wait()
+                previous = self.context
+                self._stop_process()
+                self.context = target
+                try:
+                    self._start_server(model)
+                except Exception as exc:
+                    self._stop_process()
+                    self.context = previous
+                    try:
+                        self._start_server(model)
+                    except BaseException:
+                        self.unload()
+                        raise
+                    raise HostError(
+                        f"llama-server could not grow its context to {target}: {exc}"
+                    ) from exc
+                except BaseException:
+                    self.unload()
+                    raise
+            finally:
+                self._restarting = False
+                self._lifecycle.notify_all()
+
+    @contextmanager
+    def _lease(self) -> Iterator[None]:
+        """Hold the running server for one call (no context restart meanwhile)."""
+        with self._lifecycle:
+            while self._restarting:
+                self._lifecycle.wait()
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._lifecycle:
+                self._active -= 1
+                self._lifecycle.notify_all()
+
+    def _prepare(self, context_window: int | None) -> None:
+        self.ensure_context(self.context_window(context_window))
+
+    def _params(self) -> TextModelParams:
+        if self._model is None:
+            return TextModelParams(context=self.default_context,
+                                   max_context=self.default_context)
+        return _parse_params(self._model.descriptor.params)
 
     def __del__(self) -> None:
         """Safety net: never leave a llama-server holding VRAM."""
@@ -109,32 +231,30 @@ class TextHost:
 
     def _payload(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         max_tokens: int,
-        temperature: float,
+        temperature: float | None,
+        reasoning: str = "off",
         stream: bool = False,
     ) -> dict[str, Any]:
-        """Build a completion payload, honouring per-model parameters.
+        """Build a completion payload from the request and the model's params.
 
-        Reasoning models (Granite 4.2, Qwen3) spend their whole token budget on
-        hidden reasoning and return empty content unless thinking is disabled.
-        The catalog records ``enable_thinking: false`` for those models.
+        ``reasoning`` maps onto the model's declared control (template kwargs) and
+        picks its sampling set; an explicit ``temperature`` overrides the set's.
+        ``max_tokens`` bounds reasoning plus answer tokens together.
         """
+        params = self._params()
         payload: dict[str, Any] = {
             "model": self._model_name(),
             "messages": messages,
             "max_tokens": max_tokens,
-            "temperature": temperature,
+            **params.sampling(reasoning, temperature),
             "stream": stream,
         }
-        if self._model is not None:
-            params = self._model.descriptor.params
-            template_kwargs = dict(params.get("chat_template_kwargs", {}))
-            if params.get("enable_thinking") is False:
-                template_kwargs["enable_thinking"] = False
-            if template_kwargs:
-                payload["chat_template_kwargs"] = template_kwargs
+        template_kwargs = params.template_kwargs(reasoning)
+        if template_kwargs:
+            payload["chat_template_kwargs"] = template_kwargs
         return payload
 
     def chat(
@@ -143,21 +263,25 @@ class TextHost:
         *,
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> str:
-        """One non-streaming completion. Returns the assistant text."""
+        """One non-streaming completion. Returns the assistant text (no reasoning)."""
+        self._prepare(context_window)
         payload = self._payload(
-            messages, max_tokens=max_tokens, temperature=temperature
+            messages, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
         )
         if json_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": "response", "schema": json_schema, "strict": True},
             }
-        data = self._post("/v1/chat/completions", payload)
+        with self._lease():
+            data = self._post("/v1/chat/completions", payload)
         try:
-            return data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
+            return data["choices"][0]["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise HostError(f"unexpected completion payload: {data!r}") from exc
 
     def chat_with_tools(
@@ -166,23 +290,46 @@ class TextHost:
         registry: Any,
         *,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         max_rounds: int = 4,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Run a completion, executing any tool calls the model requests.
 
         Returns ``(final_text, calls)``. The loop is bounded by ``max_rounds``
-        so a model that keeps calling tools cannot spin forever.
+        so a model that keeps calling tools cannot spin forever. Assistant
+        tool-call messages go back to the model with their role, content,
+        tool calls and any ``reasoning_content``, so thinking survives across
+        tool rounds without ever reaching the returned text.
         """
+        self._prepare(context_window)
+        with self._lease():
+            return self._chat_with_tools(
+                messages, registry, max_tokens=max_tokens, temperature=temperature,
+                max_rounds=max_rounds, reasoning=reasoning,
+            )
+
+    def _chat_with_tools(
+        self,
+        messages: list[dict[str, str]],
+        registry: Any,
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        max_rounds: int,
+        reasoning: str,
+    ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
 
-        conversation = list(messages)
+        conversation: list[dict[str, Any]] = list(messages)
         calls: list[ToolCall] = []
         tools = registry.specs()
 
         for _ in range(max_rounds):
             payload = self._payload(
-                conversation, max_tokens=max_tokens, temperature=temperature
+                conversation, max_tokens=max_tokens, temperature=temperature,
+                reasoning=reasoning,
             )
             if tools:
                 payload["tools"] = tools
@@ -198,7 +345,9 @@ class TextHost:
             if not requested:
                 return message.get("content") or "", calls
 
-            conversation.append(message)
+            # Only chat-message fields go back; reasoning stays in the history only.
+            conversation.append({key: message[key] for key in (
+                "role", "content", "reasoning_content", "tool_calls") if key in message})
             for raw in requested:
                 function = raw.get("function") or {}
                 name = function.get("name", "")
@@ -218,7 +367,9 @@ class TextHost:
                 )
 
         # Out of rounds: ask once more without tools so we always get text.
-        payload = self._payload(conversation, max_tokens=max_tokens, temperature=temperature)
+        payload = self._payload(
+            conversation, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
+        )
         data = self._post("/v1/chat/completions", payload)
         try:
             return data["choices"][0]["message"].get("content") or "", calls
@@ -230,19 +381,32 @@ class TextHost:
         messages: list[dict[str, str]],
         *,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: dict[str, Any] | None = None,
         should_stop: Callable[[], bool] | None = None,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> Iterator[str]:
-        """Stream plain or schema-constrained text, with interruptible body reads."""
+        """Stream plain or schema-constrained text, with interruptible body reads.
+
+        Only answer ``content`` deltas are yielded; ``reasoning_content`` is dropped.
+        """
+        self._prepare(context_window)
         payload = self._payload(
-            messages, max_tokens=max_tokens, temperature=temperature, stream=True
+            messages, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
+            stream=True,
         )
         if json_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": "response", "schema": json_schema, "strict": True},
             }
+        with self._lease():
+            yield from self._stream_content(payload, should_stop)
+
+    def _stream_content(
+        self, payload: dict[str, Any], should_stop: Callable[[], bool] | None,
+    ) -> Iterator[str]:
         stream = (self._sse_chunks(payload, should_stop=should_stop)
                   if should_stop is not None else self._sse_chunks(payload))
         with closing(stream):
@@ -262,10 +426,12 @@ class TextHost:
         registry: Any,
         *,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         max_rounds: int = 4,
         on_text: Any = None,
         should_stop: Callable[[], bool] | None = None,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Stream a completion, executing tool calls, reporting text as it arrives.
 
@@ -283,10 +449,33 @@ class TextHost:
         Tool calls arrive as deltas too (``function.arguments`` is a partial
         string), so they are accumulated per index and executed once the round
         finishes. Returns ``(full_text, calls)``.
+
+        ``reasoning_content`` deltas never reach ``on_text`` or the returned
+        text; a tool round's reasoning is sent back with its assistant message.
         """
+        self._prepare(context_window)
+        with self._lease():
+            return self._stream_chat_with_tools(
+                messages, registry, max_tokens=max_tokens, temperature=temperature,
+                max_rounds=max_rounds, on_text=on_text, should_stop=should_stop,
+                reasoning=reasoning,
+            )
+
+    def _stream_chat_with_tools(
+        self,
+        messages: list[dict[str, str]],
+        registry: Any,
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        max_rounds: int,
+        on_text: Any,
+        should_stop: Callable[[], bool] | None,
+        reasoning: str,
+    ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
 
-        conversation = list(messages)
+        conversation: list[dict[str, Any]] = list(messages)
         calls: list[ToolCall] = []
         tools = registry.specs()
         full_text = ""
@@ -326,13 +515,15 @@ class TextHost:
             if stop_requested():
                 return full_text, calls
             payload = self._payload(
-                conversation, max_tokens=max_tokens, temperature=temperature, stream=True
+                conversation, max_tokens=max_tokens, temperature=temperature,
+                reasoning=reasoning, stream=True,
             )
             if tools:
                 payload["tools"] = tools
                 payload["tool_choice"] = "auto"
 
             text_parts: list[str] = []
+            thought_parts: list[str] = []
             tool_buf: dict[int, dict[str, str]] = {}
             with closing(chunks(payload)) as stream:
                 for chunk in stream:
@@ -347,6 +538,9 @@ class TextHost:
                         text_parts.append(content)
                         if on_text is not None:
                             on_text(content)
+                    thought = delta.get("reasoning_content")
+                    if isinstance(thought, str) and thought:
+                        thought_parts.append(thought)
                     for raw in delta.get("tool_calls") or []:
                         index = raw.get("index", 0)
                         slot = tool_buf.setdefault(
@@ -365,24 +559,27 @@ class TextHost:
             if stop_requested() or not tool_buf:
                 return full_text, calls
 
-            # Execute the round's tool calls, then let the model continue.
-            conversation.append(
-                {
-                    "role": "assistant",
-                    "content": text or None,
-                    "tool_calls": [
-                        {
-                            "id": tool_buf[i]["id"],
-                            "type": "function",
-                            "function": {
-                                "name": tool_buf[i]["name"],
-                                "arguments": tool_buf[i]["arguments"],
-                            },
-                        }
-                        for i in sorted(tool_buf)
-                    ],
-                }
-            )
+            # Execute the round's tool calls, then let the model continue. The
+            # round's reasoning goes back with it (llama-server round-trips
+            # reasoning_content into the template); it never joins the text.
+            assistant: dict[str, Any] = {
+                "role": "assistant",
+                "content": text or None,
+                "tool_calls": [
+                    {
+                        "id": tool_buf[i]["id"],
+                        "type": "function",
+                        "function": {
+                            "name": tool_buf[i]["name"],
+                            "arguments": tool_buf[i]["arguments"],
+                        },
+                    }
+                    for i in sorted(tool_buf)
+                ],
+            }
+            if thought_parts:
+                assistant["reasoning_content"] = "".join(thought_parts)
+            conversation.append(assistant)
             for index in sorted(tool_buf):
                 slot = tool_buf[index]
                 try:
@@ -408,7 +605,8 @@ class TextHost:
         if stop_requested():
             return full_text, calls
         payload = self._payload(
-            conversation, max_tokens=max_tokens, temperature=temperature, stream=True
+            conversation, max_tokens=max_tokens, temperature=temperature,
+            reasoning=reasoning, stream=True,
         )
         with closing(chunks(payload)) as stream:
             for chunk in stream:
@@ -507,11 +705,14 @@ class TextHost:
 
     def run(self, spec: dict[str, Any]) -> str:
         """Host contract entry point: ``spec`` carries ``messages``."""
+        temperature = spec.get("temperature")
         return self.chat(
             spec["messages"],
             json_schema=spec.get("json_schema"),
             max_tokens=int(spec.get("max_tokens", 512)),
-            temperature=float(spec.get("temperature", 0.7)),
+            temperature=float(temperature) if temperature is not None else None,
+            reasoning=str(spec.get("reasoning", "off")),
+            context_window=spec.get("context_window"),
         )
 
     # -- internals ---------------------------------------------------------
@@ -556,6 +757,12 @@ class TextHost:
             str(self.n_gpu_layers),
             "-c",
             str(self.context),
+            # One slot owns the whole n_ctx; auto (-1) would add slots sharing it.
+            "-np",
+            "1",
+            # Thinking always goes to reasoning_content, never into content.
+            "--reasoning-format",
+            "deepseek",
             "--host",
             "127.0.0.1",
             # --jinja enables the model's own chat template, which is required
@@ -622,6 +829,13 @@ class TextHost:
                 shutil.rmtree(self.binary_dir)
             staged.replace(self.binary_dir)
         return self.binary_dir / relative
+
+
+def _parse_params(params: dict[str, Any]) -> TextModelParams:
+    try:
+        return TextModelParams.parse(params)
+    except ValueError as exc:
+        raise HostError(f"invalid text model params: {exc}") from exc
 
 
 def _download(url: str, dest: Path) -> None:

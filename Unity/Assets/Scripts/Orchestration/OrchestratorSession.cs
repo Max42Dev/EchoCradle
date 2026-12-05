@@ -364,12 +364,12 @@ namespace EchoCradle.Orchestration
             }
         }
 
-        internal async Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float temperature,
-            int deadlineMs, Action<string> onDelta, CancellationToken token, OrchestratorPriority priority = OrchestratorPriority.Interactive)
+        internal async Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float? temperature,
+            int deadlineMs, Action<string> onDelta, CancellationToken token, OrchestratorPriority priority = OrchestratorPriority.Interactive,
+            OrchestratorReasoning reasoning = OrchestratorReasoning.Off, int? contextWindow = null)
         {
-            if (messages == null || messages.Count == 0 || messages.Count > 64 || maxTokens < 1 ||
-                maxTokens > 1536 || float.IsNaN(temperature) || float.IsInfinity(temperature) ||
-                temperature < 0 || temperature > 2 || deadlineMs < 1000 || deadlineMs > 120000)
+            if (messages == null || messages.Count == 0 || messages.Count > 64 ||
+                !OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow))
                 throw new OrchestratorException("INVALID_TEXT");
             foreach (JToken item in messages)
             {
@@ -404,13 +404,15 @@ namespace EchoCradle.Orchestration
                         _end = NewSignal();
                         _turnStop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
                     }
-                    JObject result = await _client.RunJobAsync(new JObject
+                    var spec = new JObject
                     {
                         ["kind"] = "text", ["priority"] = OrchestratorPriorities.Wire(priority),
                         ["session_id"] = _id, ["turn_id"] = _turn,
-                        ["messages"] = messages, ["max_tokens"] = maxTokens, ["temperature"] = temperature,
+                        ["messages"] = messages, ["max_tokens"] = maxTokens,
                         ["deadline_ms"] = remaining, ["streaming"] = true, ["idempotency_key"] = _turn
-                    }, token, id =>
+                    };
+                    OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow);
+                    JObject result = await _client.RunJobAsync(spec, token, id =>
                     {
                         lock (_sync)
                         {

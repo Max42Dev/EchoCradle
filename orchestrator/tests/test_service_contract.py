@@ -16,7 +16,7 @@ from orchestrator.service_protocol import (
     JSON_LIMIT, JobSpec, ServiceError, decode, decode_value, encode, session_spec,
 )
 from orchestrator.tools import ToolCall, ToolSpec
-from service_fakes import FakeTicket, facade
+from service_fakes import FakeTicket, context_window, facade
 
 
 DECLARATION = ToolSpec("lookup", "Local lookup", {
@@ -60,7 +60,8 @@ def test_inference_accepts_admitted_schema_roots(schema: dict, output: str) -> N
     service = runtime()
     service.loop = asyncio.new_event_loop()
     service.facade = facade(text=SimpleNamespace(loaded_model_id="offline",
-        _post=lambda *args: {"tokens": [1]}, stream_chat=lambda *args, **kwargs: iter([output]),
+        context_window=context_window, _post=lambda *args: {"tokens": [1]},
+        stream_chat=lambda *args, **kwargs: iter([output]),
     ))
     job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "json_schema": schema}))
     try:
@@ -204,7 +205,8 @@ def test_tool_records_preserve_real_host_order_and_model_ids() -> None:
         return "test", calls
 
     service.facade = facade(text=SimpleNamespace(
-        _post=lambda *args: {"tokens": [1]}, stream_chat_with_tools=chat,
+        context_window=context_window, _post=lambda *args: {"tokens": [1]},
+        stream_chat_with_tools=chat,
     ))
     try:
         result = service._infer(job)
