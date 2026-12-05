@@ -24,6 +24,7 @@ from orchestrator.probe import ProbeReport, probe
 from orchestrator.provisioning import ProvisioningCoordinator, ProvisioningFailed, asset_adapters
 from orchestrator.resolution import HardwareSnapshot, hardware_from_report, resolve_configuration
 from orchestrator.runtimes import RuntimeCatalog
+from orchestrator.scheduler import INTERACTIVE_ROLES
 from orchestrator.store import ModelStore
 from orchestrator.visual import VisualCancelled
 from orchestrator.visual_deployment import VISUAL_STAGES, VisualHost, visual_backend
@@ -199,8 +200,10 @@ class ModelOrchestrator:
                 report if report is not None else probe(samples=1))
             return value if isinstance(value, HardwareSnapshot) else hardware_from_report(value)
 
+        # Interactive models are evicted after idle visual workers: a player waits
+        # on their reload, nobody waits on a background worker's.
         self._admission = RuntimeAdmission(self.resolved, self.storage, self._hosts,
-                                           snapshot, self._load)
+                                           snapshot, self._load, retain=INTERACTIVE_ROLES)
         self._lifecycle = threading.RLock()
         self._stopped = False
 

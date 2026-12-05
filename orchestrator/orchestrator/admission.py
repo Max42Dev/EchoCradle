@@ -8,6 +8,7 @@ direct callers and raises instead of waiting when memory does not fit.
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Iterator
 
@@ -50,6 +51,9 @@ class Ticket:
         #: A preload loads only into free memory and never evicts another model.
         self.preloading = False
         self._released = False
+        #: True while this ticket's model load runs (only then may it be preempted).
+        self._load_running = False
+        self._preempted = False
 
     @property
     def released(self) -> bool:
@@ -57,6 +61,16 @@ class Ticket:
 
     def release(self) -> None:
         self.admission._release(self)
+
+    def preempt(self) -> bool:
+        """Abort this ticket's model load (the job has produced nothing yet).
+
+        Honoured only while the load runs and can be stopped (``should_stop`` set);
+        the load then raises ``AdmissionError("PREEMPTED")`` and leaves nothing
+        resident. Returns False otherwise: a job whose model is loaded is never
+        interrupted.
+        """
+        return self.admission._preempt(self)
 
 
 class RuntimeAdmission:
@@ -67,16 +81,20 @@ class RuntimeAdmission:
     resident share when loaded), the remaining workspace of every active job (a full
     peak while that job's model is still loading), and the workspace of every
     *resident* role in ``reserve``. Unknown residency is never credited.
-    Eviction unloads a loaded inactive model outside ``protected`` (roles outside
-    ``keep`` first, then oldest loaded first) and re-measures; nothing is evicted when
+    Eviction unloads a loaded inactive model outside ``protected`` that holds the
+    short resource (order: ``_victims``) and re-measures; nothing is evicted when
     even evicting every candidate could not make the request fit. Loading runs
     outside the admission lock with the role reserved, so a long model load never
     blocks other decisions.
+
+    ``retain``: roles evicted only after other idle models (interactive models: a
+    player waits on their reload, nobody waits on a background worker's).
     """
 
     def __init__(self, resolved: ResolvedConfiguration, storage: ManagedStorage,
                  hosts: dict[str, Any], snapshot: Callable[[], HardwareSnapshot],
-                 load: Callable[[str], None]) -> None:
+                 load: Callable[[str], None], *, retain: Iterable[str] = (),
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.resolved = resolved
         self.storage = storage
         self.hosts = hosts
@@ -91,6 +109,12 @@ class RuntimeAdmission:
         self._listeners: list[Callable[[], None]] = []
         #: Roles unloaded by eviction, in order (diagnostics and restore decisions).
         self.evictions: list[str] = []
+        self.retain = frozenset(retain)
+        self._clock = clock
+        #: Measured duration of each role's last successful load (its reload cost).
+        self.load_seconds: dict[str, float] = {}
+        #: When each role last finished a load or a job (least recently used first).
+        self._last_used: dict[str, float] = {}
 
     # -- observation ---------------------------------------------------------
 
@@ -122,7 +146,12 @@ class RuntimeAdmission:
         return {"loaded": [role for role in leases if role not in loading
                            and self.hosts[role].loaded_model_id is not None],
                 "loading": sorted(loading), "active": dict(self._active),
-                "evictions": list(self.evictions)}
+                "evictions": list(self.evictions), "load_seconds": dict(self.load_seconds)}
+
+    def pending_ram_gib(self) -> float:
+        """RAM that active jobs may still allocate (their remaining workspace)."""
+        with self._condition:
+            return sum(self._workspace(role)[1] for role in self._active)
 
     # -- internals (hold the condition) ---------------------------------------
 
@@ -192,25 +221,58 @@ class RuntimeAdmission:
                                      available_gib=round(available, 3),
                                      reserved_gib=round(reserved, 3))
 
+    def _share(self, other: str, resource: str) -> float:
+        """Optimistic estimate of what unloading ``other`` frees (peak if unmeasured)."""
+        pipeline = self.resolved.selections[other]
+        resident = (pipeline.resident_vram_gib if resource == "vram"
+                    else pipeline.resident_ram_gib)
+        peak = pipeline.peak_vram_gib if resource == "vram" else pipeline.peak_ram_gib
+        return float(resident if resident is not None else peak or 0)
+
+    def _reload_cost(self, other: str) -> float:
+        """Seconds to load ``other`` again: measured, else ~1 s per resident GiB."""
+        if other in self.load_seconds:
+            return self.load_seconds[other]
+        return self._share(other, "vram") + self._share(other, "ram")
+
     def _victims(self, role: str, protected: frozenset[str],
-                 keep: frozenset[str] = frozenset()) -> list[str]:
-        # Insertion order is load order: roles nobody waits for go first, then the
-        # oldest. A fresh snapshot after each unload decides whether more must go.
+                 keep: frozenset[str] = frozenset(), resource: str | None = None,
+                 shortfall: float = 0.0) -> list[str]:
+        """Idle models to unload for ``role``, best first (deterministic).
+
+        Only models holding the short ``resource`` qualify: unloading a CPU-only
+        model never frees VRAM (``None``: any idle model). Tiers: other idle models,
+        then ``retain`` roles, then ``keep`` roles (queued work needs them); a higher
+        tier is touched only when the lower tiers together cannot cover
+        ``shortfall``. Among those, a model that covers the shortfall alone goes first
+        (one reload instead of several), then the cheapest to reload, then the least
+        recently used, then load order. A fresh snapshot after each unload decides
+        whether more must go.
+        """
+        order = {other: index for index, other in enumerate(self._leases)}
         candidates = [other for other in self._leases
                       if other != role and other not in self._active
-                      and other not in protected and other not in self._loading]
-        return sorted(candidates, key=lambda other: other in keep)
+                      and other not in protected and other not in self._loading
+                      and (resource is None or self._share(other, resource) > 0)]
+
+        def tier(other: str) -> int:
+            return 2 if other in keep else 1 if other in self.retain else 0
+
+        pool = candidates
+        if resource is not None:
+            for limit in (0, 1):
+                lower = [other for other in candidates if tier(other) <= limit]
+                if lower and sum(self._share(o, resource) for o in lower) >= shortfall:
+                    pool = lower
+                    break
+        return sorted(pool, key=lambda other: (
+            resource is not None and self._share(other, resource) < shortfall,
+            tier(other), self._reload_cost(other),
+            self._last_used.get(other, -float("inf")), order[other]))
 
     def _frees(self, victims: list[str], resource: str) -> float:
         """Optimistic estimate of what evicting ``victims`` frees (peak if unmeasured)."""
-        total = 0.0
-        for other in victims:
-            pipeline = self.resolved.selections[other]
-            resident = (pipeline.resident_vram_gib if resource == "vram"
-                        else pipeline.resident_ram_gib)
-            peak = pipeline.peak_vram_gib if resource == "vram" else pipeline.peak_ram_gib
-            total += float(resident if resident is not None else peak or 0)
-        return total
+        return sum(self._share(other, resource) for other in victims)
 
     def _check_with_eviction(self, role: str, reserve: Iterable[str],
                              protected: frozenset[str],
@@ -223,9 +285,9 @@ class RuntimeAdmission:
             except AdmissionError as error:
                 if error.code != "INSUFFICIENT_RESOURCES":
                     raise
-                victims = self._victims(role, protected, keep)
-                if (not victims or error.required_gib
-                        > error.available_gib + self._frees(victims, error.resource)):
+                shortfall = error.required_gib - error.available_gib
+                victims = self._victims(role, protected, keep, error.resource, shortfall)
+                if not victims or shortfall > self._frees(victims, error.resource):
                     raise  # Hopeless now: never evict a model for nothing.
                 self._evict(victims[0])
                 evicted.append(victims[0])
@@ -236,7 +298,7 @@ class RuntimeAdmission:
         self._changed()
 
     def _evict_inactive(self, role: str, protected: frozenset[str] = frozenset()) -> str | None:
-        victims = self._victims(role, protected)
+        victims = self._victims(role, protected)  # Unknown resource: any idle model.
         if not victims:
             return None
         self._evict(victims[0])
@@ -251,7 +313,15 @@ class RuntimeAdmission:
             self._active[role] -= 1
             if not self._active[role]:
                 del self._active[role]
+            self._last_used[role] = self._clock()
             self._changed()
+
+    def _preempt(self, ticket: Ticket) -> bool:
+        with self._condition:
+            if ticket._released or not ticket._load_running or ticket.should_stop is None:
+                return False
+            ticket._preempted = True
+            return True
 
     def _ensure_loaded(self, ticket: Ticket) -> None:
         role = ticket.role
@@ -263,9 +333,12 @@ class RuntimeAdmission:
                     return
                 self._leases[role] = self.storage.lease(pipeline.asset_ids, kind="load")
                 self._loading.add(role)
+                ticket._load_running = True
+                began = self._clock()
             try:
-                if ticket.should_stop is not None:
-                    self._load(role, ticket.should_stop)
+                stop = ticket.should_stop
+                if stop is not None:
+                    self._load(role, lambda: ticket._preempted or stop())
                 else:
                     self._load(role)
             except MemoryError:
@@ -273,6 +346,7 @@ class RuntimeAdmission:
                 # up; retries are bounded by inactive residents.
                 with self._condition:
                     self._loading.discard(role)
+                    ticket._load_running = False
                     self._unload(role, force=True)
                     if ticket.preloading:
                         self._changed()
@@ -283,14 +357,24 @@ class RuntimeAdmission:
                         raise
                     ticket.evicted = (*ticket.evicted, victim)
                 continue
-            except BaseException:
+            except BaseException as exc:
                 with self._condition:
                     self._loading.discard(role)
+                    ticket._load_running = False
                     self._unload(role, force=True)
                     self._changed()
+                    preempted = ticket._preempted
+                if preempted and isinstance(exc, Exception):
+                    raise AdmissionError(role, code="PREEMPTED", resource="load") from exc
                 raise
             with self._condition:
                 self._loading.discard(role)
+                ticket._load_running = False
+                # A preemption that lost the race against the end of the load is void.
+                ticket._preempted = False
+                now = self._clock()
+                self.load_seconds[role] = round(now - began, 3)
+                self._last_used[role] = now
                 self._changed()
             return
 
