@@ -42,7 +42,7 @@ supported capabilities and is unavailable until the eligibility gate is cleared.
 
 Packaged text models now use immutable revision URLs, publisher SHA-256s and exact
 published sizes. Model/runtime downloads enforce supplied hashes and sizes before
-publication, including both b11471 archives. Artifact binding is implemented, but
+publication, including both b13007 archives. Artifact binding is implemented, but
 native license/notice closure, speech provenance/runtime provisioning and measured
 resource profiles remain incomplete; no default stack is cleared for inference.
 

@@ -57,8 +57,8 @@ Configuration is trusted local operator input, never a job field or model output
 Overrides replace the complete file and require a service restart.
 
 The default native runtime is pinned in `orchestrator/runtimes.json` to llama.cpp
-`b11471`, variant `win-cuda-12.4-x64`. Unified startup publishes executable and DLLs
-to `models/runtime-llama.cpp-b11471-win-cuda-12.4-x64/`; it passes this managed path
+`b13007`, variant `win-cuda-12.4-x64`. Unified startup publishes executable and DLLs
+to `models/runtime-llama.cpp-b13007-win-cuda-12.4-x64/`; it passes this managed path
 to the text host instead of the host's direct-call version/variant lookup.
 Old flat version directories are not automatically adopted. Missing deployments
 are queued only after eligible resolution, on startup or demand as configured.

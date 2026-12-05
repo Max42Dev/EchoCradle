@@ -131,16 +131,19 @@ the RAM that the split needs. `TextHost` gets the same budget
 `--fit off --n-cpu-moe N` and `--override-tensor <pattern>=CPU` for the
 host-only tensors. It uses `--load-mode none` only when everything is on the
 GPU; otherwise it keeps the default mmap, which lazily read host tables need.
-These flags were verified against b11471.
+These flags were verified against b11471 and are unchanged in b13007.
 
 Both CPU and CUDA variants currently provision **the same** two archives:
 
-| b11471 artifact | GitHub asset ID | Observed bytes |
+| b13007 artifact | GitHub asset ID | Observed bytes |
 |---|---:|---:|
-| `llama-b11471-bin-win-cuda-12.4-x64.zip` | 618709307 | 264520331 |
-| `cudart-llama-bin-win-cuda-12.4-x64.zip` | 618706186 | 391443627 |
+| `llama-b13007-bin-win-cuda-12.4-x64.zip` | 836640705 | 375814085 |
+| `cudart-llama-bin-win-cuda-12.4-x64.zip` | 836635920 | 391443627 |
 
-The Git tag resolves to **`42b021b4dc42be573f1e1463528532fc8294c650`**.
+The Git tag resolves to **`8f50b1db9a53059029f35bb6ae0084c01cee7b0b`** (2026-12-05;
+Qwen4 support and its MTP fixes). The cudart archive is byte-identical to the one
+audited for b11471, so its component findings carry over; the llama.cpp/LLVM
+OpenMP closure findings were carried over from the b11471 audit, not re-derived.
 Both archive API entries publish SHA-256 values (recorded verbatim in JSON),
 and both anonymous HEADs returned 200. Those are publisher hashes, not locally
 verified payloads. No download was performed to independently hash archives.
@@ -180,7 +183,7 @@ a supplied size/digest mismatch rejects the download and removes its partial fil
 Exact byte counts, not rounded `size_gb` estimates, drive download accounting.
 
 `runtimes.json` supplies aligned `archive_sha256` and `archive_size_bytes` for both
-b11471 ZIPs. `RuntimeAssets` passes each pair to the same verifying downloader and
+b13007 ZIPs. `RuntimeAssets` passes each pair to the same verifying downloader and
 publishes the managed runtime only after both archives and required executable
 checks succeed. Optional installed-size metadata is also enforced when supplied.
 Speech descriptors carry published sizes and available hashes, but several older
@@ -258,8 +261,8 @@ configured TTS entry is a demonstrated non-eSpeak route.
   `https://huggingface.co/api/models/{owner}/{repo}/tree/{sha}`. Recorded
   `lfs.oid` values are published SHA-256s; no weight body was fetched.
 - GitHub runtime lookup:
-  [b11471 release](https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b11471)
-  and [tag ref](https://api.github.com/repos/ggml-org/llama.cpp/git/ref/tags/b11471).
+  [b13007 release](https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13007)
+  and [tag ref](https://api.github.com/repos/ggml-org/llama.cpp/git/ref/tags/b13007).
 - Speech artifact lookup:
   [ASR release](https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/asr-models),
   [TTS release](https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models),

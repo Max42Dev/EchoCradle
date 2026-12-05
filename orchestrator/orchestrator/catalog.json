@@ -159,7 +159,7 @@
                     "tool_call_format": "json"
                 }
             },
-            "notes": "Optional Tier 2 alternative to Granite. Official IFM GGUF; requires llama.cpp b11471 or newer. Resource budgets and quality are provisional; context is bounded rather than the native 512K."
+            "notes": "Optional Tier 2 alternative to Granite. Official IFM GGUF; requires llama.cpp b11471 or newer (pinned b13007). Resource budgets and quality are provisional; context is bounded rather than the native 512K."
         },
         {
             "id": "qwen3-8b-q4km",

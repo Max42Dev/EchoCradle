@@ -80,7 +80,7 @@ class PlacementPlan:
         return f"hybrid: {self.cpu_moe_layers}/{self.moe_layers} MoE layers' experts in RAM"
 
     def server_args(self) -> list[str]:
-        """llama-server flags for this split (verified against llama.cpp b11471).
+        """llama-server flags for this split (verified against llama.cpp b11471 and b13007).
 
         ``--fit off``: the split is computed here from the resolved budget, which
         admission has already reserved; llama.cpp's own fitting would re-derive it

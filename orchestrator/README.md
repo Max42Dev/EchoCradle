@@ -89,7 +89,7 @@ or proof that old extracted caches match publisher archives.
 Unified startup publishes owned runtime binaries under
 `models/runtime-<runtime-id>-<version>-<variant>/`. The direct text host's default
 lookup is `models/<runtime-id>/<version>/<variant>/`; unified startup passes its
-managed path explicitly. Existing flat `models/llama.cpp/b11471/` caches are not
+managed path explicitly. Existing flat `models/llama.cpp/<build>/` caches are not
 automatically adopted. After eligible resolution, missing deployments including
 companion DLL archives are staged and verified before publication.
 
