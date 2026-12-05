@@ -797,8 +797,10 @@ class TextHost:
             return ["--load-mode", "none"]
         if self.vram_budget_gib is None:
             raise HostError("Placement-aware text model needs the resolved VRAM budget")
-        # Same pure split the resolver costed and admission reserved.
-        plan = self.placement.plan(self.vram_budget_gib)
+        # Same pure split the resolver costed and admission reserved; a context
+        # grown past the default keeps the budget and moves more experts to RAM.
+        plan = self.placement.plan(self.vram_budget_gib,
+                                   max(0, self.context - self.default_context))
         if not plan.fits_vram:
             raise HostError(f"Text model needs {plan.vram_gib:.2f} GiB VRAM even with every "
                             f"expert in RAM; budget is {self.vram_budget_gib:.2f} GiB")

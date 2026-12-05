@@ -271,3 +271,14 @@ def test_orchestrator_hands_the_resolved_budget_to_the_text_host(tmp_path,
     finally:
         instance.stop()
         store.close()
+
+
+def test_larger_context_keeps_the_budget_and_moves_more_experts_to_ram() -> None:
+    profile = TextPlacement(gpu_base_vram_gib=4.0, moe_layers=10, expert_gib_per_layer=1.0,
+                            host_ram_gib=1.0, kv_gib_per_1k_tokens=0.25)
+    default = profile.plan(10.0)
+    grown = profile.plan(10.0, extra_context_tokens=8192)
+    assert default.cpu_moe_layers == 4 and default.vram_gib == 10.0
+    assert grown.cpu_moe_layers == 6 and grown.vram_gib == 10.0
+    assert grown.ram_gib == default.ram_gib + 2.0
+    assert TextPlacement.from_dict(profile.to_dict()) == profile
