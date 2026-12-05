@@ -1461,11 +1461,15 @@ class _Runtime:
             except ImageInputError as exc:
                 raise ServiceError("VISION_UNSUPPORTED", "The agentic model cannot see "
                                    "images.") from exc
+            # A reasoning call's thinking allowance comes on top of max_tokens (the
+            # answer's budget), so prompt, thinking and answer must all fit.
+            allowance = host.reasoning_allowance(spec.reasoning)
             tokens = host._post("/tokenize", {"content": serialized}).get("tokens")
-            if (not isinstance(tokens, list)
-                    or len(tokens) + image_tokens + spec.max_tokens + 256 > window):
-                raise ServiceError("CONTEXT_LIMIT", f"Prompt and output exceed the "
-                                   f"{window}-token context window.")
+            if (not isinstance(tokens, list) or len(tokens) + image_tokens + allowance
+                    + spec.max_tokens + 256 > window):
+                raise ServiceError("CONTEXT_LIMIT", f"Prompt, reasoning allowance "
+                                   f"({allowance}) and output exceed the {window}-token "
+                                   f"context window.")
             options = {"max_tokens": spec.max_tokens, "temperature": spec.temperature,
                        "reasoning": spec.reasoning, "context_window": window}
             if spec.json_schema is not None:

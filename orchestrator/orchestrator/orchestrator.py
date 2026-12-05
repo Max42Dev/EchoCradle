@@ -422,7 +422,9 @@ class ModelOrchestrator:
     # -- text --------------------------------------------------------------
     #
     # Every text call takes the same options for every model: ``reasoning``
-    # ("off" | "low" | "high"; models without reasoning ignore it),
+    # ("off" | "low" | "high"; ``None`` = the model's catalog default; models
+    # without reasoning ignore it; thinking gets its own allowance on top of
+    # ``max_tokens``),
     # ``context_window`` (tokens the call needs; default the model's configured
     # context, at most its ``max_context``) and ``temperature`` (``None`` = the
     # model's sampling default for the reasoning mode; explicit values win).
@@ -436,7 +438,7 @@ class ModelOrchestrator:
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 512,
         temperature: float | None = None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> str:
         """One text completion. Loads the text model on first use."""
@@ -457,7 +459,7 @@ class ModelOrchestrator:
         temperature: float | None = None,
         json_schema: dict[str, Any] | None = None,
         should_stop: Callable[[], bool] | None = None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> Iterator[str]:
         """Stream a text completion as deltas."""
@@ -487,7 +489,7 @@ class ModelOrchestrator:
         max_tokens: int = 512,
         temperature: float | None = None,
         max_rounds: int = 4,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Chat, letting the model call tools from ``registry`` mid-turn.
@@ -515,7 +517,7 @@ class ModelOrchestrator:
         max_rounds: int = 4,
         on_text: Any = None,
         should_stop: Any = None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Stream a chat turn, executing tool calls, reporting text as it arrives.

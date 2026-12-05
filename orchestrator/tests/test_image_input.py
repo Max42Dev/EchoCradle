@@ -30,7 +30,7 @@ from orchestrator.service import ServiceConfig, _Artifact, _Job, _Runtime
 from orchestrator.service_protocol import BatchSpec, JobSpec, ServiceError
 from orchestrator.store import InstalledModel
 from orchestrator.tools import ToolRegistry, ToolSpec
-from service_fakes import context_window, facade
+from service_fakes import context_window, facade, reasoning_allowance
 
 QWEN4 = "qwen4-35b-a3b-ud-q4kxl"
 
@@ -450,7 +450,8 @@ def budget_host(tokens: int, seen: list) -> SimpleNamespace:
         return "a red square", []
 
     return SimpleNamespace(
-        context_window=context_window, stream_chat_with_tools=chat,
+        context_window=context_window, reasoning_allowance=reasoning_allowance,
+        stream_chat_with_tools=chat,
         _post=lambda path, payload: seen.append(payload) or {"tokens": [0] * tokens},
         image_tokens=lambda images: sum(1000 for _ in images))
 

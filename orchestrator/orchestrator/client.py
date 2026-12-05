@@ -108,12 +108,14 @@ def _deadline(timeout: float, limit: int = 120) -> float:
     return time.monotonic() + timeout
 
 
-def _text_job(timeout: float, reasoning: str, context_window: int | None) -> dict[str, Any]:
+def _text_job(timeout: float, reasoning: Reasoning | None,
+              context_window: int | None) -> dict[str, Any]:
     """Shared text-call fields: the job's run-time bound follows the caller timeout
-    (long reasoning calls may take up to ``TEXT_DEADLINE_LIMIT_MS``)."""
-    spec: dict[str, Any] = {
-        "deadline_ms": max(1000, int(timeout * 1000)), "reasoning": reasoning,
-    }
+    (long reasoning calls may take up to ``TEXT_DEADLINE_LIMIT_MS``); ``reasoning``
+    ``None`` is left out so the service uses the model's default mode."""
+    spec: dict[str, Any] = {"deadline_ms": max(1000, int(timeout * 1000))}
+    if reasoning is not None:
+        spec["reasoning"] = reasoning
     if context_window is not None:
         spec["context_window"] = context_window
     return spec
@@ -712,7 +714,7 @@ class ServiceClient:
         self, messages: list[Message], *, max_tokens: int = 512,
         temperature: float | None = None, json_schema: dict[str, Any] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         """One text job. ``reasoning`` and ``context_window`` work for every model
@@ -812,7 +814,7 @@ class ServiceClient:
         self, messages: list[Message], registry: ToolRegistry, *, max_tokens: int = 512,
         temperature: float | None = None, max_rounds: int = 4,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         return self.stream_chat_with_tools(
@@ -827,7 +829,7 @@ class ServiceClient:
         temperature: float | None = None, json_schema: dict[str, Any] | None = None,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         """Deliver deltas via caller-thread callback, return explicit final outcome."""
@@ -873,7 +875,7 @@ class ServiceClient:
         temperature: float | None = None, max_rounds: int = 4,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         _cancellation(cancellation)

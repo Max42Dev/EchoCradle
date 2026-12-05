@@ -39,7 +39,7 @@ class Conversation:
         *,
         max_tokens: int = 512,
         temperature: float | None = None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> None:
         self.orchestrator = orchestrator

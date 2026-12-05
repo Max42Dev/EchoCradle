@@ -313,12 +313,23 @@ complete-stack eligibility or player acceptance evidence.
   can suppress calls. Splitting extraction/persona was a historical finding;
   the current interview uses one call with short prompts and field meanings — see
   [`experiments/llm-runtimes/introduction-test-tts-sst/README.md`](../experiments/llm-runtimes/introduction-test-tts-sst/README.md).
-- **Reasoning is opt-in per call.** `reasoning` defaults to `off`; `low`/`high`
-  spend `max_tokens` on hidden thinking first, so give them a large output budget
-  and context window. Each catalog text model declares `reasoning.control`
-  (`reasoning_effort`, `enable_thinking` or `none`), optional `sampling.off/on`
-  sets, a default `context` and a `max_context` (see `orchestrator/text_params.py`).
-  `max_context` values are conservative estimates, not measured memory budgets.
+- **Reasoning defaults per model.** A call without `reasoning` (or `null`) uses the
+  model's catalog `reasoning.default`: `low` for the Qwen reasoning models
+  (Qwen4-35B-A3B, Qwen3-8B), `off` elsewhere; an explicit `off` always disables
+  thinking. `max_tokens` is the answer's budget: a thinking call gets a per-mode
+  allowance on top (`low` 2048, `high` 8192 tokens) and llama-server ends thinking
+  there (per-request `reasoning_budget_tokens`), so thinking never leaves the answer
+  empty. The service's context check counts the allowance, so a `high` call needs a
+  window with room for it. Each catalog text model declares `reasoning.control`
+  (`reasoning_effort`, `enable_thinking` or `none`) and `reasoning.default`, optional
+  `sampling.off/on` sets, a default `context` and a `max_context` (see
+  `orchestrator/text_params.py`). `max_context` values are conservative estimates,
+  not measured memory budgets.
+- **Images in, text out.** Only a text model whose catalog entry ships an `mmproj`
+  sees images (service capability `kinds.text.vision`); others fail with
+  `VISION_UNSUPPORTED`. User messages may carry PNG/JPEG parts (uploaded artifacts or
+  earlier `image` jobs) and tool results may return images; see
+  `orchestrator/images.py` and exp. 0117.
 - **Bounded service, not the full Unity design.** PCM uses REST artifacts; there
   are no binary WebSocket credits, server history/delivery reconciliation,
   or automatic visual provisioning. The shipped Unity client uses the bounded REST/JSON transport;

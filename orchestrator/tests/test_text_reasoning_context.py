@@ -26,7 +26,7 @@ from orchestrator.service_protocol import MAX_TOKENS_LIMIT, JobSpec, ServiceErro
 from orchestrator.store import InstalledModel
 from orchestrator.text_params import DEFAULT_TEMPERATURE, TextModelParams, context_bucket
 from orchestrator.tools import ToolRegistry, ToolSpec
-from service_fakes import context_window, facade
+from service_fakes import context_window, facade, reasoning_allowance
 
 #: The ready-to-paste shape for a reasoning_effort model (Qwen4-35B-A3B card values).
 QWEN4_PARAMS = {
@@ -46,9 +46,10 @@ TEXT = {"kind": "text", "priority": "interactive", "text": "hi"}
 # -- protocol --------------------------------------------------------------
 
 
-def test_text_jobs_default_to_no_reasoning_and_model_defaults() -> None:
+def test_text_jobs_default_to_the_model_defaults() -> None:
     spec = JobSpec.parse(dict(TEXT))
-    assert (spec.reasoning, spec.context_window, spec.temperature) == ("off", None, None)
+    assert (spec.reasoning, spec.context_window, spec.temperature) == (None, None, None)
+    assert JobSpec.parse({**TEXT, "reasoning": None}).reasoning is None
 
 
 @pytest.mark.parametrize("reasoning", ["off", "low", "high"])
@@ -57,7 +58,7 @@ def test_reasoning_modes_are_accepted(reasoning: str) -> None:
 
 
 @pytest.mark.parametrize("fields", [
-    {"reasoning": "xhigh"}, {"reasoning": True}, {"reasoning": None},
+    {"reasoning": "xhigh"}, {"reasoning": True}, {"reasoning": ""},
     {"context_window": 511}, {"context_window": (1 << 20) + 1}, {"context_window": 8192.0},
     {"context_window": True}, {"max_tokens": MAX_TOKENS_LIMIT + 1}, {"temperature": "0.7"},
     {"deadline_ms": 600_001},
@@ -214,6 +215,64 @@ def test_missing_on_set_falls_back_to_off_set() -> None:
     assert (payload["temperature"], payload["top_k"]) == (0.5, 40)
 
 
+# -- default mode and thinking allowance ----------------------------------------
+
+
+def test_catalog_reasoning_defaults() -> None:
+    defaults = {model.id: TextModelParams.parse(model.params).reasoning_default
+                for model in Catalog.default().by_modality(Modality.TEXT)}
+    low = {"qwen4-35b-a3b-ud-q4kxl", "qwen3-8b-q4km"}
+    assert {i for i, mode in defaults.items() if mode == "low"} == low
+    assert all(mode == "off" for i, mode in defaults.items() if i not in low)
+
+
+@pytest.mark.parametrize("reasoning", [
+    {"control": "none", "default": "low"},
+    {"control": "reasoning_effort", "default": "xhigh"},
+    {"control": "enable_thinking", "default": None},
+    {"control": "enable_thinking", "default": "low", "budget": 10},
+])
+def test_malformed_reasoning_defaults_are_rejected(reasoning: dict) -> None:
+    with pytest.raises(ValueError):
+        TextModelParams.parse({"reasoning": reasoning})
+
+
+def test_omitted_reasoning_uses_the_model_default() -> None:
+    params = {**QWEN4_PARAMS, "reasoning": {"control": "reasoning_effort", "default": "low"}}
+    payload = _host(params)._payload([], max_tokens=64, temperature=None, reasoning=None)
+    assert payload["chat_template_kwargs"] == {"reasoning_effort": "low",
+                                               "enable_thinking": True}
+    assert payload["max_tokens"] == 64 + 2048 and payload["reasoning_budget_tokens"] == 2048
+    assert payload["top_p"] == QWEN4_PARAMS["sampling"]["on"]["top_p"]
+
+
+def test_explicit_off_beats_the_model_default() -> None:
+    params = {**QWEN4_PARAMS, "reasoning": {"control": "reasoning_effort", "default": "low"}}
+    payload = _host(params)._payload([], max_tokens=64, temperature=None, reasoning="off")
+    assert payload["chat_template_kwargs"] == {"reasoning_effort": "off",
+                                               "enable_thinking": False}
+    assert payload["max_tokens"] == 64 and "reasoning_budget_tokens" not in payload
+
+
+def test_high_gets_the_largest_allowance() -> None:
+    payload = _host(QWEN4_PARAMS)._payload([], max_tokens=64, temperature=None,
+                                           reasoning="high")
+    assert payload["max_tokens"] == 64 + 8192 and payload["reasoning_budget_tokens"] == 8192
+
+
+def test_models_without_reasoning_get_no_allowance() -> None:
+    host = _host(Catalog.default().get("qwen2.5-7b-instruct-q4km").params)
+    payload = host._payload([], max_tokens=64, temperature=None, reasoning="high")
+    assert payload["max_tokens"] == 64 and "reasoning_budget_tokens" not in payload
+    assert host.reasoning_allowance("high") == 0
+
+
+def test_default_off_models_think_only_when_asked() -> None:
+    host = _host(Catalog.default().get("k2-horizon-7b-q4km").params)
+    assert host.reasoning_allowance(None) == 0
+    assert host.reasoning_allowance("low") == 2048
+
+
 # -- service context budget ----------------------------------------------------
 
 
@@ -235,7 +294,8 @@ def _budget_host(tokens: int, seen: list[dict]) -> SimpleNamespace:
         seen.append(kwargs)
         yield '"ok"'
 
-    return SimpleNamespace(context_window=context_window, stream_chat=stream_chat,
+    return SimpleNamespace(context_window=context_window,
+                           reasoning_allowance=reasoning_allowance, stream_chat=stream_chat,
                            _post=lambda *args: {"tokens": [0] * tokens})
 
 
@@ -243,11 +303,28 @@ def test_budget_uses_the_default_window() -> None:
     seen: list[dict] = []
     runtime = _schema_runtime(_budget_host(4096 - 512 - 256, seen))
     assert runtime._infer(_job())["text"] == '"ok"'
-    assert seen[0]["context_window"] == 4096 and seen[0]["reasoning"] == "off"
+    assert seen[0]["context_window"] == 4096 and seen[0]["reasoning"] is None
     with pytest.raises(ServiceError) as caught:
         _schema_runtime(_budget_host(4096 - 512 - 255, [])).\
             _infer(_job())
     assert caught.value.code == "CONTEXT_LIMIT"
+
+
+@pytest.mark.parametrize("tokens, fits", [(4096 - 512 - 256 - 2048, True),
+                                          (4096 - 512 - 256 - 2047, False)])
+def test_budget_counts_the_reasoning_allowance(tokens: int, fits: bool) -> None:
+    seen: list[dict] = []
+    host = _budget_host(tokens, seen)
+    host.reasoning_allowance = lambda reasoning: 2048 if reasoning != "off" else 0
+    if fits:
+        assert _schema_runtime(host)._infer(_job())["text"] == '"ok"'
+        assert seen[0]["reasoning"] is None and seen[0]["max_tokens"] == 512
+        return
+    with pytest.raises(ServiceError) as caught:
+        _schema_runtime(host)._infer(_job())
+    assert caught.value.code == "CONTEXT_LIMIT" and "2048" in caught.value.message
+    # An explicit off has no allowance, so the same prompt fits.
+    assert _schema_runtime(host)._infer(_job(reasoning="off"))["text"] == '"ok"'
 
 
 def test_budget_uses_the_requested_window_and_forwards_options() -> None:
@@ -281,7 +358,8 @@ def test_tool_path_forwards_reasoning_and_window() -> None:
         return "answer", []
 
     service.facade = facade(text=SimpleNamespace(
-        context_window=context_window, _post=lambda *args: {"tokens": [1]},
+        context_window=context_window, reasoning_allowance=reasoning_allowance,
+        _post=lambda *args: {"tokens": [1]},
         stream_chat_with_tools=chat,
     ))
     job = _Job(str(uuid4()), JobSpec.parse({**TEXT, "reasoning": "low",
@@ -555,7 +633,9 @@ def test_client_sends_reasoning_window_and_long_deadline() -> None:
     assert submitted[0]["deadline_ms"] == 600_000
     assert submitted[0]["temperature"] is None
     client.chat([{"role": "user", "content": "hi"}])
-    assert "context_window" not in submitted[1] and submitted[1]["reasoning"] == "off"
+    assert "context_window" not in submitted[1] and "reasoning" not in submitted[1]
+    client.chat([{"role": "user", "content": "hi"}], reasoning="off")
+    assert submitted[2]["reasoning"] == "off"
     JobSpec.parse({**submitted[0], "priority": "interactive"})
 
 

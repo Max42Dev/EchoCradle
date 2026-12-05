@@ -27,7 +27,8 @@
                 "context": 4096,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Tier 0 default. Runs on CPU. Good enough for short structured replies."
@@ -52,7 +53,8 @@
                 "context": 4096,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Local operational choice. Qwen Research License grants non-commercial use; commercial use requires separate permission. Not cleared for distribution."
@@ -77,7 +79,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Tier 2 default. The usual dialogue sweet spot."
@@ -102,7 +105,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "off"
                 }
             },
             "notes": "Tier 1. Native tool calling, but no agentic RL block. Reasoning model: reasoning=off (the default) disables thinking; low/high need a large max_tokens budget."
@@ -127,7 +131,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "off"
                 }
             },
             "notes": "Tier 2 default. Agentic-RL trained; best 8B for tool use. Reasoning model: reasoning=off (the default) disables thinking; low/high need a large max_tokens budget."
@@ -152,7 +157,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "off"
                 },
                 "chat_template_kwargs": {
                     "tool_presentation_format": "json",
@@ -181,7 +187,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "low"
                 },
                 "sampling": {
                     "off": {
@@ -220,7 +227,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Tier 3. Good prose, but a 2024 model with weak tool-calling post-training; prefer Granite 4.2-8B for agentic work."
@@ -544,7 +552,8 @@
                     "max_image_tokens": 2048
                 },
                 "reasoning": {
-                    "control": "reasoning_effort"
+                    "control": "reasoning_effort",
+                    "default": "low"
                 },
                 "sampling": {
                     "off": {

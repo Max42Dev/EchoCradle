@@ -128,6 +128,10 @@ class TextHost:
         """True when the loaded model sees images (its catalog entry ships an mmproj)."""
         return self._model is not None and _sees_images(self._model)
 
+    def reasoning_allowance(self, reasoning: str | None) -> int:
+        """Thinking tokens a call with ``reasoning`` gets on top of its ``max_tokens``."""
+        return self._params().reasoning_allowance(reasoning)
+
     def image_tokens(self, images: list[ImageInput]) -> int:
         """Conservative prompt tokens of ``images`` (``/tokenize`` does not count them)."""
         vision = self._params().vision
@@ -284,24 +288,31 @@ class TextHost:
         *,
         max_tokens: int,
         temperature: float | None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         stream: bool = False,
     ) -> dict[str, Any]:
         """Build a completion payload from the request and the model's params.
 
-        ``reasoning`` maps onto the model's declared control (template kwargs) and
-        picks its sampling set; an explicit ``temperature`` overrides the set's.
-        ``max_tokens`` bounds reasoning plus answer tokens together.
+        ``reasoning`` (``None`` = the model's default mode) maps onto the model's
+        declared control (template kwargs) and picks its sampling set; an explicit
+        ``temperature`` overrides the set's. ``max_tokens`` is the answer's budget:
+        a reasoning call gets its mode's thinking allowance on top, and
+        llama-server ends thinking once the allowance is spent
+        (``reasoning_budget_tokens``), so thinking never leaves the answer empty.
         """
         params = self._params()
+        mode = params.mode(reasoning)
+        allowance = params.reasoning_allowance(mode)
         payload: dict[str, Any] = {
             "model": self._model_name(),
             "messages": messages,
-            "max_tokens": max_tokens,
-            **params.sampling(reasoning, temperature),
+            "max_tokens": max_tokens + allowance,
+            **params.sampling(mode, temperature),
             "stream": stream,
         }
-        template_kwargs = params.template_kwargs(reasoning)
+        if allowance:
+            payload["reasoning_budget_tokens"] = allowance
+        template_kwargs = params.template_kwargs(mode)
         if template_kwargs:
             payload["chat_template_kwargs"] = template_kwargs
         return payload
@@ -313,7 +324,7 @@ class TextHost:
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 512,
         temperature: float | None = None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> str:
         """One non-streaming completion. Returns the assistant text (no reasoning)."""
@@ -342,7 +353,7 @@ class TextHost:
         max_tokens: int = 512,
         temperature: float | None = None,
         max_rounds: int = 4,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Run a completion, executing any tool calls the model requests.
@@ -373,7 +384,7 @@ class TextHost:
         max_tokens: int,
         temperature: float | None,
         max_rounds: int,
-        reasoning: str,
+        reasoning: str | None,
         images: int,
     ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
@@ -436,7 +447,7 @@ class TextHost:
         temperature: float | None = None,
         json_schema: dict[str, Any] | None = None,
         should_stop: Callable[[], bool] | None = None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> Iterator[str]:
         """Stream plain or schema-constrained text, with interruptible body reads.
@@ -483,7 +494,7 @@ class TextHost:
         max_rounds: int = 4,
         on_text: Any = None,
         should_stop: Callable[[], bool] | None = None,
-        reasoning: str = "off",
+        reasoning: str | None = None,
         context_window: int | None = None,
     ) -> tuple[str, list[Any]]:
         """Stream a completion, executing tool calls, reporting text as it arrives.
@@ -526,7 +537,7 @@ class TextHost:
         max_rounds: int,
         on_text: Any,
         should_stop: Callable[[], bool] | None,
-        reasoning: str,
+        reasoning: str | None,
         images: int,
     ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
@@ -763,7 +774,7 @@ class TextHost:
             json_schema=spec.get("json_schema"),
             max_tokens=int(spec.get("max_tokens", 512)),
             temperature=float(temperature) if temperature is not None else None,
-            reasoning=str(spec.get("reasoning", "off")),
+            reasoning=spec.get("reasoning"),
             context_window=spec.get("context_window"),
         )
 
