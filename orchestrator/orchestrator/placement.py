@@ -116,7 +116,11 @@ class TextPlacement:
     buffers, input token embedding, runtime). ``kv_gib_per_1k_tokens`` is the
     extra GPU KV cache per 1024 tokens of n_ctx above the default context: a
     per-call larger window keeps the same VRAM budget and moves more experts to
-    RAM instead.
+    RAM instead. ``vision_vram_gib`` is the GPU vision projector (llama.cpp
+    ``--mmproj``, offloaded): its weights plus the compute buffer of the largest
+    image the server accepts (``--image-max-tokens``). It is part of the GPU base
+    whenever it is non-zero, which the catalog allows exactly for models with an
+    ``mmproj`` download: TextHost always loads their projector.
     """
 
     gpu_base_vram_gib: float
@@ -125,10 +129,13 @@ class TextPlacement:
     host_ram_gib: float
     host_tensors: tuple[HostTensor, ...] = ()
     kv_gib_per_1k_tokens: float = 0.0
+    vision_vram_gib: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gpu_base_vram_gib",
                            finite_nonnegative(self.gpu_base_vram_gib, "gpu_base_vram_gib"))
+        object.__setattr__(self, "vision_vram_gib",
+                           finite_nonnegative(self.vision_vram_gib, "vision_vram_gib"))
         object.__setattr__(self, "host_ram_gib",
                            finite_nonnegative(self.host_ram_gib, "host_ram_gib"))
         object.__setattr__(self, "kv_gib_per_1k_tokens",
@@ -157,7 +164,8 @@ class TextPlacement:
 
     @property
     def full_vram_gib(self) -> float:
-        return self.gpu_base_vram_gib + self._suffix[0]  # type: ignore[attr-defined]
+        return (self.gpu_base_vram_gib + self.vision_vram_gib
+                + self._suffix[0])  # type: ignore[attr-defined]
 
     def plan(self, vram_budget_gib: float, extra_context_tokens: int = 0) -> PlacementPlan:
         """Fewest expert layers in RAM such that the GPU part fits the budget.
@@ -169,7 +177,8 @@ class TextPlacement:
         budget = finite_nonnegative(vram_budget_gib, "vram_budget_gib")
         if type(extra_context_tokens) is not int or extra_context_tokens < 0:
             raise ConfigurationError("extra_context_tokens must be a non-negative integer")
-        base = self.gpu_base_vram_gib + self.kv_gib_per_1k_tokens * extra_context_tokens / 1024
+        base = (self.gpu_base_vram_gib + self.vision_vram_gib
+                + self.kv_gib_per_1k_tokens * extra_context_tokens / 1024)
         suffix: tuple[float, ...] = self._suffix  # type: ignore[attr-defined]
         layers = next((n for n in range(self.moe_layers + 1)
                        if base + suffix[n] <= budget), self.moe_layers)
@@ -187,12 +196,13 @@ class TextPlacement:
             "host_ram_gib": self.host_ram_gib,
             "host_tensors": [t.to_dict() for t in self.host_tensors],
             "kv_gib_per_1k_tokens": self.kv_gib_per_1k_tokens,
+            **({"vision_vram_gib": self.vision_vram_gib} if self.vision_vram_gib else {}),
         }
 
     @classmethod
     def from_dict(cls, data: Any) -> TextPlacement:
         allowed = {"gpu_base_vram_gib", "moe_layers", "expert_gib_per_layer", "host_ram_gib",
-                   "host_tensors", "kv_gib_per_1k_tokens"}
+                   "host_tensors", "kv_gib_per_1k_tokens", "vision_vram_gib"}
         if not isinstance(data, dict) or set(data) - allowed:
             raise ConfigurationError(f"placement must be an object with keys {sorted(allowed)}")
         tensors = data.get("host_tensors", [])
@@ -207,6 +217,7 @@ class TextPlacement:
                 host_ram_gib=data["host_ram_gib"],
                 host_tensors=tuple(HostTensor(**t) for t in tensors),
                 kv_gib_per_1k_tokens=data.get("kv_gib_per_1k_tokens", 0.0),
+                vision_vram_gib=data.get("vision_vram_gib", 0.0),
             )
         except KeyError as exc:
             raise ConfigurationError(f"placement is missing {exc.args[0]}") from exc

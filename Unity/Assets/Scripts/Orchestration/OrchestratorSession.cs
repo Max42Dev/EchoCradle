@@ -353,6 +353,10 @@ namespace EchoCradle.Orchestration
                 }
                 JObject answer = await invocation.ConfigureAwait(false);
                 if (answer == null) throw new OrchestratorException("TOOL_HANDLER_FAILED");
+                // Returned images ("images": [image parts]) travel as uploaded artifacts that the
+                // service consumes; it turns unusable ones into notes for the model.
+                if (answer["images"] != null)
+                    await _client.UploadImagePartsAsync(answer["images"], timeout.Token).ConfigureAwait(false);
                 OrchestratorWire.Encode(answer, OrchestratorWire.ToolLimit);
                 timeout.Token.ThrowIfCancellationRequested();
                 // Release the pending flag before send completes: the next sequential call can race send completion.
@@ -366,18 +370,11 @@ namespace EchoCradle.Orchestration
 
         internal async Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float? temperature,
             int deadlineMs, Action<string> onDelta, CancellationToken token, OrchestratorPriority priority = OrchestratorPriority.Interactive,
-            OrchestratorReasoning reasoning = OrchestratorReasoning.Off, int? contextWindow = null)
+            OrchestratorReasoning? reasoning = null, int? contextWindow = null)
         {
-            if (messages == null || messages.Count == 0 || messages.Count > 64 ||
-                !OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow))
+            OrchestratorImages.ValidateMessages(messages);
+            if (!OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow))
                 throw new OrchestratorException("INVALID_TEXT");
-            foreach (JToken item in messages)
-            {
-                if (!(item is JObject message) || message.Count != 2 ||
-                    (string)message["role"] != "system" && (string)message["role"] != "user" &&
-                    (string)message["role"] != "assistant") throw new OrchestratorException("INVALID_TEXT");
-                OrchestratorWire.Text(message["content"], 16384);
-            }
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token))
             {
                 // deadline_ms bounds the turn's run time from the job's start (RunJobAsync), not the

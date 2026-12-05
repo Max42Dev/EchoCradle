@@ -257,6 +257,9 @@ namespace EchoCradle.Orchestration
             }
         }
 
+        /// <param name="toolHandler">Short, thread-safe tool authority: (name, arguments) to a result
+        /// object. A result may return images in a top-level <c>"images"</c> array of image parts
+        /// (<see cref="OrchestratorImages.Part"/>); a vision model sees them with the result.</param>
         public async Task OpenSessionAsync(JArray tools, Func<string, JObject, JObject> toolHandler,
             CancellationToken cancellationToken = default)
         {
@@ -273,14 +276,17 @@ namespace EchoCradle.Orchestration
             }
         }
 
+        /// <param name="messages">Role/content objects; content is a string or parts, including
+        /// images in user messages (see <see cref="OrchestratorImages"/>).</param>
         /// <param name="temperature">Null uses the model's sampling default for the reasoning mode.</param>
-        /// <param name="reasoning">Same for every model; see <see cref="OrchestratorReasoning"/>.</param>
-        /// <param name="contextWindow">Tokens the call needs (prompt + output); null uses the model's
-        /// configured context. Above the model's maximum the job fails with CONTEXT_LIMIT.</param>
+        /// <param name="reasoning">Same for every model; null uses the model's default mode
+        /// (see <see cref="OrchestratorReasoning"/>).</param>
+        /// <param name="contextWindow">Tokens the call needs (prompt + thinking allowance + output); null
+        /// uses the model's configured context. Above the model's maximum the job fails with CONTEXT_LIMIT.</param>
         public Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float? temperature, int deadlineMs,
             Action<string> onDelta, CancellationToken cancellationToken = default,
             OrchestratorPriority priority = OrchestratorPriority.Interactive,
-            OrchestratorReasoning reasoning = OrchestratorReasoning.Off, int? contextWindow = null)
+            OrchestratorReasoning? reasoning = null, int? contextWindow = null)
         {
             // Snapshot mutable caller data before handing it to the worker. Do not mutate during this call.
             JArray copy = messages == null ? null : (JArray)messages.DeepClone();
@@ -288,9 +294,50 @@ namespace EchoCradle.Orchestration
             {
                 OrchestratorSession session = _session;
                 if (session == null) throw new OrchestratorException("NO_SESSION");
-                return await session.TextAsync(copy, maxTokens, temperature, deadlineMs,
-                    onDelta, cancellationToken, priority, reasoning, contextWindow).ConfigureAwait(false);
+                OrchestratorImages.ValidateMessages(copy);
+                List<string> uploads = await UploadImagePartsAsync(copy, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    return await session.TextAsync(copy, maxTokens, temperature, deadlineMs,
+                        onDelta, cancellationToken, priority, reasoning, contextWindow).ConfigureAwait(false);
+                }
+                finally { await ReleaseUploadsAsync(uploads).ConfigureAwait(false); }
             });
+        }
+
+        /// <summary>
+        /// Uploads the in-process image parts (<c>"data": byte[]</c>) under <paramref name="value"/> and
+        /// replaces them in place by artifact parts; returns the uploaded artifact IDs.
+        /// </summary>
+        internal async Task<List<string>> UploadImagePartsAsync(JToken value, CancellationToken token)
+        {
+            var uploads = new List<string>();
+            try
+            {
+                foreach (JObject part in OrchestratorImages.DataParts(value))
+                {
+                    string id = await UploadImageAsync((byte[])((JValue)part["data"]).Value, token)
+                        .ConfigureAwait(false);
+                    uploads.Add(id);
+                    part.Remove("data");
+                    part["artifact_id"] = id;
+                }
+            }
+            catch (Exception)
+            {
+                await ReleaseUploadsAsync(uploads).ConfigureAwait(false);
+                throw;
+            }
+            return uploads;
+        }
+
+        /// <summary>Deletes uploads the service already copied (failures are left to the artifact TTL).</summary>
+        internal async Task ReleaseUploadsAsync(List<string> uploads)
+        {
+            if (uploads.Count == 0) return;
+            using (var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+                foreach (string id in uploads)
+                    await DeleteArtifactQuietlyAsync(id, cleanup.Token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -305,15 +352,15 @@ namespace EchoCradle.Orchestration
             int deadlineMs = 90000,
             CancellationToken cancellationToken = default,
             OrchestratorPriority priority = OrchestratorPriority.Interactive,
-            OrchestratorReasoning reasoning = OrchestratorReasoning.Off,
+            OrchestratorReasoning? reasoning = null,
             int? contextWindow = null)
         {
             JArray msgCopy = messages == null ? null : (JArray)messages.DeepClone();
             JObject schemaCopy = jsonSchema == null ? null : (JObject)jsonSchema.DeepClone();
             return Task.Run(async () =>
             {
-                if (msgCopy == null || msgCopy.Count == 0 || msgCopy.Count > 64 ||
-                    schemaCopy == null || (string)schemaCopy["type"] != "object" ||
+                OrchestratorImages.ValidateMessages(msgCopy);
+                if (schemaCopy == null || (string)schemaCopy["type"] != "object" ||
                     !OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow))
                     throw new OrchestratorException("INVALID_TEXT");
 
@@ -324,31 +371,27 @@ namespace EchoCradle.Orchestration
                         property.Name == "$dynamicRef" || property.Name == "$recursiveRef"))
                         throw new OrchestratorException("INVALID_SPEC");
                 }
-                foreach (JToken item in msgCopy)
-                {
-                    if (!(item is JObject message) || message.Count != 2 ||
-                        ((string)message["role"] != "system" && (string)message["role"] != "user" &&
-                         (string)message["role"] != "assistant"))
-                        throw new OrchestratorException("INVALID_TEXT");
-                    OrchestratorWire.Text(message["content"], 16384);
-                }
-
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Lifetime))
                 {
-                    JObject spec = new JObject
+                    List<string> uploads = await UploadImagePartsAsync(msgCopy, linked.Token).ConfigureAwait(false);
+                    try
                     {
-                        ["kind"] = "text",
-                        ["priority"] = OrchestratorPriorities.Wire(priority),
-                        ["messages"] = msgCopy,
-                        ["json_schema"] = schemaCopy,
-                        ["max_tokens"] = maxTokens,
-                        ["deadline_ms"] = deadlineMs,
-                        ["streaming"] = false
-                    };
-                    OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow);
-                    JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
-                    string rawJson = OrchestratorWire.Text(result["text"]);
-                    return OrchestratorWire.Decode(OrchestratorWire.Utf8.GetBytes(rawJson));
+                        JObject spec = new JObject
+                        {
+                            ["kind"] = "text",
+                            ["priority"] = OrchestratorPriorities.Wire(priority),
+                            ["messages"] = msgCopy,
+                            ["json_schema"] = schemaCopy,
+                            ["max_tokens"] = maxTokens,
+                            ["deadline_ms"] = deadlineMs,
+                            ["streaming"] = false
+                        };
+                        OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow);
+                        JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
+                        string rawJson = OrchestratorWire.Text(result["text"]);
+                        return OrchestratorWire.Decode(OrchestratorWire.Utf8.GetBytes(rawJson));
+                    }
+                    finally { await ReleaseUploadsAsync(uploads).ConfigureAwait(false); }
                 }
             });
         }
@@ -389,7 +432,8 @@ namespace EchoCradle.Orchestration
             bool started = false;
             string kind = (string)spec["kind"];
             bool visual = kind == "image" || kind == "image_to_3d" || kind == "animate_3d";
-            int deadlineMs = OrchestratorWire.Integer(spec["deadline_ms"], 1000, visual ? 3600000 : 120000);
+            int deadlineMs = OrchestratorWire.Integer(spec["deadline_ms"], 1000, visual ? 3600000 :
+                kind == "text" ? OrchestratorTextOptions.DeadlineLimitMs : 120000);
             if (spec["idempotency_key"] == null) spec["idempotency_key"] = Guid.NewGuid().ToString("D");
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime))
             {

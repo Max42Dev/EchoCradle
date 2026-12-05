@@ -30,6 +30,7 @@ import numpy as np
 from websockets.sync.client import connect
 
 from orchestrator.errors import OrchestratorError
+from orchestrator.images import ImageError, inspect_image, tool_images
 from orchestrator.paths import model_store_dir
 from orchestrator.service_protocol import (
     JSON_LIMIT, PCM_LIMIT, PHASES, PRIORITIES, PROTOCOL_VERSION, TERMINAL,
@@ -107,12 +108,14 @@ def _deadline(timeout: float, limit: int = 120) -> float:
     return time.monotonic() + timeout
 
 
-def _text_job(timeout: float, reasoning: str, context_window: int | None) -> dict[str, Any]:
+def _text_job(timeout: float, reasoning: Reasoning | None,
+              context_window: int | None) -> dict[str, Any]:
     """Shared text-call fields: the job's run-time bound follows the caller timeout
-    (long reasoning calls may take up to ``TEXT_DEADLINE_LIMIT_MS``)."""
-    spec: dict[str, Any] = {
-        "deadline_ms": max(1000, int(timeout * 1000)), "reasoning": reasoning,
-    }
+    (long reasoning calls may take up to ``TEXT_DEADLINE_LIMIT_MS``); ``reasoning``
+    ``None`` is left out so the service uses the model's default mode."""
+    spec: dict[str, Any] = {"deadline_ms": max(1000, int(timeout * 1000))}
+    if reasoning is not None:
+        spec["reasoning"] = reasoning
     if context_window is not None:
         spec["context_window"] = context_window
     return spec
@@ -541,7 +544,57 @@ class ServiceClient:
         self.tts.speaker_id = int(kinds.get("tts", {}).get("speaker_id", 0))
         return cast(Capabilities, data)
 
+    def upload_image(self, data: bytes, *, timeout: float = 30) -> str:
+        """Upload a PNG/JPEG for an image part ``{"type": "image", "artifact_id": ...}``.
+
+        Validated locally first (type by magic bytes, size, dimensions). The service
+        keeps it for its TTL; a tool result's image artifacts are consumed by the
+        service, message images are copied at submission (release them with
+        :meth:`release_artifact` when no longer needed).
+        """
+        try:
+            image = inspect_image(data)
+        except ImageError as exc:
+            raise _failure("INVALID_IMAGE", str(exc), phase="validation") from None
+        artifact = self._request("POST", "/v1/artifacts", content=image.data,
+                                 headers={"Content-Type": image.media_type},
+                                 deadline=_deadline(timeout))
+        return _identifier(artifact.get("artifact_id"))
+
+    def release_artifact(self, artifact_id: str, *, timeout: float = 5) -> None:
+        """Delete an uploaded artifact (failures are left to the service TTL)."""
+        self._visual_cleanup(_identifier(artifact_id), _deadline(timeout))
+
+    def _wire_images(self, value: Any, uploads: list[str], deadline: float | None) -> Any:
+        """Replace in-process image parts (``"data": bytes``) by uploaded artifact parts."""
+        if isinstance(value, dict):
+            if value.get("type") == "image" and set(value) == {"type", "data"}:
+                identifier = self.upload_image(value["data"], timeout=max(
+                    0.1, (deadline - time.monotonic()) if deadline is not None else 30))
+                uploads.append(identifier)
+                return {"type": "image", "artifact_id": identifier}
+            return {key: self._wire_images(item, uploads, deadline)
+                    for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._wire_images(item, uploads, deadline) for item in value]
+        return value
+
     def _submit(
+        self, spec: dict[str, Any], *, deadline: float | None = None,
+    ) -> dict[str, Any]:
+        """Submit one job. In-process image parts (``{"type": "image", "data": bytes}``)
+        are uploaded first and released once the service copied them (admission)."""
+        uploads: list[str] = []
+        try:
+            if spec.get("messages"):
+                spec = {**spec, "messages": self._wire_images(spec["messages"], uploads,
+                                                               deadline)}
+            return self._submit_wire(spec, deadline=deadline)
+        finally:
+            for identifier in uploads:
+                self._visual_cleanup(identifier, deadline or _deadline(5))
+
+    def _submit_wire(
         self, spec: dict[str, Any], *, deadline: float | None = None,
     ) -> dict[str, Any]:
         spec = {"deadline_ms": 120_000, "idempotency_key": str(uuid4()), **spec}
@@ -661,7 +714,7 @@ class ServiceClient:
         self, messages: list[Message], *, max_tokens: int = 512,
         temperature: float | None = None, json_schema: dict[str, Any] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         """One text job. ``reasoning`` and ``context_window`` work for every model
@@ -761,7 +814,7 @@ class ServiceClient:
         self, messages: list[Message], registry: ToolRegistry, *, max_tokens: int = 512,
         temperature: float | None = None, max_rounds: int = 4,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         return self.stream_chat_with_tools(
@@ -776,7 +829,7 @@ class ServiceClient:
         temperature: float | None = None, json_schema: dict[str, Any] | None = None,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         """Deliver deltas via caller-thread callback, return explicit final outcome."""
@@ -822,7 +875,7 @@ class ServiceClient:
         temperature: float | None = None, max_rounds: int = 4,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
-        priority: str = "interactive", reasoning: Reasoning = "off",
+        priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None,
     ) -> TextResult:
         _cancellation(cancellation)
@@ -1640,6 +1693,10 @@ class _Turn:
             result = self.registry.invoke(payload["name"], dict(payload["arguments"]))
         except Exception:
             raise _failure("CALLBACK_FAILED", "Tool invocation failed.", phase="callback") from None
+        if tool_images(result):
+            # Returned images travel as uploaded artifacts; the service consumes them.
+            result = {**result, "images": self.client._wire_images(
+                result["images"], [], self.deadline)}
         try:
             encode(result, TOOL_LIMIT)
         except ServiceError:

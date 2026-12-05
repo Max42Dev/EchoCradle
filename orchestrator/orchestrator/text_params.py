@@ -11,8 +11,15 @@ which sampling set to use::
         "reasoning": {"control": "enable_thinking"},
         "sampling": {"off": {"temperature": 0.7, "top_p": 0.8},
                      "on": {"temperature": 0.6, "top_p": 0.95}},
-        "chat_template_kwargs": {...} # static template options (never reasoning)
+        "chat_template_kwargs": {...}, # static template options (never reasoning)
+        "vision": {"patch_px": 32, "max_image_tokens": 2048}
     }
+
+``vision`` is declared exactly by models with a vision projector (catalog ``mmproj``
+download): ``patch_px`` is the image side in pixels that one token covers and
+``max_image_tokens`` the per-image cap the server enforces (llama.cpp
+``--image-max-tokens``); together they bound an image's prompt tokens
+(:func:`orchestrator.images.estimate_tokens`).
 
 Reasoning controls:
 
@@ -23,6 +30,11 @@ Reasoning controls:
 * ``enable_thinking`` -- ``chat_template_kwargs.enable_thinking`` is ``False`` for
   ``off`` and ``True`` for ``low``/``high`` (no gradation).
 * ``none`` -- the model does not reason; the mode is accepted and ignored.
+
+Default mode: ``reasoning.default`` (``off`` unless declared; ``none`` models
+must keep ``off``) is the mode of a call that names none (``reasoning`` omitted or
+``None``). Qwen models default to ``low``: a little thinking answers much better
+than none at a small latency cost. An explicit ``off`` always turns it off.
 
 Sampling: ``on`` applies to ``low``/``high`` (falling back to ``off``), ``off``
 otherwise. An explicit request temperature overrides the set's temperature; the
@@ -43,13 +55,20 @@ SAMPLING_KEYS = frozenset({
     "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty",
     "repeat_penalty",
 })
+#: Thinking tokens a reasoning call gets on top of its ``max_tokens`` (which stays
+#: the answer's budget); llama-server ends thinking there (per-request
+#: ``reasoning_budget_tokens``), so thinking never eats the answer. Exp. 0115:
+#: JSON at ``low`` thought ~1.3k tokens, at ``high`` ~2.2k (8.2k chars ran out at 2048).
+#: Exp. 0117 (b13007): unbounded ``low`` spent all 1500 tokens thinking and answered
+#: nothing; with a 256-token budget it stopped thinking and answered correctly.
+REASONING_ALLOWANCE = {"off": 0, "low": 2048, "high": 8192}
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_CONTEXT = 4096
 #: Protocol bounds of a requested context window (tokens).
 CONTEXT_FLOOR = 512
 CONTEXT_CEILING = 1 << 20
 _PARAM_KEYS = frozenset({"context", "max_context", "reasoning", "sampling",
-                         "chat_template_kwargs"})
+                         "chat_template_kwargs", "vision"})
 _RESERVED_TEMPLATE_KEYS = frozenset({"enable_thinking", "reasoning_effort"})
 
 
@@ -70,6 +89,24 @@ def _sampling_set(value: Any, name: str) -> dict[str, float | int]:
 
 
 @dataclass(frozen=True)
+class VisionParams:
+    """How a vision model's images become prompt tokens (catalog ``params.vision``)."""
+
+    patch_px: int
+    max_image_tokens: int
+
+    @classmethod
+    def parse(cls, value: Any) -> VisionParams:
+        if (not isinstance(value, dict) or set(value) != {"patch_px", "max_image_tokens"}
+                or type(value["patch_px"]) is not int or not 1 <= value["patch_px"] <= 1024
+                or type(value["max_image_tokens"]) is not int
+                or not 1 <= value["max_image_tokens"] <= 65536):
+            raise ValueError("vision must be {'patch_px': 1..1024, "
+                             "'max_image_tokens': 1..65536}")
+        return cls(value["patch_px"], value["max_image_tokens"])
+
+
+@dataclass(frozen=True)
 class TextModelParams:
     """Validated text-model ``params`` from the catalog."""
 
@@ -79,6 +116,10 @@ class TextModelParams:
     sampling_off: Mapping[str, float | int] = field(default_factory=dict)
     sampling_on: Mapping[str, float | int] = field(default_factory=dict)
     chat_template_kwargs: Mapping[str, Any] = field(default_factory=dict)
+    #: Image token parameters; ``None`` for models without a vision projector.
+    vision: VisionParams | None = None
+    #: The mode of a call that names none.
+    reasoning_default: str = "off"
 
     @classmethod
     def parse(cls, params: Mapping[str, Any]) -> TextModelParams:
@@ -91,9 +132,14 @@ class TextModelParams:
         if maximum < context:
             raise ValueError("max_context must be at least context")
         reasoning = params.get("reasoning", {"control": "none"})
-        if (not isinstance(reasoning, dict) or set(reasoning) != {"control"}
-                or reasoning["control"] not in REASONING_CONTROLS):
-            raise ValueError(f"reasoning must be {{'control': one of {REASONING_CONTROLS}}}")
+        if (not isinstance(reasoning, dict) or "control" not in reasoning
+                or set(reasoning) - {"control", "default"}
+                or reasoning["control"] not in REASONING_CONTROLS
+                or reasoning.get("default", "off") not in REASONING_MODES):
+            raise ValueError(f"reasoning must be {{'control': one of {REASONING_CONTROLS}, "
+                             f"'default': one of {REASONING_MODES}}}")
+        if reasoning["control"] == "none" and reasoning.get("default", "off") != "off":
+            raise ValueError("a model without reasoning defaults to 'off'")
         sampling = params.get("sampling", {})
         if not isinstance(sampling, dict) or set(sampling) - {"off", "on"}:
             raise ValueError("sampling may only hold 'off' and 'on' sets")
@@ -105,10 +151,28 @@ class TextModelParams:
                              "declare reasoning.control instead")
         return cls(
             context=context, max_context=maximum, reasoning_control=reasoning["control"],
+            reasoning_default=reasoning.get("default", "off"),
             sampling_off=_sampling_set(sampling.get("off", {}), "off"),
             sampling_on=_sampling_set(sampling.get("on", sampling.get("off", {})), "on"),
             chat_template_kwargs=dict(template),
+            vision=VisionParams.parse(params["vision"]) if "vision" in params else None,
         )
+
+    def mode(self, reasoning: str | None) -> str:
+        """The effective mode of a call: the request's, else the model's default."""
+        if reasoning is None:
+            return self.reasoning_default
+        if reasoning not in REASONING_MODES:
+            raise ValueError(f"reasoning must be one of {REASONING_MODES}")
+        return reasoning
+
+    def thinks(self, reasoning: str | None) -> bool:
+        """True when the call's effective mode makes the model reason."""
+        return self.mode(reasoning) != "off" and self.reasoning_control != "none"
+
+    def reasoning_allowance(self, reasoning: str | None) -> int:
+        """Thinking tokens granted on top of a call's ``max_tokens`` (answer tokens)."""
+        return REASONING_ALLOWANCE[self.mode(reasoning)] if self.thinks(reasoning) else 0
 
     def template_kwargs(self, reasoning: str) -> dict[str, Any]:
         """Static template options plus the model's reasoning switch for ``reasoning``."""

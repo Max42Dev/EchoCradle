@@ -47,6 +47,24 @@ namespace EchoCradle.Orchestration
             }
         }
 
+        /// <summary>
+        /// Uploads a validated PNG/JPEG for an image part <c>{"type":"image","artifact_id":id}</c>
+        /// (<see cref="OrchestratorImages"/>). The service copies message images when it accepts the
+        /// job (release the upload afterwards) and consumes images a tool result returns; anything
+        /// left expires with the artifact TTL. Text calls upload <c>"data"</c> parts themselves.
+        /// </summary>
+        public async Task<string> UploadImageAsync(byte[] image, CancellationToken token = default)
+        {
+            byte[] copy = (byte[])(image ?? throw new ArgumentNullException(nameof(image))).Clone();
+            string media = OrchestratorImages.MediaType(copy);
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime))
+            {
+                JObject upload = await JsonAsync(HttpMethod.Post, "/v1/artifacts", null, linked.Token,
+                    binary: copy, mediaType: media).ConfigureAwait(false);
+                return OrchestratorWire.Id(upload["artifact_id"]);
+            }
+        }
+
         public async Task ReleaseArtifactAsync(string artifactId, CancellationToken token = default)
         {
             OrchestratorWire.Id(new JValue(artifactId));

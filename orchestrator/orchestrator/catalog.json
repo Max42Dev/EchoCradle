@@ -27,7 +27,8 @@
                 "context": 4096,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Tier 0 default. Runs on CPU. Good enough for short structured replies."
@@ -52,7 +53,8 @@
                 "context": 4096,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Local operational choice. Qwen Research License grants non-commercial use; commercial use requires separate permission. Not cleared for distribution."
@@ -77,7 +79,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Tier 2 default. The usual dialogue sweet spot."
@@ -102,7 +105,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "off"
                 }
             },
             "notes": "Tier 1. Native tool calling, but no agentic RL block. Reasoning model: reasoning=off (the default) disables thinking; low/high need a large max_tokens budget."
@@ -127,7 +131,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "off"
                 }
             },
             "notes": "Tier 2 default. Agentic-RL trained; best 8B for tool use. Reasoning model: reasoning=off (the default) disables thinking; low/high need a large max_tokens budget."
@@ -152,7 +157,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "off"
                 },
                 "chat_template_kwargs": {
                     "tool_presentation_format": "json",
@@ -181,7 +187,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "enable_thinking"
+                    "control": "enable_thinking",
+                    "default": "low"
                 },
                 "sampling": {
                     "off": {
@@ -220,7 +227,8 @@
                 "context": 8192,
                 "max_context": 16384,
                 "reasoning": {
-                    "control": "none"
+                    "control": "none",
+                    "default": "off"
                 }
             },
             "notes": "Tier 3. Good prose, but a 2024 model with weak tool-calling post-training; prefer Granite 4.2-8B for agentic work."
@@ -478,7 +486,7 @@
                 }
             ],
             "size_gb": 34.59,
-            "vram_gb": 23.7,
+            "vram_gb": 24.9,
             "ram_gb": 3.5,
             "placement": {
                 "gpu_base_vram_gib": 3.75,
@@ -533,13 +541,19 @@
                         "ram_gib": 1.5
                     }
                 ],
-                "kv_gib_per_1k_tokens": 0.027
+                "kv_gib_per_1k_tokens": 0.027,
+                "vision_vram_gib": 1.25
             },
             "params": {
                 "context": 32768,
                 "max_context": 262144,
+                "vision": {
+                    "patch_px": 32,
+                    "max_image_tokens": 2048
+                },
                 "reasoning": {
-                    "control": "reasoning_effort"
+                    "control": "reasoning_effort",
+                    "default": "low"
                 },
                 "sampling": {
                     "off": {
@@ -558,7 +572,7 @@
                     }
                 }
             },
-            "notes": "Qwen4 MoE (35B total / ~3B active) + 20.5B per-layer n-gram table. Unsloth UD-Q4_K_XL split GGUF: -m gets split 1, split 2 is the n-gram table kept in system RAM (memory-mapped, lazily read). Shares VRAM and RAM via MoE expert offload; needs llama.cpp b13005+. Measured on the L4 (exp. 0115): per-layer expert bytes exact from the GGUF, base VRAM and KV measured; 18/40 layers in RAM at a 15.4 GiB budget -> 14.9 GiB VRAM, ~29 tok/s generation, ~400 tok/s prompt. host_ram_gib assumes --cache-ram 1024; the n-gram table working set grows ~33 MiB per 1k new tokens as reclaimable page cache. MTP speculative decoding is slower on hybrid splits; keep it off."
+            "notes": "Qwen4 MoE (35B total / ~3B active) + 20.5B per-layer n-gram table. Unsloth UD-Q4_K_XL split GGUF: -m gets split 1, split 2 is the n-gram table kept in system RAM (memory-mapped, lazily read). Shares VRAM and RAM via MoE expert offload; needs llama.cpp b13005+. Measured on the L4 (exp. 0115): per-layer expert bytes exact from the GGUF, base VRAM and KV measured; 18/40 layers in RAM at a 15.4 GiB budget -> 14.9 GiB VRAM, ~29 tok/s generation, ~400 tok/s prompt. host_ram_gib assumes --cache-ram 1024; the n-gram table working set grows ~33 MiB per 1k new tokens as reclaimable page cache. MTP speculative decoding is slower on hybrid splits; keep it off. Vision (exp. 0117): mmproj-F16 on the GPU with --image-max-tokens 2048 costs 1.07 GiB idle, 1.23 GiB after the largest image (vision_vram_gib 1.25); 1024x768 = 770 image tokens, 3.2 s prompt on the GPU vs 26 s with the projector on the CPU; PNG and JPEG only (b13007 rejects WebP)."
         }
     ]
 }

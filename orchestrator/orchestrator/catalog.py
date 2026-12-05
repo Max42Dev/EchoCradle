@@ -188,6 +188,9 @@ class ModelDescriptor:
         if not self.downloads:
             if self.url is None:
                 raise ValueError("A model needs a url or a list of downloads")
+            if "vision" in self.params or (self.placement is not None
+                                           and self.placement.vision_vram_gib > 0):
+                raise ValueError("Only models with an mmproj file declare vision")
             validate_pinned_url(self.url, self.revision)
             return
         if (self.url is not None or self.single_file or self.files
@@ -206,6 +209,22 @@ class ModelDescriptor:
         if roles.count(FileRole.MODEL) != 1 or roles.count(FileRole.MMPROJ) > 1:
             raise ValueError("Multi-file models need exactly one model file and "
                              "at most one mmproj file")
+        # A model sees images iff it ships a projector; then its image token
+        # parameters and (for placement models) the projector's VRAM are declared.
+        vision = FileRole.MMPROJ in roles
+        if vision and self.modality is not Modality.TEXT:
+            raise ValueError("Only text models may have an mmproj file")
+        if vision != ("vision" in self.params):
+            raise ValueError("Text models declare params.vision exactly when they have "
+                             "an mmproj file")
+        if self.placement is not None and vision != (self.placement.vision_vram_gib > 0):
+            raise ValueError("Placement models declare vision_vram_gib exactly when they "
+                             "have an mmproj file")
+
+    @property
+    def vision(self) -> bool:
+        """True when the model can see images (it ships a vision projector)."""
+        return self.download(FileRole.MMPROJ) is not None
 
     @property
     def source_url(self) -> str:

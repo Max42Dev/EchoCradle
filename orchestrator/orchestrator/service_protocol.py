@@ -20,6 +20,7 @@ from uuid import UUID
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from .images import IMAGES_LIMIT
 from .text_params import CONTEXT_CEILING, CONTEXT_FLOOR, REASONING_MODES
 
 
@@ -38,8 +39,9 @@ PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources", "runnin
                     "waiting_tool"})
 BATCH_LIMIT = 32
 DEPENDENCY_LIMIT = 16
-#: Output tokens of one text call (reasoning plus answer); the per-call context
-#: window budget (prompt + max_tokens) is the binding limit below this bound.
+#: Answer tokens of one text call (a reasoning call's thinking allowance comes on
+#: top, see ``TextModelParams.reasoning_allowance``); the per-call context window
+#: budget (prompt + images + allowance + max_tokens) is the binding limit below this.
 MAX_TOKENS_LIMIT = 32_768
 #: Run-time bound of a text job: long reasoning calls need minutes.
 TEXT_DEADLINE_LIMIT_MS = 600_000
@@ -200,8 +202,9 @@ class JobSpec:
     """``deadline_ms`` bounds a job's run time from the moment it starts; how long it
     waits for dependencies and resources is unbounded (callers cancel).
 
-    Text jobs: ``reasoning`` (``off``/``low``/``high``, default ``off``) works the
-    same for every model (models without reasoning ignore it); ``context_window``
+    Text jobs: ``reasoning`` (``off``/``low``/``high``; absent or ``null`` = the
+    model's default mode, catalog ``reasoning.default``) works the same for every
+    model (models without reasoning ignore it); ``context_window``
     (tokens, optional) is the window the call needs, default the model's
     configured context, bounded by the model's ``max_context``; ``temperature``
     ``None`` uses the model's sampling default for the reasoning mode, an explicit
@@ -216,7 +219,7 @@ class JobSpec:
     input_artifact_id: str | None = None
     max_tokens: int = 512
     temperature: float | None = None
-    reasoning: str = "off"
+    reasoning: str | None = None
     context_window: int | None = None
     deadline_ms: int = 30_000
     idempotency_key: str | None = None
@@ -286,25 +289,33 @@ class JobSpec:
         messages = data.get("messages", [])
         if not isinstance(messages, list) or len(messages) > 64:
             raise ServiceError("INVALID_SPEC", "At most 64 messages are permitted.")
+        images = 0
         for message in messages:
             if not isinstance(message, dict):
                 raise ServiceError("INVALID_SPEC", "Expected a message object.")
             fields(message, {"role", "content"}, {"role", "content"})
             if message["role"] not in ("system", "user", "assistant"):
                 raise ServiceError("INVALID_SPEC", "Invalid message role.")
-            string(message["content"], 16_384)
+            if isinstance(message["content"], list):
+                images += _content_parts(message["content"], message["role"], batch)
+            else:
+                string(message["content"], 16_384)
+        if images > IMAGES_LIMIT:
+            raise ServiceError("INVALID_SPEC", f"At most {IMAGES_LIMIT} images per request.")
+        if images and kind != "text":
+            raise ServiceError("INVALID_SPEC", "Images require a text job.")
         temperature = data.get("temperature")
         if temperature is not None and (
                 type(temperature) not in (int, float) or not 0 <= temperature <= 2
                 or not math.isfinite(temperature)):
             raise ServiceError("INVALID_SPEC", "Temperature must be finite and within 0..2.")
-        reasoning = data.get("reasoning", "off")
-        if reasoning not in REASONING_MODES:
-            raise ServiceError("INVALID_SPEC", "Reasoning must be off, low or high.")
+        reasoning = data.get("reasoning")
+        if reasoning is not None and reasoning not in REASONING_MODES:
+            raise ServiceError("INVALID_SPEC", "Reasoning must be off, low, high or null.")
         window = data.get("context_window")
         if window is not None:
             window = integer(window, CONTEXT_FLOOR, CONTEXT_CEILING)
-        if kind != "text" and ("reasoning" in data or window is not None):
+        if kind != "text" and (reasoning is not None or window is not None):
             raise ServiceError("INVALID_SPEC", "Reasoning and context window require a "
                                                "text job.")
         streaming = data.get("streaming", False)
@@ -361,6 +372,48 @@ class JobSpec:
             streaming=streaming, json_schema=schema,
         )
 
+    def image_parts(self) -> list[dict[str, str]]:
+        """The image parts of the messages, in order (validated by :meth:`parse`)."""
+        return [part for message in self.messages if isinstance(message["content"], list)
+                for part in message["content"] if part["type"] == "image"]
+
+    @property
+    def image_jobs(self) -> tuple[str, ...]:
+        """Jobs (IDs or batch refs) whose output images the messages reference."""
+        return tuple(dict.fromkeys(part["job"] for part in self.image_parts() if "job" in part))
+
+
+def _content_parts(parts: Any, role: str, batch: bool) -> int:
+    """Validate a message's content parts; returns its image count.
+
+    ``{"type": "text", "text": str}`` and, in user messages only,
+    ``{"type": "image", "artifact_id": <uploaded PNG/JPEG artifact>}`` or
+    ``{"type": "image", "job": <image job ID, or an earlier batch ref>}``.
+    No URLs or inline data: images are uploaded artifacts or job outputs.
+    """
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 32:
+        raise ServiceError("INVALID_SPEC", "Message content holds 1..32 parts.")
+    images = 0
+    for part in parts:
+        if not isinstance(part, dict) or part.get("type") not in ("text", "image"):
+            raise ServiceError("INVALID_SPEC", "Content parts are text or image parts.")
+        if part["type"] == "text":
+            fields(part, {"type", "text"}, {"type", "text"})
+            string(part["text"], 16_384)
+            continue
+        if role != "user":
+            raise ServiceError("INVALID_SPEC", "Images are only valid in user messages.")
+        if set(part) == {"type", "artifact_id"}:
+            if uuid_string(part["artifact_id"]) != part["artifact_id"]:
+                raise ServiceError("INVALID_SPEC", "Expected a canonical UUID string.")
+        elif set(part) == {"type", "job"}:
+            if _reference(part["job"], batch) != part["job"]:
+                raise ServiceError("INVALID_SPEC", "Expected a canonical job reference.")
+        else:
+            raise ServiceError("INVALID_SPEC", "An image part names an artifact_id or a job.")
+        images += 1
+    return images
+
 
 @dataclass(frozen=True)
 class BatchSpec:
@@ -381,7 +434,8 @@ class BatchSpec:
             spec = JobSpec.parse(item, batch=True)
             if spec.ref in refs:
                 raise ServiceError("INVALID_SPEC", "Duplicate batch ref.")
-            for reference in (*spec.depends_on, *((spec.input_job,) if spec.input_job else ())):
+            for reference in (*spec.depends_on, *((spec.input_job,) if spec.input_job else ()),
+                              *spec.image_jobs):
                 if reference not in refs and not _is_uuid(reference):
                     raise ServiceError("INVALID_SPEC", "A batch ref may only name an earlier "
                                                        "job of the same batch.")
