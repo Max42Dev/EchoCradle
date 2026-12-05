@@ -23,8 +23,14 @@ def freeze_json(value: Any) -> JsonValue:
 
 
 class Message(TypedDict):
+    """``content`` is text, or a list of parts: ``{"type": "text", "text": str}`` and,
+    in user messages, images: ``{"type": "image", "data": <PNG/JPEG bytes>}`` (uploaded
+    by the client), ``{"type": "image", "artifact_id": str}`` (an uploaded image, see
+    ``ServiceClient.upload_image``) or ``{"type": "image", "job": str}`` (an image
+    job's output). Needs ``kinds.text.vision`` in the capabilities."""
+
     role: Literal["system", "user", "assistant"]
-    content: str
+    content: str | list[dict[str, Any]]
 
 
 class ToolRegistry(Protocol):
@@ -45,6 +51,8 @@ class KindCapability(TypedDict, total=False):
     total_assets: int
     error: dict[str, Any] | None
     model_id: str
+    #: Text only: the configured agentic model sees images (image parts accepted).
+    vision: bool
     sample_rate: int
     speaker_id: int
     partials: bool
