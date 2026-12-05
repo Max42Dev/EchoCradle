@@ -24,7 +24,8 @@ from .runtimes import RuntimeCatalog
 def _deployment_fingerprint(model: ModelDescriptor) -> str:
     """Bind findings to download/layout/adapter inputs, never just a model ID."""
     data = model.to_dict()
-    deployment = {key: data[key] for key in ("id", "url", "single_file", "files", "params")}
+    deployment = {key: data[key] for key in (
+        "id", "url", "single_file", "files", "downloads", "params") if key in data}
     return hashlib.sha256(json.dumps(
         deployment, sort_keys=True, separators=(",", ":"), allow_nan=False,
     ).encode()).hexdigest()
@@ -336,7 +337,7 @@ class PipelineCatalog:
                     anonymous_download=record["anonymous_download"], notes=record["notes"],
                 ),)
                 warnings.extend(record["blockers"])
-                if text and model.url != record["download_source"]:
+                if text and model.source_url != record["download_source"]:
                     warnings.append(
                         "Provisioner still uses floating /resolve/main/ URL, not audited revision"
                     )

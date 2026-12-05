@@ -135,6 +135,19 @@ On non-Windows platforms the same layout is used under `XDG_DATA_HOME`. Set
 `orchestrator.paths.model_store_dir()` rather than building a path yourself, so
 every experiment reuses the same downloads.
 
+A descriptor has exactly one layout: a single file (`url` + `single_file`), an
+archive (`url` + `files` required after extraction), or **multi-file**
+(`downloads`: each entry pins `role`, `path`, `url`, `sha256`, `size_bytes`; one
+`model` file, at most one `mmproj`, any number of `part`). Hugging Face URLs must
+resolve the descriptor's `revision`. Hosts locate files by role
+(`InstalledModel.role_file("model")`; split GGUFs keep every split in one folder).
+
+After a hashed download, the store keeps a verification record (sha256, size,
+mtime per file) beside its metadata; readiness checks compare sizes and mtimes
+and re-hash only when the record is missing or stale. Multi-file weights fetched
+out-of-band onto the same volume can be adopted (verified, then moved, never
+copied): `python -m orchestrator.store adopt <model-id> <dir>`.
+
 ## Service startup
 
 Explicit `config_path` / `--config-path` wins over `ECHOCRADLE_CONFIG`, then
