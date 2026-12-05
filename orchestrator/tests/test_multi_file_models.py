@@ -30,6 +30,7 @@ PAYLOADS = {
     "mmproj-F16.gguf": (FileRole.MMPROJ, b"vision projector"),
 }
 TOTAL = sum(len(data) for _, data in PAYLOADS.values())
+VISION = {"patch_px": 32, "max_image_tokens": 1024}
 
 
 def _file(key: str, /, **changes) -> ModelFile:
@@ -40,12 +41,17 @@ def _file(key: str, /, **changes) -> ModelFile:
 
 
 def _model(**changes) -> ModelDescriptor:
-    return ModelDescriptor(**{
+    values = {
         "id": "split-model", "modality": Modality.TEXT, "family": "fixture", "tier": 0,
         "quality": 1.0, "license": "Apache-2.0", "shippable": True, "size_gb": 0.0,
         "revision": REVISION, "downloads": tuple(_file(path) for path in PAYLOADS),
         **changes,
-    })
+    }
+    # A projector requires the vision params (the catalog enforces both directions).
+    if "params" not in changes and any(item.role is FileRole.MMPROJ
+                                       for item in values["downloads"]):
+        values["params"] = {"vision": VISION}
+    return ModelDescriptor(**values)
 
 
 def _serve(monkeypatch, payloads: dict[str, bytes] | None = None) -> list[str]:
@@ -390,6 +396,7 @@ def test_text_host_passes_the_model_role_file(monkeypatch, tmp_path, layout) -> 
         expected.parent.mkdir(parents=True)
         if layout == "multi":
             expected.write_bytes(b"x")
+            (directory / "mmproj-F16.gguf").write_bytes(b"p")
         model = InstalledModel(_model(), directory)
     if layout == "missing":
         with pytest.raises(HostError, match="GGUF not found"):
@@ -399,4 +406,55 @@ def test_text_host_passes_the_model_role_file(monkeypatch, tmp_path, layout) -> 
     host._start_server(model)
     command = spawn.call_args.args[0]
     assert command[command.index("-m") + 1] == str(expected)
-    assert "--mmproj" not in command
+    if layout == "single":
+        assert "--mmproj" not in command and not host.vision
+        return
+    # A model with a projector loads it on the GPU with the catalog's per-image cap.
+    assert command[command.index("--mmproj") + 1] == str(directory / "mmproj-F16.gguf")
+    assert "--mmproj-offload" in command
+    assert command[command.index("--image-max-tokens") + 1] == "1024"
+
+
+def test_missing_projector_fails_the_load(monkeypatch, tmp_path) -> None:
+    host = TextHost(binary_dir=tmp_path, startup_timeout_s=0, n_gpu_layers=0)
+    monkeypatch.setattr(host, "_ensure_binary", Mock(return_value=tmp_path / "server.exe"))
+    spawn = Mock()
+    monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
+    directory = tmp_path / "split-model"
+    (directory / "Q4").mkdir(parents=True)
+    (directory / "Q4/Split-Q4-00001-of-00002.gguf").write_bytes(b"x")
+    with pytest.raises(HostError, match="vision projector not found"):
+        host._start_server(InstalledModel(_model(), directory))
+    spawn.assert_not_called()
+
+
+def test_cpu_text_model_keeps_its_projector_on_the_cpu(monkeypatch, tmp_path) -> None:
+    host = TextHost(binary_dir=tmp_path, startup_timeout_s=0, n_gpu_layers=0)
+    monkeypatch.setattr(host, "_ensure_binary", Mock(return_value=tmp_path / "server.exe"))
+    monkeypatch.setattr(host, "_wait_for_health", Mock())
+    spawn = Mock()
+    monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
+    directory = tmp_path / "split-model"
+    (directory / "Q4").mkdir(parents=True)
+    (directory / "Q4/Split-Q4-00001-of-00002.gguf").write_bytes(b"x")
+    (directory / "mmproj-F16.gguf").write_bytes(b"p")
+    host._start_server(InstalledModel(_model(), directory))
+    assert "--no-mmproj-offload" in spawn.call_args.args[0]
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"params": {}}, "params.vision exactly"),
+    ({"downloads": (_file("Q4/Split-Q4-00001-of-00002.gguf"),),
+      "params": {"vision": VISION}}, "params.vision exactly"),
+    ({"modality": Modality.TTS}, "Only text models"),
+])
+def test_vision_declarations_match_the_projector(changes, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        _model(**changes)
+
+
+def test_vision_property_follows_the_projector() -> None:
+    assert _model().vision
+    assert not _model(downloads=(_file("Q4/Split-Q4-00001-of-00002.gguf"),)).vision
+    assert Catalog.default().get("qwen4-35b-a3b-ud-q4kxl").vision
+    assert not Catalog.default().get("granite-4.2-8b-q4km").vision

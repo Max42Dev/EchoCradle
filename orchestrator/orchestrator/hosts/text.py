@@ -40,6 +40,8 @@ from typing import Any, Callable, Iterator
 
 from orchestrator.catalog import FileRole, ModelDescriptor
 from orchestrator.hosts.base import HostError
+from orchestrator.images import (IMAGES_LIMIT, ImageError, ImageInput, estimate_tokens,
+                                 openai_messages, tool_message)
 from orchestrator.paths import model_store_dir
 from orchestrator.placement import TextPlacement
 from orchestrator.runtimes import RuntimeCatalog, RuntimeDescriptor
@@ -56,6 +58,15 @@ class ContextLimitError(HostError):
         super().__init__(f"context window {window} exceeds the model maximum {maximum}")
         self.window = window
         self.maximum = maximum
+
+
+class ImageInputError(HostError):
+    """A request's images are invalid, exceed their bounds, or the model cannot see them."""
+
+    def __init__(self, message: str, *, vision: bool = True) -> None:
+        super().__init__(message)
+        #: False when the request failed only because the model has no vision projector.
+        self.vision = vision
 
 
 class TextHost:
@@ -111,6 +122,35 @@ class TextHost:
     @property
     def loaded_model_id(self) -> str | None:
         return self._model.descriptor.id if self._model else None
+
+    @property
+    def vision(self) -> bool:
+        """True when the loaded model sees images (its catalog entry ships an mmproj)."""
+        return self._model is not None and _sees_images(self._model)
+
+    def image_tokens(self, images: list[ImageInput]) -> int:
+        """Conservative prompt tokens of ``images`` (``/tokenize`` does not count them)."""
+        vision = self._params().vision
+        if not images:
+            return 0
+        if vision is None:
+            raise ImageInputError("The text model cannot see images.", vision=False)
+        return sum(estimate_tokens(image, vision.patch_px, vision.max_image_tokens)
+                   for image in images)
+
+    def _messages(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        """Caller messages as llama-server messages; returns them and the image count.
+
+        Image parts (``{"type": "image", "data": <bytes>}``) are validated and sent
+        as data URIs; a model without a projector rejects them.
+        """
+        try:
+            converted, images = openai_messages(messages)
+        except ImageError as exc:
+            raise ImageInputError(str(exc)) from exc
+        if images and not self.vision:
+            raise ImageInputError("The text model cannot see images.", vision=False)
+        return converted, len(images)
 
     def load(self, model: InstalledModel) -> None:
         if self._model and self._model.descriptor.id == model.descriptor.id:
@@ -277,9 +317,10 @@ class TextHost:
         context_window: int | None = None,
     ) -> str:
         """One non-streaming completion. Returns the assistant text (no reasoning)."""
+        converted, _ = self._messages(messages)
         self._prepare(context_window)
         payload = self._payload(
-            messages, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
+            converted, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
         )
         if json_schema is not None:
             payload["response_format"] = {
@@ -311,27 +352,34 @@ class TextHost:
         tool-call messages go back to the model with their role, content,
         tool calls and any ``reasoning_content``, so thinking survives across
         tool rounds without ever reaching the returned text.
+
+        A tool returns images with a top-level ``images`` list of image parts in
+        its result object; they reach the model as image parts of the tool message
+        (see :func:`orchestrator.images.tool_message`).
         """
+        converted, used = self._messages(messages)  # Validate before a context restart.
         self._prepare(context_window)
         with self._lease():
             return self._chat_with_tools(
-                messages, registry, max_tokens=max_tokens, temperature=temperature,
-                max_rounds=max_rounds, reasoning=reasoning,
+                converted, registry, max_tokens=max_tokens, temperature=temperature,
+                max_rounds=max_rounds, reasoning=reasoning, images=used,
             )
 
     def _chat_with_tools(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         registry: Any,
         *,
         max_tokens: int,
         temperature: float | None,
         max_rounds: int,
         reasoning: str,
+        images: int,
     ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
 
         conversation: list[dict[str, Any]] = list(messages)
+        budget = [IMAGES_LIMIT - images]
         calls: list[ToolCall] = []
         tools = registry.specs()
 
@@ -367,13 +415,8 @@ class TextHost:
                 result = registry.invoke(name, arguments)
                 call = ToolCall(id=raw.get("id", ""), name=name, arguments=arguments, result=result)
                 calls.append(call)
-                conversation.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": json.dumps(result),
-                    }
-                )
+                conversation.append(tool_message(call.id, result, vision=self.vision,
+                                                 budget=budget))
 
         # Out of rounds: ask once more without tools so we always get text.
         payload = self._payload(
@@ -400,9 +443,10 @@ class TextHost:
 
         Only answer ``content`` deltas are yielded; ``reasoning_content`` is dropped.
         """
+        converted, _ = self._messages(messages)
         self._prepare(context_window)
         payload = self._payload(
-            messages, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
+            converted, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
             stream=True,
         )
         if json_schema is not None:
@@ -461,18 +505,20 @@ class TextHost:
 
         ``reasoning_content`` deltas never reach ``on_text`` or the returned
         text; a tool round's reasoning is sent back with its assistant message.
+        Tool-returned images work as in :meth:`chat_with_tools`.
         """
+        converted, used = self._messages(messages)
         self._prepare(context_window)
         with self._lease():
             return self._stream_chat_with_tools(
-                messages, registry, max_tokens=max_tokens, temperature=temperature,
+                converted, registry, max_tokens=max_tokens, temperature=temperature,
                 max_rounds=max_rounds, on_text=on_text, should_stop=should_stop,
-                reasoning=reasoning,
+                reasoning=reasoning, images=used,
             )
 
     def _stream_chat_with_tools(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         registry: Any,
         *,
         max_tokens: int,
@@ -481,10 +527,12 @@ class TextHost:
         on_text: Any,
         should_stop: Callable[[], bool] | None,
         reasoning: str,
+        images: int,
     ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
 
         conversation: list[dict[str, Any]] = list(messages)
+        budget = [IMAGES_LIMIT - images]
         calls: list[ToolCall] = []
         tools = registry.specs()
         full_text = ""
@@ -602,13 +650,8 @@ class TextHost:
                     id=slot["id"], name=slot["name"], arguments=arguments, result=result
                 )
                 calls.append(call)
-                conversation.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": json.dumps(result),
-                    }
-                )
+                conversation.append(tool_message(call.id, result, vision=self.vision,
+                                                 budget=budget))
 
         # Out of rounds: ask once more without tools so we always get text.
         if stop_requested():
@@ -788,6 +831,7 @@ class TextHost:
         ]
         placement_flags = self._placement_flags()
         cmd.extend(placement_flags)
+        cmd.extend(self._vision_flags(model))
         if self.main_gpu is not None:
             # A resolved portfolio belongs to ONE device, never pooled GPUs.
             cmd.extend(["--split-mode", "none", "--main-gpu", str(self.main_gpu)])
@@ -803,6 +847,27 @@ class TextHost:
             # resident (~15 GiB at a 18/40 split, exp. 0115). Trim them to the
             # standby list: RAM is available again, reloads stay fast.
             _trim_working_set(self._process.pid)
+
+    def _vision_flags(self, model: InstalledModel) -> list[str]:
+        """The vision projector of a model that ships one (catalog ``mmproj``).
+
+        On the GPU whenever the model is: on the L4 a 1024x768 image took 3.2 s of
+        prompt processing with the projector on the GPU and 26 s on the CPU
+        (exp. 0117); its VRAM is the catalog ``vision_vram_gib`` (placement) or part
+        of ``vram_gb``. ``--image-max-tokens`` caps each image's tokens (larger
+        images are downscaled), which bounds the image token estimate and the
+        projector's compute buffer.
+        """
+        if not _sees_images(model):
+            return []
+        projector = model.role_file(FileRole.MMPROJ)
+        if projector is None or not projector.is_file():
+            raise HostError(f"vision projector not found for {model.descriptor.id}: {projector}")
+        vision = _parse_params(model.descriptor.params).vision
+        assert vision is not None  # The catalog requires params.vision with an mmproj.
+        return ["--mmproj", str(projector),
+                "--mmproj-offload" if self.n_gpu_layers > 0 else "--no-mmproj-offload",
+                "--image-max-tokens", str(vision.max_image_tokens)]
 
     def _placement_flags(self) -> list[str]:
         """Where weights live: VRAM, or split with system RAM for placement profiles."""
@@ -868,6 +933,11 @@ class TextHost:
                 shutil.rmtree(self.binary_dir)
             staged.replace(self.binary_dir)
         return self.binary_dir / relative
+
+
+def _sees_images(model: InstalledModel) -> bool:
+    """Only a real catalog descriptor with an mmproj download sees images."""
+    return getattr(model.descriptor, "vision", False) is True
 
 
 def _parse_params(params: dict[str, Any]) -> TextModelParams:

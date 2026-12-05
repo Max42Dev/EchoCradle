@@ -366,6 +366,11 @@ class ModelOrchestrator:
                 "capabilities": {
                     role: {**statuses[role], "pipeline_id": p.id,
                            "model_id": p.model_ids[0] if p.model_ids else None,
+                           # The configured agentic model sees images (it ships a
+                           # vision projector); requests with images need it.
+                           **({"vision": bool(p.model_ids)
+                               and self.catalog.get(p.model_ids[0]).vision}
+                              if role == "agentic" else {}),
                            **({"cached_only": True,
                                **self._visual_hosts[role].availability()}
                               if role in self._visual_hosts else {})}

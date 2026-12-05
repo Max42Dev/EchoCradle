@@ -44,7 +44,9 @@ from uuid import uuid4
 from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
 from orchestrator.config import ConfigurationError, OrchestratorConfig
-from orchestrator.hosts.text import ContextLimitError
+from orchestrator.hosts.text import ContextLimitError, ImageInputError
+from orchestrator.images import (IMAGE_MEDIA_TYPES, IMAGES_BYTES_LIMIT, ImageError,
+                                 inspect_image, text_only, tool_images)
 from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.scheduler import Scheduler
@@ -305,6 +307,10 @@ class _Job:
     cancel: threading.Event = field(default_factory=threading.Event)
     input_pcm: bytes | None = None
     input_visual: bytes | None = None
+    #: Bytes of the spec's image parts, in order; ``None`` entries wait for the
+    #: image job named by the same index of ``image_jobs``.
+    input_images: list[bytes | None] | None = None
+    image_jobs: tuple[str | None, ...] = ()
     batch_id: str | None = None
     depends_on: tuple[str, ...] = ()
     input_job: str | None = None
@@ -881,6 +887,7 @@ class _Runtime:
 
     def check_artifact_quota(self, additional: int, *, new_artifact: bool = True) -> None:
         input_bytes = sum(len(job.input_pcm or b"") + len(job.input_visual or b"")
+                          + sum(len(image or b"") for image in job.input_images or ())
                           for job in self.jobs.values())
         if ((new_artifact and len(self.artifacts) >= 256)
             or self.artifact_bytes + input_bytes + additional > ARTIFACT_LIMIT):
@@ -893,6 +900,10 @@ class _Runtime:
         from orchestrator.visual import validate_visual
 
         try:
+            if media_type == "image/jpeg":  # Image input for vision text models only.
+                if inspect_image(data).media_type != media_type:
+                    raise ValueError("JPEG upload is not a JPEG")
+                return
             validate_visual(data, media_type)
         except Exception as exc:
             raise ServiceError("INVALID_ARTIFACT", "Invalid visual container.") from exc
@@ -987,10 +998,11 @@ class _Runtime:
                  batch_id: str | None) -> _Job:
         """Validate one job against current state; nothing is registered or queued."""
         visual = spec.kind in VISUAL_KINDS
-        if self.capabilities()["kinds"][spec.kind]["state"] in (
-            "unsupported", "disabled", "unavailable",
-        ):
+        capability = self.capabilities()["kinds"][spec.kind]
+        if capability["state"] in ("unsupported", "disabled", "unavailable"):
             raise ServiceError("UNSUPPORTED_KIND", "Capability is not enabled.")
+        if spec.image_parts() and capability.get("vision") is not True:
+            raise ServiceError("VISION_UNSUPPORTED", "The agentic model cannot see images.")
         session = self.get_session(spec.session_id) if spec.session_id else None
         if spec.json_schema is not None and session and session.tools:
             raise ServiceError("INVALID_SPEC", "Tools and response schemas cannot be combined.")
@@ -1036,8 +1048,52 @@ class _Runtime:
                         or artifact.sample_rate != 16000 or len(artifact.pcm) > PCM_LIMIT):
                     raise ServiceError("INVALID_SPEC", "STT requires bounded 16 kHz PCM input.")
                 pcm = artifact.pcm
+        images, image_jobs = self._input_images(spec, refs)
+        depends_on = tuple(dict.fromkeys((*depends_on, *filter(None, image_jobs))))
         return _Job(str(uuid4()), spec, fingerprint, input_pcm=pcm, input_visual=visual_input,
+                    input_images=images, image_jobs=image_jobs,
                     batch_id=batch_id, depends_on=depends_on, input_job=input_job)
+
+    def _input_images(self, spec: JobSpec, refs: dict[str, _Job],
+                      ) -> tuple[list[bytes | None] | None, tuple[str | None, ...]]:
+        """Copy the bytes of a text job's image parts; image jobs not yet done deliver later.
+
+        An ``artifact_id`` part needs an uploaded PNG/JPEG; a ``job`` part an image
+        job (an implicit dependency). Bytes are copied, so the caller may release
+        its upload once the job is admitted.
+        """
+        parts = spec.image_parts()
+        if not parts:
+            return None, ()
+        images: list[bytes | None] = []
+        jobs: list[str | None] = []
+        for part in parts:
+            if "artifact_id" in part:
+                artifact = self.artifacts.get(part["artifact_id"])
+                if artifact is None:
+                    raise ServiceError("ARTIFACT_NOT_FOUND", "Unknown or expired artifact.", 404)
+                if artifact.media_type not in IMAGE_MEDIA_TYPES:
+                    raise ServiceError("INVALID_IMAGE", "Image parts need a PNG or JPEG artifact.")
+                images.append(memoryview(artifact.pcm).tobytes())
+                jobs.append(None)
+                continue
+            source = self._reference(part["job"], refs)
+            if source.spec.kind != "image":
+                raise ServiceError("INVALID_SPEC", "An image part's job must be an image job.")
+            if source.state == "succeeded":
+                artifact = self.artifacts.get(source.result["artifact_id"])
+                if artifact is None:
+                    raise ServiceError("ARTIFACT_NOT_FOUND", "Image job output expired.", 404)
+                images.append(memoryview(artifact.pcm).tobytes())
+                jobs.append(None)
+            else:
+                images.append(None)
+                jobs.append(source.id)
+        total = sum(len(image or b"") for image in images)
+        if total > IMAGES_BYTES_LIMIT:
+            raise ServiceError("INVALID_IMAGE", "Images exceed the per-request byte limit.")
+        self.check_artifact_quota(total, new_artifact=False)
+        return images, tuple(jobs)
 
     def _register(self, job: _Job, pending_refs: dict[str, _Job] | None = None) -> None:
         spec = job.spec
@@ -1129,7 +1185,7 @@ class _Runtime:
         job.cancel.set()
         if not job.host_pending:
             job.input_pcm = None
-            job.input_visual = None
+            job.input_visual = job.input_images = None
         job.state = "failed" if deadline else "cancelled"
         job.completed = time.monotonic()
         job.revision += 1
@@ -1155,7 +1211,7 @@ class _Runtime:
             return
         job.cancel.set()
         job.input_pcm = None
-        job.input_visual = None
+        job.input_visual = job.input_images = None
         job.state = "cancelled"
         job.completed = time.monotonic()
         job.revision += 1
@@ -1227,7 +1283,7 @@ class _Runtime:
             record["result"] = result
             if job.should_stop():
                 raise ServiceError("CANCELLED", "Tool outcome is unknown.", 409)
-            return result
+            return self._tool_result_images(result)
         except asyncio.TimeoutError as exc:
             raise ServiceError("TOOL_TIMEOUT", "Tool outcome is unknown.", 409) from exc
         finally:
@@ -1239,6 +1295,54 @@ class _Runtime:
             if job.state not in TERMINAL:
                 job.state = "running"
                 job.revision += 1
+
+    def _tool_result_images(self, result: Any) -> Any:
+        """Resolve a client tool result's image parts to bytes for the host (event loop).
+
+        A tool returns images as ``"images": [{"type": "image", "artifact_id": ...}]``
+        (an uploaded PNG/JPEG, consumed here) or ``{"type": "image", "job": <id>}``
+        (a succeeded image job's output). Anything unresolvable becomes a note the
+        model reads; the host validates the bytes and the model's vision.
+        """
+        parts = tool_images(result)
+        if not parts or not all(isinstance(part, dict) for part in parts):
+            return result
+        resolved: list[dict[str, Any]] = []
+        for part in parts:
+            artifact = None
+            if part.keys() == {"type", "artifact_id"} and isinstance(part["artifact_id"], str):
+                artifact = self.artifacts.pop(part["artifact_id"], None)
+                if artifact is not None:
+                    self.artifact_bytes -= len(artifact.pcm)
+            elif part.keys() == {"type", "job"} and isinstance(part["job"], str):
+                source = self.jobs.get(part["job"])
+                if source is not None and source.spec.kind == "image" and source.state == "succeeded":
+                    artifact = self.artifacts.get(source.result["artifact_id"])
+            if (part.get("type") != "image" or artifact is None
+                    or artifact.media_type not in IMAGE_MEDIA_TYPES):
+                return {**result, "images": "omitted: unknown, expired or non-image reference"}
+            resolved.append({"type": "image", "data": memoryview(artifact.pcm).tobytes()})
+        return {**result, "images": resolved}
+
+    @staticmethod
+    def _host_messages(job: _Job) -> tuple[list[dict[str, Any]], list[Any]]:
+        """The job's messages with image parts carrying their bytes, plus the images."""
+        data = list(getattr(job, "input_images", None) or ())
+        if any(image is None for image in data):
+            raise ServiceError("ARTIFACT_NOT_FOUND", "An input image is unavailable.", 404)
+        try:
+            images = [inspect_image(image) for image in data]
+        except ImageError as exc:
+            raise ServiceError("INVALID_IMAGE", str(exc)) from None
+        pending = iter(data)
+        messages: list[dict[str, Any]] = []
+        for message in job.spec.messages:
+            content = message["content"]
+            if isinstance(content, list):
+                content = [{"type": "image", "data": next(pending)} if part["type"] == "image"
+                           else dict(part) for part in content]
+            messages.append({"role": message["role"], "content": content})
+        return messages, images
 
     def _emit_from_worker(self, job: _Job, text: str) -> None:
         if job.should_stop():
@@ -1333,7 +1437,7 @@ class _Runtime:
             return self._infer_visual(job)
         if spec.kind == "text":
             registry = _RemoteRegistry(self, job)
-            messages = list(spec.messages)
+            messages, images = self._host_messages(job)
             if spec.text:
                 messages.append({"role": "user", "content": spec.text})
             host = self.facade.text
@@ -1346,12 +1450,20 @@ class _Runtime:
                                    f"maximum of {exc.maximum} tokens.") from None
             # Tokenize a conservative serialized prompt/schema budget before
             # inference; exact model chat-template accounting is a later host API.
+            # /tokenize cannot see images: each counts its conservative estimate.
             serialized = encode({
-                "messages": messages, "tools": registry.specs(),
-                "json_schema": spec.json_schema,
+                "messages": [{**message, "content": text_only(message["content"])}
+                             for message in messages],
+                "tools": registry.specs(), "json_schema": spec.json_schema,
             }).decode()
+            try:
+                image_tokens = host.image_tokens(images) if images else 0
+            except ImageInputError as exc:
+                raise ServiceError("VISION_UNSUPPORTED", "The agentic model cannot see "
+                                   "images.") from exc
             tokens = host._post("/tokenize", {"content": serialized}).get("tokens")
-            if not isinstance(tokens, list) or len(tokens) + spec.max_tokens + 256 > window:
+            if (not isinstance(tokens, list)
+                    or len(tokens) + image_tokens + spec.max_tokens + 256 > window):
                 raise ServiceError("CONTEXT_LIMIT", f"Prompt and output exceed the "
                                    f"{window}-token context window.")
             options = {"max_tokens": spec.max_tokens, "temperature": spec.temperature,
@@ -1406,8 +1518,9 @@ class _Runtime:
             # The real host invokes synchronously and returns calls in invocation
             # order. Model IDs are only available after invoke returns; never
             # invent a model_call_id on the socket.
+            # Records keep the wire result (image parts as references, not bytes).
             for call, record in zip(calls, registry.calls, strict=True):
-                record.update(id=call.id, result=call.result)
+                record.update(id=call.id)
             result = {"text": text, "calls": registry.calls}
             encode(result, JSON_LIMIT - 2048)
             self.validate_success(job, result)
@@ -1464,7 +1577,7 @@ class _Runtime:
             job.error = self.service_error(error).body(job.id)["error"]
             job.completed = time.monotonic()
             job.input_pcm = None
-            job.input_visual = None
+            job.input_visual = job.input_images = None
             job.revision += 1
             self._notify_soon(job)
         self._finished(identifier, ok=False)
@@ -1488,12 +1601,19 @@ class _Runtime:
     def _deliver(self, job: _Job) -> None:
         """Hand a succeeded visual output to the jobs that consume it (before any await)."""
         artifact = self.artifacts.get((job.result or {}).get("artifact_id", ""))
-        for other in self.jobs.values():
+        for other in list(self.jobs.values()):
             if other.input_job == job.id and other.state not in TERMINAL:
                 if artifact is None:
                     self._cancel_dependent(other.id, job)
                 else:
                     other.input_visual = memoryview(artifact.pcm).tobytes()
+            if job.id in other.image_jobs and other.state not in TERMINAL:
+                if artifact is None or other.input_images is None:
+                    self._cancel_dependent(other.id, job)
+                    continue
+                for index, source in enumerate(other.image_jobs):
+                    if source == job.id:
+                        other.input_images[index] = memoryview(artifact.pcm).tobytes()
 
     def _finished(self, identifier: str, *, ok: bool) -> None:
         if self.scheduler is None:
@@ -1537,7 +1657,7 @@ class _Runtime:
             # Publication must charge retained artifacts and other jobs, not
             # this completed input. Pending/cancelled natives keep theirs.
             job.input_pcm = None
-            job.input_visual = None
+            job.input_visual = job.input_images = None
             if job.should_stop():
                 self.cancel_job(job, deadline=not job.cancel.is_set())
             elif job.state not in TERMINAL:
@@ -1585,7 +1705,7 @@ class _Runtime:
                         future.exception()
                     job.host_pending = False
                     job.input_pcm = None
-                    job.input_visual = None
+                    job.input_visual = job.input_images = None
                     job.revision += 1
                     self._finished(job.id, ok=job.state == "succeeded")
 
@@ -1595,7 +1715,7 @@ class _Runtime:
                     ticket.release()
                 job.host_pending = False
                 job.input_pcm = None
-                job.input_visual = None
+                job.input_visual = job.input_images = None
                 self._finished(job.id, ok=job.state == "succeeded")
             job.revision += 1
             await self.notify(job, "job.state", self.job_snapshot(job))
@@ -1844,7 +1964,7 @@ def create_app(
         if runtime.state in ("draining", "stopped"):
             raise ServiceError("NOT_READY", "The service is draining.", 503)
         media_type = request.headers.get("content-type")
-        if media_type in ("image/png", "model/gltf-binary"):
+        if media_type in ("image/png", "image/jpeg", "model/gltf-binary"):
             return runtime.publish_visual(await request.body(), media_type)
         if request.headers.get("content-type") != "application/octet-stream":
             raise ServiceError("INVALID_CONTENT_TYPE", "Expected raw PCM octet-stream.", 415)

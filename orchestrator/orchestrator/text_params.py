@@ -11,8 +11,15 @@ which sampling set to use::
         "reasoning": {"control": "enable_thinking"},
         "sampling": {"off": {"temperature": 0.7, "top_p": 0.8},
                      "on": {"temperature": 0.6, "top_p": 0.95}},
-        "chat_template_kwargs": {...} # static template options (never reasoning)
+        "chat_template_kwargs": {...}, # static template options (never reasoning)
+        "vision": {"patch_px": 32, "max_image_tokens": 2048}
     }
+
+``vision`` is declared exactly by models with a vision projector (catalog ``mmproj``
+download): ``patch_px`` is the image side in pixels that one token covers and
+``max_image_tokens`` the per-image cap the server enforces (llama.cpp
+``--image-max-tokens``); together they bound an image's prompt tokens
+(:func:`orchestrator.images.estimate_tokens`).
 
 Reasoning controls:
 
@@ -49,7 +56,7 @@ DEFAULT_CONTEXT = 4096
 CONTEXT_FLOOR = 512
 CONTEXT_CEILING = 1 << 20
 _PARAM_KEYS = frozenset({"context", "max_context", "reasoning", "sampling",
-                         "chat_template_kwargs"})
+                         "chat_template_kwargs", "vision"})
 _RESERVED_TEMPLATE_KEYS = frozenset({"enable_thinking", "reasoning_effort"})
 
 
@@ -70,6 +77,24 @@ def _sampling_set(value: Any, name: str) -> dict[str, float | int]:
 
 
 @dataclass(frozen=True)
+class VisionParams:
+    """How a vision model's images become prompt tokens (catalog ``params.vision``)."""
+
+    patch_px: int
+    max_image_tokens: int
+
+    @classmethod
+    def parse(cls, value: Any) -> VisionParams:
+        if (not isinstance(value, dict) or set(value) != {"patch_px", "max_image_tokens"}
+                or type(value["patch_px"]) is not int or not 1 <= value["patch_px"] <= 1024
+                or type(value["max_image_tokens"]) is not int
+                or not 1 <= value["max_image_tokens"] <= 65536):
+            raise ValueError("vision must be {'patch_px': 1..1024, "
+                             "'max_image_tokens': 1..65536}")
+        return cls(value["patch_px"], value["max_image_tokens"])
+
+
+@dataclass(frozen=True)
 class TextModelParams:
     """Validated text-model ``params`` from the catalog."""
 
@@ -79,6 +104,8 @@ class TextModelParams:
     sampling_off: Mapping[str, float | int] = field(default_factory=dict)
     sampling_on: Mapping[str, float | int] = field(default_factory=dict)
     chat_template_kwargs: Mapping[str, Any] = field(default_factory=dict)
+    #: Image token parameters; ``None`` for models without a vision projector.
+    vision: VisionParams | None = None
 
     @classmethod
     def parse(cls, params: Mapping[str, Any]) -> TextModelParams:
@@ -108,6 +135,7 @@ class TextModelParams:
             sampling_off=_sampling_set(sampling.get("off", {}), "off"),
             sampling_on=_sampling_set(sampling.get("on", sampling.get("off", {})), "on"),
             chat_template_kwargs=dict(template),
+            vision=VisionParams.parse(params["vision"]) if "vision" in params else None,
         )
 
     def template_kwargs(self, reasoning: str) -> dict[str, Any]:

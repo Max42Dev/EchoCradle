@@ -20,6 +20,7 @@ from uuid import UUID
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from .images import IMAGES_LIMIT
 from .text_params import CONTEXT_CEILING, CONTEXT_FLOOR, REASONING_MODES
 
 
@@ -286,13 +287,21 @@ class JobSpec:
         messages = data.get("messages", [])
         if not isinstance(messages, list) or len(messages) > 64:
             raise ServiceError("INVALID_SPEC", "At most 64 messages are permitted.")
+        images = 0
         for message in messages:
             if not isinstance(message, dict):
                 raise ServiceError("INVALID_SPEC", "Expected a message object.")
             fields(message, {"role", "content"}, {"role", "content"})
             if message["role"] not in ("system", "user", "assistant"):
                 raise ServiceError("INVALID_SPEC", "Invalid message role.")
-            string(message["content"], 16_384)
+            if isinstance(message["content"], list):
+                images += _content_parts(message["content"], message["role"], batch)
+            else:
+                string(message["content"], 16_384)
+        if images > IMAGES_LIMIT:
+            raise ServiceError("INVALID_SPEC", f"At most {IMAGES_LIMIT} images per request.")
+        if images and kind != "text":
+            raise ServiceError("INVALID_SPEC", "Images require a text job.")
         temperature = data.get("temperature")
         if temperature is not None and (
                 type(temperature) not in (int, float) or not 0 <= temperature <= 2
@@ -361,6 +370,48 @@ class JobSpec:
             streaming=streaming, json_schema=schema,
         )
 
+    def image_parts(self) -> list[dict[str, str]]:
+        """The image parts of the messages, in order (validated by :meth:`parse`)."""
+        return [part for message in self.messages if isinstance(message["content"], list)
+                for part in message["content"] if part["type"] == "image"]
+
+    @property
+    def image_jobs(self) -> tuple[str, ...]:
+        """Jobs (IDs or batch refs) whose output images the messages reference."""
+        return tuple(dict.fromkeys(part["job"] for part in self.image_parts() if "job" in part))
+
+
+def _content_parts(parts: Any, role: str, batch: bool) -> int:
+    """Validate a message's content parts; returns its image count.
+
+    ``{"type": "text", "text": str}`` and, in user messages only,
+    ``{"type": "image", "artifact_id": <uploaded PNG/JPEG artifact>}`` or
+    ``{"type": "image", "job": <image job ID, or an earlier batch ref>}``.
+    No URLs or inline data: images are uploaded artifacts or job outputs.
+    """
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 32:
+        raise ServiceError("INVALID_SPEC", "Message content holds 1..32 parts.")
+    images = 0
+    for part in parts:
+        if not isinstance(part, dict) or part.get("type") not in ("text", "image"):
+            raise ServiceError("INVALID_SPEC", "Content parts are text or image parts.")
+        if part["type"] == "text":
+            fields(part, {"type", "text"}, {"type", "text"})
+            string(part["text"], 16_384)
+            continue
+        if role != "user":
+            raise ServiceError("INVALID_SPEC", "Images are only valid in user messages.")
+        if set(part) == {"type", "artifact_id"}:
+            if uuid_string(part["artifact_id"]) != part["artifact_id"]:
+                raise ServiceError("INVALID_SPEC", "Expected a canonical UUID string.")
+        elif set(part) == {"type", "job"}:
+            if _reference(part["job"], batch) != part["job"]:
+                raise ServiceError("INVALID_SPEC", "Expected a canonical job reference.")
+        else:
+            raise ServiceError("INVALID_SPEC", "An image part names an artifact_id or a job.")
+        images += 1
+    return images
+
 
 @dataclass(frozen=True)
 class BatchSpec:
@@ -381,7 +432,8 @@ class BatchSpec:
             spec = JobSpec.parse(item, batch=True)
             if spec.ref in refs:
                 raise ServiceError("INVALID_SPEC", "Duplicate batch ref.")
-            for reference in (*spec.depends_on, *((spec.input_job,) if spec.input_job else ())):
+            for reference in (*spec.depends_on, *((spec.input_job,) if spec.input_job else ()),
+                              *spec.image_jobs):
                 if reference not in refs and not _is_uuid(reference):
                     raise ServiceError("INVALID_SPEC", "A batch ref may only name an earlier "
                                                        "job of the same batch.")
