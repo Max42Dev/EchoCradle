@@ -17,6 +17,13 @@ namespace EchoCradle.Rpg
     /// </summary>
     public sealed class GameplayAgentService
     {
+        /// <summary>
+        /// Deadline for every in-game LLM call. The agentic model (Qwen4) reasons at its
+        /// default effort ("low"), which may think for up to 2048 tokens before answering
+        /// (~73 s at 28 tok/s on an L4) and may first need a reload after visual jobs.
+        /// </summary>
+        public const int LlmDeadlineMs = 120000;
+
         private readonly OrchestratorClient _client;
 
         public GameplayAgentService(OrchestratorClient client)
@@ -124,7 +131,7 @@ namespace EchoCradle.Rpg
                     }
                 };
 
-                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.7f, 60000, onDelta, token).ConfigureAwait(false);
+                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.7f, LlmDeadlineMs, onDelta, token).ConfigureAwait(false);
                 string text = WorldRepository.SanitizeAssistantProse(job.Text);
                 if (string.IsNullOrEmpty(text))
                     text = BuildFallbackNpcReply(repo, npc, player, cleanInput, effects);
@@ -272,7 +279,7 @@ namespace EchoCradle.Rpg
                     }
                 };
 
-                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.65f, 60000, onDelta, token).ConfigureAwait(false);
+                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.65f, LlmDeadlineMs, onDelta, token).ConfigureAwait(false);
                 string narration = WorldRepository.SanitizeAssistantProse(job.Text);
                 if (string.IsNullOrEmpty(narration))
                     narration = effects.Count > 0 ? string.Join(" ", effects) : ResolveDeterministicFreeform(repo, intent, effects);
@@ -399,7 +406,7 @@ namespace EchoCradle.Rpg
                     }
                 };
 
-                OrchestratorJob job = await _client.TextAsync(messages, 200, 0.65f, 45000, null, token).ConfigureAwait(false);
+                OrchestratorJob job = await _client.TextAsync(messages, 200, 0.65f, LlmDeadlineMs, null, token).ConfigureAwait(false);
                 directorSummary = WorldRepository.SanitizeAssistantProse(job.Text);
                 if (!string.IsNullOrEmpty(directorSummary))
                 {

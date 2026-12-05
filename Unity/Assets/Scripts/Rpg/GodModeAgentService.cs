@@ -609,7 +609,7 @@ namespace EchoCradle.Rpg
                     }
                 };
 
-                OrchestratorJob job = await _client.TextAsync(messages, 300, 0.3f, 60000, onDelta, token).ConfigureAwait(false);
+                OrchestratorJob job = await _client.TextAsync(messages, 300, 0.3f, GameplayAgentService.LlmDeadlineMs, onDelta, token).ConfigureAwait(false);
                 if (auditLog.Count == 0 && IsActionOrientedRequest(request))
                 {
                     ExecuteDeterministicGodFallback(repo, request, auditLog);

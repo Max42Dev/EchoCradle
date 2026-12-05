@@ -2,7 +2,7 @@
     "version": 1,
     "comment": "Open-weight models only. vram_gb is the PEAK footprint, not download size. tier = lowest machine tier that runs it comfortably. All URLs verified 2026-09-30.",
     "preferred_models": {
-        "text": "granite-4.2-8b-q4km",
+        "text": "qwen4-35b-a3b-ud-q4kxl",
         "tts": "kokoro-en-v0_19",
         "stt": "sensevoice-small"
     },

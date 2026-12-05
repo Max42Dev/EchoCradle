@@ -1221,7 +1221,7 @@ namespace EchoCradle.Rpg
                     {
                         await _owner.Client.ResetSessionAsync(_interviewState.ToolDeclarations(), _interviewState.SessionHandler(), _appCts.Token);
                         JArray msgs = _interviewState.Messages(_interviewHistory, prompts, false, false);
-                        OrchestratorJob job = await _owner.Client.TextAsync(msgs, 220, 0.6f, 60000, null, _appCts.Token);
+                        OrchestratorJob job = await _owner.Client.TextAsync(msgs, 220, 0.6f, GameplayAgentService.LlmDeadlineMs, null, _appCts.Token);
                         assistantReply = WorldRepository.SanitizeAssistantProse(job.Text);
                     }
                     finally
@@ -2932,7 +2932,7 @@ namespace EchoCradle.Rpg
             },
             ["pipelines"] = new JObject
             {
-                ["agentic"] = "granite-4.2-8b-q4km:cuda",
+                ["agentic"] = "qwen4-35b-a3b-ud-q4kxl:cuda",
                 ["tts"] = "kokoro-en-v0_19:cpu",
                 ["stt"] = "sensevoice-small:cpu",
                 ["image"] = "dreamshaper-8:cuda"

@@ -8,7 +8,7 @@
         "residency": "staged"
     },
     "pipelines": {
-        "agentic": "granite-4.2-8b-q4km:cuda",
+        "agentic": "qwen4-35b-a3b-ud-q4kxl:cuda",
         "tts": "kokoro-en-v0_19:cpu",
         "stt": "sensevoice-small:cpu",
         "image": "dreamshaper-8:cuda"

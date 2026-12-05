@@ -93,12 +93,13 @@ def test_explicit_model_that_does_not_fit_is_rejected():
 
 
 @pytest.mark.parametrize("modality, expected", [
-    (Modality.TEXT, "granite-4.2-8b-q4km"),
+    (Modality.TEXT, "qwen4-35b-a3b-ud-q4kxl"),
     (Modality.TTS, "kokoro-en-v0_19"),
     (Modality.STT, "sensevoice-small"),
 ])
 def test_shipped_preferred_defaults(modality: Modality, expected: str) -> None:
-    plan = Planner(Catalog.default(), _report(24.0)).plan(modality)
+    # This planner only knows full-GPU costs; Qwen4 (24.9 GiB) needs a 48 GiB card here.
+    plan = Planner(Catalog.default(), _report(48.0)).plan(modality)
     assert plan.model.id == expected
     assert "catalog preference" in plan.reason
 

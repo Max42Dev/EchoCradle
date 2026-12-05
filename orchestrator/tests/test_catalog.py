@@ -41,7 +41,7 @@ def test_horizon_is_an_optional_official_single_file_model() -> None:
     )
     assert model.params["reasoning"] == {"control": "enable_thinking", "default": "off"}
     assert model.params["context"] == 8192
-    assert catalog.preferred_model_id(Modality.TEXT) == "granite-4.2-8b-q4km"
+    assert catalog.preferred_model_id(Modality.TEXT) == "qwen4-35b-a3b-ud-q4kxl"
     assert ModelDescriptor.from_dict(model.to_dict()) == model
 
 
