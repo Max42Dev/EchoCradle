@@ -5,13 +5,15 @@ namespace EchoCradle.Orchestration
     /// <summary>
     /// How much a text call may think before answering. Identical for every model: the
     /// orchestrator catalog maps it to the model's own switch and sampling set; models
-    /// without reasoning ignore it. Thinking is never part of the returned or streamed text,
-    /// but it spends <c>maxTokens</c>, so Low/High calls need a larger output budget and
-    /// usually a larger context window.
+    /// without reasoning ignore it. A call that passes no mode (<c>null</c>) gets the model's
+    /// catalog default: Low for the Qwen reasoning models, Off for the rest. Thinking is never
+    /// part of the returned or streamed text and does not spend <c>maxTokens</c>: a thinking call
+    /// gets a per-mode allowance on top (Low 2048, High 8192 tokens) after which the server ends
+    /// thinking, so the call's context window must hold prompt, allowance and answer.
     /// </summary>
     public enum OrchestratorReasoning
     {
-        /// <summary>Answer directly (lowest latency; the default).</summary>
+        /// <summary>Answer directly (lowest latency).</summary>
         Off,
         /// <summary>Brief thinking before the answer.</summary>
         Low,
@@ -36,13 +38,14 @@ namespace EchoCradle.Orchestration
 
         /// <summary>
         /// Adds the optional fields: no temperature means the model's sampling default for the
-        /// reasoning mode (an explicit value overrides it); no context window means the model's
-        /// configured context. Above the model's maximum the job fails with CONTEXT_LIMIT.
+        /// reasoning mode (an explicit value overrides it); no reasoning means the model's default
+        /// mode (an explicit Off is sent); no context window means the model's configured context.
+        /// Above the model's maximum the job fails with CONTEXT_LIMIT.
         /// </summary>
-        internal static void Apply(JObject spec, float? temperature, OrchestratorReasoning reasoning, int? contextWindow)
+        internal static void Apply(JObject spec, float? temperature, OrchestratorReasoning? reasoning, int? contextWindow)
         {
             if (temperature.HasValue) spec["temperature"] = temperature.Value;
-            if (reasoning != OrchestratorReasoning.Off) spec["reasoning"] = Wire(reasoning);
+            if (reasoning.HasValue) spec["reasoning"] = Wire(reasoning.Value);
             if (contextWindow.HasValue) spec["context_window"] = contextWindow.Value;
         }
 
