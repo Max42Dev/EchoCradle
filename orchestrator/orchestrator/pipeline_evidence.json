@@ -263,24 +263,57 @@
             "blockers": [
                 "Exact upstream Silero revision for renamed release artifact not established; installer does not enforce published digest"
             ]
+        },
+        "qwen4-35b-a3b-ud-q4kxl": {
+            "descriptor_sha256": "9ba235d2d0019be58ee34c230b8dbd0e4f6a1eb413465727783627b71cc42ad3",
+            "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/849378c8db0d4537b7c6731738147378729d8920/LICENSE",
+            "download_source": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            "metadata_source": "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c",
+            "sha256": null,
+            "size_bytes": null,
+            "downloads": [
+                {
+                    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                    "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+                    "size_bytes": 24719106144
+                },
+                {
+                    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                    "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+                    "size_bytes": 11520258240
+                },
+                {
+                    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-F16.gguf",
+                    "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+                    "size_bytes": 899283200
+                }
+            ],
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "checked_at": "2026-12-05",
+            "notes": "Official Qwen/Qwen4-35B-A3B and unsloth/Qwen4-35B-A3B-GGUF declare Apache-2.0 (LICENSE files present, repos not gated); anonymous HEAD on all three files returned 302 to the HF CDN; sha256 from HF LFS metadata and verified locally after download on 2026-12-05. Not a runtime or complete-stack approval.",
+            "blockers": []
         }
     },
     "runtimes": {
-        "runtime:llama.cpp:b11471:win-cuda-12.4-x64": {
-            "revision": "42b021b4dc42be573f1e1463528532fc8294c650",
-            "license_source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/LICENSE",
-            "metadata_source": "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b11471",
+        "runtime:llama.cpp:b13007:win-cuda-12.4-x64": {
+            "revision": "8f50b1db9a53059029f35bb6ae0084c01cee7b0b",
+            "license_source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/8f50b1db9a53059029f35bb6ae0084c01cee7b0b/LICENSE",
+            "metadata_source": "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13007",
             "archives": [
                 {
-                    "asset_id": 618709307,
-                    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11471/llama-b11471-bin-win-cuda-12.4-x64.zip",
+                    "asset_id": 836640705,
+                    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13007/llama-b13007-bin-win-cuda-12.4-x64.zip",
                     "head_status": 200,
-                    "size_bytes": 264520331,
-                    "sha256": "82a28a063dd6d99dd148e25323bdefb3f029a003de9e614b8a0931173f3c60af"
+                    "size_bytes": 375814085,
+                    "sha256": "67cd80cea809282ce576a623306f948b545076e01ef61c59b56cb179a76851b5"
                 },
                 {
-                    "asset_id": 618706186,
-                    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11471/cudart-llama-bin-win-cuda-12.4-x64.zip",
+                    "asset_id": 836635920,
+                    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13007/cudart-llama-bin-win-cuda-12.4-x64.zip",
                     "head_status": 200,
                     "size_bytes": 391443627,
                     "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
@@ -291,14 +324,14 @@
                 {
                     "id": "llama.cpp/ggml",
                     "license": "MIT",
-                    "source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/LICENSE"
+                    "source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/8f50b1db9a53059029f35bb6ae0084c01cee7b0b/LICENSE"
                 },
                 {
                     "id": "llvm-openmp",
                     "version": "20.1.8",
                     "license": "Apache-2.0 WITH LLVM-exception",
                     "source": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-20.1.8/LICENSE.TXT",
-                    "build_source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/ggml/src/CMakeLists.txt"
+                    "build_source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/8f50b1db9a53059029f35bb6ae0084c01cee7b0b/ggml/src/CMakeLists.txt"
                 },
                 {
                     "id": "cuda-cudart",
@@ -314,9 +347,9 @@
                 }
             ],
             "build_sources": [
-                "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/.github/actions/windows-setup-cuda/action.yml",
-                "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/.github/workflows/release.yml",
-                "https://raw.githubusercontent.com/ggml-org/llama.cpp/42b021b4dc42be573f1e1463528532fc8294c650/tools/ui/CMakeLists.txt"
+                "https://raw.githubusercontent.com/ggml-org/llama.cpp/8f50b1db9a53059029f35bb6ae0084c01cee7b0b/.github/actions/windows-setup-cuda/action.yml",
+                "https://raw.githubusercontent.com/ggml-org/llama.cpp/8f50b1db9a53059029f35bb6ae0084c01cee7b0b/.github/workflows/release.yml",
+                "https://raw.githubusercontent.com/ggml-org/llama.cpp/8f50b1db9a53059029f35bb6ae0084c01cee7b0b/tools/ui/CMakeLists.txt"
             ],
             "blockers": [
                 "NVIDIA EULA allows listed runtime/BLAS redistribution subject to distribution requirements, not an MIT grant or unconditional redistribution clearance",

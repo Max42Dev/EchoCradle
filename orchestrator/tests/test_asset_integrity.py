@@ -68,10 +68,13 @@ def test_packaged_metadata_matches_published_audit() -> None:
                         "pipeline_evidence.json").read_text(encoding="utf-8"))
     for descriptor in Catalog.default():
         record = audit["models"][descriptor.id]
-        assert descriptor.url == record["download_source"]
+        assert descriptor.source_url == record["download_source"]
         assert descriptor.revision == record["revision"]
         assert descriptor.sha256 == record["sha256"]
         assert descriptor.size_bytes == record["size_bytes"]
+        # Multi-file models pin every file; the audit records each one.
+        assert [(d.url, d.sha256, d.size_bytes) for d in descriptor.downloads] == [
+            (d["url"], d["sha256"], d["size_bytes"]) for d in record.get("downloads", [])]
     runtime = RuntimeCatalog.default().get("llama.cpp")
     record = audit["runtimes"][RuntimeAssets.identity(runtime)]
     assert runtime.archives == tuple(a["url"] for a in record["archives"])

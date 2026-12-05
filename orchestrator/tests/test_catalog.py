@@ -16,7 +16,7 @@ def test_default_catalog_loads_and_is_open_weight():
     assert len(catalog) >= 6
     for model in catalog:
         assert model.license, f"{model.id} has no licence"
-        assert model.url.startswith("https://"), f"{model.id} url is not https"
+        assert model.source_url.startswith("https://"), f"{model.id} url is not https"
         assert model.size_gb > 0
 
 

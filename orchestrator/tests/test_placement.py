@@ -128,9 +128,11 @@ def test_catalog_round_trips_placement_and_rejects_it_off_text() -> None:
 
 def test_existing_models_keep_full_gpu_pipelines() -> None:
     catalog = Catalog.default()
-    assert all(model.placement is None for model in catalog)
+    assert {m.id for m in catalog if m.placement is not None} == {"qwen4-35b-a3b-ud-q4kxl"}
     for row in PipelineCatalog.default(catalog).candidates("agentic"):
         model = catalog.get(row.model_ids[0])
+        if model.placement is not None:
+            continue
         assert row.placement is None and "placement" not in row.to_dict()
         assert row.peak_vram_gib == row.resident_vram_gib == model.vram_gb
         assert row.peak_ram_gib == min(model.ram_gb, 2.0) and row.resident_ram_gib is None

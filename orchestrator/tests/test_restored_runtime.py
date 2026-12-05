@@ -26,8 +26,8 @@ from test_resolution import hardware
 def restored(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", Mock(side_effect=AssertionError("No network")))
     runtime = RuntimeDescriptor(
-        "llama.cpp", "b11471", "win-cuda-12.4-x64", "llama-server.exe",
-        ("https://example.invalid/b11471/runtime.zip",),
+        "llama.cpp", "b13007", "win-cuda-12.4-x64", "llama-server.exe",
+        ("https://example.invalid/b13007/runtime.zip",),
         archive_sha256=("a" * 64,), archive_size_bytes=(650_000_000,),
         installed_size_bytes=14,
     )

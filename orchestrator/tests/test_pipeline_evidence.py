@@ -19,7 +19,9 @@ def test_every_inventory_model_has_descriptor_bound_audit() -> None:
         assert record["descriptor_sha256"] == pipelines._deployment_fingerprint(model)
         assert record["head_status"] == 200
         assert record["anonymous_download"] is True
-        assert record["size_bytes"] > 0
+        sizes = ([d["size_bytes"] for d in record["downloads"]] if model.downloads
+                 else [record["size_bytes"]])
+        assert sizes and all(size > 0 for size in sizes)
         assert record["revision"] not in ("main", "latest", "master")
 
 

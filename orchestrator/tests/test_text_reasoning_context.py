@@ -98,12 +98,15 @@ def test_every_catalog_text_model_declares_the_new_shape() -> None:
     controls = {}
     for model in Catalog.default().by_modality(Modality.TEXT):
         params = TextModelParams.parse(model.params)
-        assert params.context <= params.max_context <= 16384
+        # Small dense models stay bounded; Qwen4's hybrid attention has a small KV cache.
+        bound = 131072 if model.id == "qwen4-35b-a3b-ud-q4kxl" else 16384
+        assert params.context <= params.max_context <= bound
         assert "enable_thinking" not in model.params
         controls[model.id] = params.reasoning_control
     assert {controls[i] for i in ("granite-4.2-8b-q4km", "granite-4.2-3b-q4km",
                                   "k2-horizon-7b-q4km", "qwen3-8b-q4km")} == {"enable_thinking"}
     assert {c for i, c in controls.items() if i.startswith("qwen2.5")} == {"none"}
+    assert controls["qwen4-35b-a3b-ud-q4kxl"] == "reasoning_effort"
 
 
 def test_qwen4_example_params_parse() -> None:

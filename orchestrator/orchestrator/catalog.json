@@ -444,6 +444,80 @@
                 "sample_rate": 16000
             },
             "notes": "Endpointing helper, not a recogniser. Optional."
+        },
+        {
+            "id": "qwen4-35b-a3b-ud-q4kxl",
+            "modality": "text",
+            "family": "Qwen4",
+            "tier": 3,
+            "quality": 0.95,
+            "license": "Apache-2.0",
+            "shippable": true,
+            "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+            "downloads": [
+                {
+                    "role": "model",
+                    "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                    "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+                    "size_bytes": 24719106144
+                },
+                {
+                    "role": "part",
+                    "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                    "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+                    "size_bytes": 11520258240
+                },
+                {
+                    "role": "mmproj",
+                    "path": "mmproj-F16.gguf",
+                    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-F16.gguf",
+                    "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+                    "size_bytes": 899283200
+                }
+            ],
+            "size_gb": 34.59,
+            "vram_gb": 24.9,
+            "ram_gb": 2.5,
+            "placement": {
+                "gpu_base_vram_gib": 4.5,
+                "moe_layers": 40,
+                "expert_gib_per_layer": 0.51,
+                "host_ram_gib": 1.5,
+                "host_tensors": [
+                    {
+                        "pattern": "per_layer_token_embd",
+                        "size_gib": 10.71,
+                        "ram_gib": 1.0
+                    }
+                ],
+                "kv_gib_per_1k_tokens": 0.03
+            },
+            "params": {
+                "context": 16384,
+                "max_context": 131072,
+                "reasoning": {
+                    "control": "reasoning_effort"
+                },
+                "sampling": {
+                    "off": {
+                        "temperature": 0.7,
+                        "top_p": 0.8,
+                        "top_k": 20,
+                        "min_p": 0,
+                        "presence_penalty": 1.5
+                    },
+                    "on": {
+                        "temperature": 1.0,
+                        "top_p": 0.95,
+                        "top_k": 20,
+                        "min_p": 0,
+                        "presence_penalty": 0
+                    }
+                }
+            },
+            "notes": "Qwen4 MoE (35B total / ~3B active) + 20.5B per-layer n-gram table. Unsloth UD-Q4_K_XL split GGUF: -m gets split 1, split 2 is the n-gram table kept in system RAM (memory-mapped). Shares VRAM and RAM via MoE expert offload. Needs llama.cpp b13005+. Placement numbers are estimates until measured."
         }
     ]
 }
