@@ -316,6 +316,8 @@ class _Job:
     input_job: str | None = None
     queued_at: float = field(default_factory=time.monotonic)
     started_at: float | None = None
+    #: The admission ticket while the job runs (preemption of its model load).
+    ticket: Any = None
 
     @property
     def role(self) -> str:
@@ -632,6 +634,7 @@ class _Runtime:
                 changed=lambda entry: post(self._phase, entry.key, entry.phase,
                                            dict(entry.wait) if entry.wait else None),
                 warm=self._warm,
+                preempt=self._preempt,
             )
         return self.scheduler
 
@@ -1586,8 +1589,20 @@ class _Runtime:
             self._notify_soon(job)
         self._finished(identifier, ok=False)
 
+    def _preempt(self, entry: Any) -> bool:
+        """Scheduler thread: abort a background job's model load (nothing produced yet);
+        ``run_job`` then requeues it."""
+        job = self.jobs.get(entry.key)
+        ticket = job.ticket if job is not None else None
+        if ticket is None or not ticket.preempt():
+            return False
+        log.info("Preempting the model load of background job %s (%s)", job.id, job.spec.kind)
+        return True
+
     def _warm(self, role: str, ticket: Any) -> None:
         """Scheduler thread: reload an interactive model evicted for preparation."""
+        log.info("Restoring %s after preparation", role)
+
         def run() -> None:
             try:
                 ticket.should_stop = lambda: self.state in ("draining", "stopped")
@@ -1642,10 +1657,13 @@ class _Runtime:
         job.phase, job.wait = "running", None
         job.revision += 1
         native: asyncio.Future[Any] | None = None
+        preempted = False
         try:
             await self.notify(job, "job.state", self.job_snapshot(job))
-            # A model load under this ticket stops when the job is cancelled.
+            # A model load under this ticket stops when the job is cancelled
+            # (or preempted, see ``_preempt``).
             ticket.should_stop = job.should_stop
+            job.ticket = ticket
             native = self.native_call(job.role, self.infer, job, ticket)
             try:
                 result = await asyncio.shield(native)
@@ -1686,9 +1704,11 @@ class _Runtime:
                 if name == "text" and job.spec.streaming:
                     await self.notify(job, "text.end", {"text": job.result["text"]})
         except Exception as exc:
-            if not isinstance(exc, ServiceError):
+            preempted = (isinstance(exc, AdmissionError) and exc.code == "PREEMPTED"
+                         and job.state == "running" and not job.should_stop())
+            if not isinstance(exc, ServiceError) and not preempted:
                 log.exception("Local inference failed: kind=%s job=%s", job.spec.kind, job.id)
-            if job.state not in TERMINAL:
+            if job.state not in TERMINAL and not preempted:
                 error = self.service_error(exc)
                 job.state = "failed"
                 # Do not let an invalid partial result poison every GET.
@@ -1701,7 +1721,20 @@ class _Runtime:
                 job.revision += 1
                 await self.notify(job, "error", {"error": job.error})
         finally:
-            if native is not None and not native.done():
+            job.ticket = None
+            requeued = (preempted and self.scheduler is not None
+                        and self.scheduler.requeue(job.id))
+            if requeued:
+                # The aborted load produced nothing: back to the queue, inputs kept.
+                job.host_pending = False
+                job.state, job.phase, job.wait = "queued", "queued", None
+                job.started_at, job.deadline = None, math.inf
+                log.info("Requeued background job %s after preempting its load", job.id)
+            elif preempted:
+                self.cancel_job(job)  # Cancelled while its load was being preempted.
+            if requeued:
+                pass
+            elif native is not None and not native.done():
                 # Repeated task cancellation can interrupt even the shielded drain.
                 # Native completion still owns its input and its model instance.
                 def returned(future: asyncio.Future[Any], job: _Job = job) -> None:

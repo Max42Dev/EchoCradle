@@ -400,6 +400,65 @@ def test_text_runs_beside_a_running_visual_job_when_admission_fits() -> None:
     asyncio.run(run())
 
 
+def test_preempted_model_load_requeues_the_background_job() -> None:
+    from orchestrator.admission import AdmissionError
+
+    class PreemptibleTicket:
+        def __init__(self, role: str) -> None:
+            self.role, self.evicted, self.released = role, (), False
+            self.loading = threading.Event()
+            self.preempted = threading.Event()
+            self.should_stop = None
+
+        def release(self) -> None:
+            self.released = True
+
+        def preempt(self) -> bool:
+            if not self.loading.is_set():
+                return False
+            self.preempted.set()
+            return True
+
+    async def run() -> None:
+        service = runtime()
+        service.loop = asyncio.get_running_loop()
+        tickets: list[PreemptibleTicket] = []
+
+        def admit(capability, reserve=(), protected=(), keep=()):
+            tickets.append(PreemptibleTicket(capability))
+            return tickets[-1]
+
+        def generate_image(text, output, *, seed, negative_prompt, should_stop, ticket=None):
+            service.facade.calls.append(("image", seed))
+            if len(tickets) == 1:  # the first attempt is still loading its worker
+                ticket.loading.set()
+                assert ticket.preempted.wait(3)
+                raise AdmissionError("image", code="PREEMPTED", resource="load")
+            output.write_bytes(png())
+
+        service.facade.admit = admit
+        service.facade.generate_image = generate_image
+        job = service.submit(JobSpec.parse({"kind": "image", "priority": "background",
+                                            "text": "x", "seed": 7}))
+        service.start_scheduler()
+        try:
+            while not tickets or not tickets[0].loading.is_set():
+                await asyncio.sleep(0.01)
+            assert job.state == "running" and job.ticket is tickets[0]
+            assert service._preempt(SimpleNamespace(key=job.id)) is True
+            await service.idle(3)
+            assert job.state == "succeeded" and job.error is None
+            assert service.facade.calls == [("image", 7), ("image", 7)]
+            assert service.scheduler.requeued == [job.id]
+            assert job.ticket is None and all(t.released for t in tickets)
+            # Once loaded (or finished), a job can no longer be preempted.
+            assert service._preempt(SimpleNamespace(key=job.id)) is False
+        finally:
+            await finish(service)
+
+    asyncio.run(run())
+
+
 def test_backend_availability_diagnostics_and_exceptions() -> None:
     service = runtime()
     try:
