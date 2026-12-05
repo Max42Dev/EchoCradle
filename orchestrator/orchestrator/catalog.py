@@ -14,9 +14,12 @@ import os
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
+
+#: Git refs that float; a pinned artifact never resolves through one of these.
+FLOATING_REVISIONS = ("main", "master", "latest")
 
 
 def validate_asset_url(url: str) -> None:
@@ -29,6 +32,32 @@ def validate_asset_url(url: str) -> None:
             or parsed.password is not None or parsed.query or parsed.fragment):
         raise ValueError("Asset URL must be an anonymous HTTPS URL")
     parsed.port  # Reject malformed ports as well as malformed authorities.
+
+
+def validate_pinned_url(url: str, revision: str | None) -> None:
+    """An anonymous HTTPS URL whose Hugging Face ``/resolve/<ref>/`` is the pinned revision."""
+    validate_asset_url(url)
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if host != "huggingface.co" and not host.endswith(".huggingface.co"):
+        return
+    parts = parsed.path.split("/")
+    if "resolve" not in parts:
+        return
+    index = parts.index("resolve")
+    ref = parts[index + 1] if index + 1 < len(parts) else ""
+    if not ref or ref.lower() in FLOATING_REVISIONS or (revision is not None and ref != revision):
+        raise ValueError("Hugging Face asset URLs must resolve the pinned revision")
+
+
+def validate_relative_path(path: str) -> None:
+    """A normalised relative POSIX path that stays inside the model directory."""
+    if (not isinstance(path, str) or not path or "\\" in path or ":" in path
+            or path.startswith("/") or any(ord(character) < 32 for character in path)):
+        raise ValueError("Model file path must be a relative POSIX path")
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts) or str(PurePosixPath(path)) != path:
+        raise ValueError("Model file path must be a normalised relative path")
 
 
 def validate_asset_metadata(sha256: str | None, **sizes: int | None) -> None:
@@ -49,6 +78,45 @@ class Modality(str, Enum):
     STT = "stt"
 
 
+class FileRole(str, Enum):
+    """What one file of a multi-file model is for."""
+
+    #: The file a host loads (llama.cpp ``-m``; for split GGUFs the first split).
+    MODEL = "model"
+    #: Vision projector (llama.cpp ``--mmproj``).
+    MMPROJ = "mmproj"
+    #: Supporting file found by the host next to the model (e.g. later GGUF splits).
+    PART = "part"
+
+
+@dataclass(frozen=True)
+class ModelFile:
+    """One pinned download of a multi-file model, installed at ``path`` in its directory."""
+
+    role: FileRole
+    path: str
+    url: str
+    sha256: str
+    size_bytes: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "role", FileRole(self.role))
+        validate_relative_path(self.path)
+        validate_asset_url(self.url)
+        if self.sha256 is None or self.size_bytes is None:
+            raise ValueError("Every model file needs a published sha256 and size_bytes")
+        validate_asset_metadata(self.sha256, size_bytes=self.size_bytes)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"role": self.role.value, "path": self.path, "url": self.url,
+                "sha256": self.sha256, "size_bytes": self.size_bytes}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ModelFile:
+        return cls(role=FileRole(data["role"]), path=data["path"], url=data["url"],
+                   sha256=data["sha256"], size_bytes=data["size_bytes"])
+
+
 @dataclass(frozen=True)
 class ModelDescriptor:
     """Everything the orchestrator needs to know about one model.
@@ -56,6 +124,13 @@ class ModelDescriptor:
     ``vram_gb`` is the *peak* footprint the model holds while running a request,
     not its download size (exp. 0105). ``ram_gb`` is the equivalent for CPU-only
     models. ``tier`` is the lowest machine tier that can run it comfortably.
+
+    Exactly one download layout:
+
+    * single file: ``url`` + ``single_file=True`` (``sha256``/``size_bytes`` pin it);
+    * archive: ``url`` + ``files`` that must exist after extraction;
+    * multi-file: ``downloads``, each file pinned on its own and installed at its
+      ``path`` inside the model directory; one file has the ``model`` role.
     """
 
     id: str
@@ -65,8 +140,9 @@ class ModelDescriptor:
     quality: float
     license: str
     shippable: bool
-    url: str
     size_gb: float
+    #: The single file or archive. ``None`` for multi-file models (see ``downloads``).
+    url: str | None = None
     vram_gb: float = 0.0
     ram_gb: float = 0.0
     #: Files that must exist after extraction, relative to the model directory.
@@ -74,6 +150,8 @@ class ModelDescriptor:
     files: tuple[str, ...] = ()
     #: True when ``url`` points at one file rather than an archive.
     single_file: bool = False
+    #: The pinned files of a multi-file model; empty for single-file/archive models.
+    downloads: tuple[ModelFile, ...] = ()
     #: Extra host-specific parameters (voice id, sample rate, ...).
     params: dict[str, Any] = field(default_factory=dict)
     notes: str = ""
@@ -88,16 +166,59 @@ class ModelDescriptor:
     removal_flag: str = ""
 
     def __post_init__(self) -> None:
-        validate_asset_url(self.url)
         validate_asset_metadata(self.sha256, size_bytes=self.size_bytes,
                                 installed_size_bytes=self.installed_size_bytes,
                                 temporary_bytes=self.temporary_bytes)
         if self.revision is not None and (
             not isinstance(self.revision, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", self.revision)
-            or self.revision.lower() in ("main", "master", "latest")
+            or self.revision.lower() in FLOATING_REVISIONS
         ):
             raise ValueError("revision must identify a pinned artifact")
+        object.__setattr__(self, "files", tuple(self.files))
+        object.__setattr__(self, "downloads", tuple(self.downloads))
+        if not self.downloads:
+            if self.url is None:
+                raise ValueError("A model needs a url or a list of downloads")
+            validate_pinned_url(self.url, self.revision)
+            return
+        if (self.url is not None or self.single_file or self.files
+                or self.sha256 is not None or self.size_bytes is not None):
+            raise ValueError("Multi-file models pin url/sha256/size_bytes per download, "
+                             "not on the descriptor")
+        if self.revision is None:
+            raise ValueError("Multi-file models need a pinned revision")
+        if any(not isinstance(item, ModelFile) for item in self.downloads):
+            raise ValueError("downloads must be ModelFile entries")
+        for item in self.downloads:
+            validate_pinned_url(item.url, self.revision)
+        if len({item.path.lower() for item in self.downloads}) != len(self.downloads):
+            raise ValueError("Multi-file model paths must be unique")
+        roles = [item.role for item in self.downloads]
+        if roles.count(FileRole.MODEL) != 1 or roles.count(FileRole.MMPROJ) > 1:
+            raise ValueError("Multi-file models need exactly one model file and "
+                             "at most one mmproj file")
+
+    @property
+    def source_url(self) -> str:
+        """The URL identifying the weights: the file, the archive or the ``model`` file."""
+        if self.url is not None:
+            return self.url
+        primary = self.download(FileRole.MODEL)
+        assert primary is not None  # Validated: exactly one model file.
+        return primary.url
+
+    @property
+    def download_bytes(self) -> int | None:
+        """Exact bytes to download, when published; ``None`` means estimate from size_gb."""
+        if self.downloads:
+            return sum(item.size_bytes for item in self.downloads)
+        return self.size_bytes
+
+    def download(self, role: FileRole | str) -> ModelFile | None:
+        """The multi-file download with ``role`` (the first for ``part``), if any."""
+        role = FileRole(role)
+        return next((item for item in self.downloads if item.role is role), None)
 
     @property
     def is_cpu_only(self) -> bool:
@@ -113,12 +234,13 @@ class ModelDescriptor:
             "quality": self.quality,
             "license": self.license,
             "shippable": self.shippable,
-            "url": self.url,
+            **({"downloads": [item.to_dict() for item in self.downloads]} if self.downloads
+               else {"url": self.url}),
             "size_gb": self.size_gb,
             "vram_gb": self.vram_gb,
             "ram_gb": self.ram_gb,
-            "files": list(self.files),
-            "single_file": self.single_file,
+            **({} if self.downloads else {"files": list(self.files),
+                                          "single_file": self.single_file}),
             "params": self.params,
             "notes": self.notes,
             **({"removal_flag": self.removal_flag} if self.removal_flag else {}),
@@ -137,7 +259,8 @@ class ModelDescriptor:
             quality=float(data["quality"]),
             license=data["license"],
             shippable=bool(data["shippable"]),
-            url=data["url"],
+            url=data.get("url"),
+            downloads=tuple(ModelFile.from_dict(item) for item in data.get("downloads", ())),
             size_gb=float(data["size_gb"]),
             vram_gb=float(data.get("vram_gb", 0.0)),
             ram_gb=float(data.get("ram_gb", 0.0)),

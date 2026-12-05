@@ -29,7 +29,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from orchestrator.catalog import ModelDescriptor
+from orchestrator.catalog import FileRole, ModelDescriptor
 from orchestrator.hosts.base import HostError
 from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog, RuntimeDescriptor
@@ -542,9 +542,10 @@ class TextHost:
 
     def _start_server(self, model: InstalledModel) -> None:
         exe = self._ensure_binary()
-        gguf = model.path if model.path.is_file() else model.path / f"{model.descriptor.id}.gguf"
-        if not gguf.exists():
-            raise HostError(f"GGUF not found at {gguf}")
+        # Split GGUFs: -m gets the first split; llama.cpp finds the rest beside it.
+        gguf = model.role_file(FileRole.MODEL)
+        if gguf is None or not gguf.is_file():
+            raise HostError(f"GGUF not found for {model.descriptor.id}: {gguf}")
 
         cmd = [
             str(exe),

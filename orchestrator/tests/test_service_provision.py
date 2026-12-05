@@ -221,7 +221,7 @@ def test_download_is_anonymous_and_does_not_retry_with_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str,
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "must-not-be-used")
-    url = "https://huggingface.co/example/model/resolve/main/model.bin"
+    url = "https://huggingface.co/example/model/resolve/0123456789abcdef/model.bin"
     fetch = Mock(side_effect=urllib.error.HTTPError(url, 401, "gated", {}, None))
     monkeypatch.setattr("urllib.request.urlopen", fetch)
     with pytest.raises((ModelDownloadError, HostError)):
