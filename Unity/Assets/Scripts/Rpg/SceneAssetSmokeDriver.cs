@@ -18,6 +18,7 @@ namespace EchoCradle.Rpg
     /// With --scene-asset-smoke-nextarea it instead measures background preparation of the
     /// next area: NPC chats while the frontier region is authored and its models are built,
     /// then travel through that exit (loading screen? generation calls? arrival time?).
+    /// With --scene-asset-smoke-motion it stops after the animation checks (walk, run, jump).
     /// </summary>
     public sealed class SceneAssetSmokeDriver : MonoBehaviour
     {
@@ -122,6 +123,11 @@ namespace EchoCradle.Rpg
                 ["decodedTemplates"] = _game.SceneAssets.DecodedTemplateCount });
 
             yield return CheckAnimations(steps);
+            if (Array.IndexOf(args, "--scene-asset-smoke-motion") >= 0) // animation checks only; no save
+            {
+                Finish(report, steps.All(x => (bool?)x["ok"] == true));
+                yield break;
+            }
 
             // Close-ups of several kinds, then selection through the real raycast path.
             foreach (WorldObjectKind kind in new[] { WorldObjectKind.Prop, WorldObjectKind.Npc, WorldObjectKind.Monster,
@@ -187,7 +193,7 @@ namespace EchoCradle.Rpg
 
         /// <summary>
         /// Every standing character is animated (its skeleton actually moves over time) or was
-        /// given up as static after its animation attempts; the player also walks and runs.
+        /// given up as static after its animation attempts; the player also walks, runs and jumps.
         /// </summary>
         private IEnumerator CheckAnimations(JArray steps)
         {
@@ -245,17 +251,47 @@ namespace EchoCradle.Rpg
             FrameEntity(player);
             yield return Shot("player-idle");
             var gaits = new JObject();
+            var windows = new JObject();
             foreach (CharacterMotion.Gait gait in new[] { CharacterMotion.Gait.Walking, CharacterMotion.Gait.Running })
             {
                 _game.PlayerGaitOverride = gait; // What WASD (and Shift) would set.
-                yield return new WaitForSeconds(0.6f);
-                Animation anim = player.GetComponentInChildren<Animation>();
                 string clip = gait == CharacterMotion.Gait.Running ? CharacterMotion.Run : CharacterMotion.Walk;
-                gaits[clip] = anim != null && anim.IsPlaying(clip);
+                // Long enough to cross a loop seam (the steady stretch of a generated clip is about a second).
+                yield return new WaitForSeconds(1.6f);
+                Animation anim = player.GetComponentInChildren<Animation>();
+                gaits[clip] = anim != null && anim.isPlaying && playerMotion.CurrentLoop == clip;
+                windows[clip] = playerMotion.TryGetWindow(clip, out ClipWindow w) ? w.ToString() : "whole clip";
                 yield return Shot("player-" + clip.ToLowerInvariant());
             }
             _game.PlayerGaitOverride = null;
-            steps.Add(new JObject { ["step"] = "player_walk_run", ["ok"] = gaits.Properties().All(p => (bool)p.Value), ["clips"] = gaits });
+            steps.Add(new JObject { ["step"] = "player_walk_run", ["ok"] = gaits.Properties().All(p => (bool)p.Value),
+                ["clips"] = gaits, ["loopWindows"] = windows });
+
+            // Jump: the player leaves the ground, the Jump clip plays, and the player lands again.
+            yield return new WaitForSeconds(0.3f);
+            bool started = _game.TryJump();
+            bool clipPlaying = playerMotion.IsPlayingOneShot;
+            float peak = 0f;
+            float until = Time.realtimeSinceStartup + 3f;
+            bool shot = false;
+            while (_game.PlayerAirborne && Time.realtimeSinceStartup < until)
+            {
+                peak = Mathf.Max(peak, player.transform.position.y);
+                if (!shot && peak > 0.5f)
+                {
+                    shot = true;
+                    yield return Shot("player-jump");
+                }
+                else yield return null;
+            }
+            steps.Add(new JObject
+            {
+                ["step"] = "player_jump",
+                ["ok"] = started && clipPlaying && peak > 0.5f && !_game.PlayerAirborne && player.transform.position.y == 0f,
+                ["started"] = started, ["clipPlaying"] = clipPlaying, ["peakHeight"] = Math.Round(peak, 2),
+                ["landed"] = !_game.PlayerAirborne,
+                ["clipWindow"] = playerMotion.TryGetWindow(CharacterMotion.Jump, out ClipWindow jw) ? jw.ToString() : "whole clip"
+            });
         }
 
         /// <summary>Background preparation of the next area, measured on the real game paths.</summary>

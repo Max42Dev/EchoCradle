@@ -106,7 +106,11 @@ namespace EchoCradle.Rpg
         private ThirdPersonCamera _camera;
         private bool _mouseLook = true;
         private bool _cursorCaptured;
+        private readonly MouseLookPointer _lookPointer = new MouseLookPointer();
         private float _playerYaw;
+        // Jump: height of the player's feet above the ground and vertical speed while airborne.
+        private float _jumpOffset;
+        private float _jumpVelocity;
         private bool _textFieldFocused;
         private bool _focusChatRequested;
         private bool _clearFocusRequested;
@@ -164,8 +168,8 @@ namespace EchoCradle.Rpg
         // Cached IMGUI styles (allocated once)
         private GUIStyle _headerStyle, _boxStyle, _feedStyle, _buttonStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle, _crosshairStyle;
 
-        private const string ControlsMouseLook = "WASD: Move | Mouse: Look | Click/F: Interact | Shift: Sprint\nEnter: Chat | Alt (hold) / Tab: Cursor | Wheel: Zoom";
-        private const string ControlsFreeCursor = "WASD: Move | RMB/QE: Camera | Click/F: Interact | Shift: Sprint\nEnter: Chat | Tab: Mouse look | Wheel: Zoom";
+        private const string ControlsMouseLook = "WASD: Walk | Shift: Run | Space: Jump\nMouse: Look | Click/F: Interact\nEnter: Chat | Alt/Tab: Cursor | Wheel: Zoom";
+        private const string ControlsFreeCursor = "WASD: Walk | Shift: Run | Space: Jump\nRMB/QE: Camera | Click/F: Interact\nEnter: Chat | Tab: Mouse look | Wheel: Zoom";
 
         // Public API for automated PlayMode / smoke testing
         public GamePhase Phase => _phase;
@@ -482,15 +486,36 @@ namespace EchoCradle.Rpg
             bool capture = ThirdPersonCamera.ShouldCaptureCursor(_mouseLook, exploring, Application.isFocused,
                 _activeTab != HudTab.None, _textFieldFocused, freeCursorHeld, _cameraOverride, _automated);
             // Re-assert too when something else (the Editor's Esc, focus loss) unlocked the cursor.
-            if (capture == _cursorCaptured && (!capture || Cursor.lockState == CursorLockMode.Locked)) return;
+            if (capture == _cursorCaptured && (!capture || Cursor.lockState == CapturedLockMode)) return;
             SetCursorCaptured(capture);
         }
+
+        /// <summary>
+        /// Mouse look keeps the hidden cursor confined and recentres it itself (see
+        /// <see cref="MouseLookPointer"/>) where it can; a locked cursor stops turning over remote
+        /// desktops that send absolute pointer positions.
+        /// </summary>
+        private static CursorLockMode CapturedLockMode => CursorWarp.Supported ? CursorLockMode.Confined : CursorLockMode.Locked;
 
         private void SetCursorCaptured(bool capture)
         {
             _cursorCaptured = capture;
-            Cursor.lockState = capture ? CursorLockMode.Locked : CursorLockMode.None;
+            Cursor.lockState = capture ? CapturedLockMode : CursorLockMode.None;
             Cursor.visible = !capture;
+            if (!capture) return;
+            _lookPointer.Restart();
+            CursorWarp.ToWindowCenter();
+        }
+
+        /// <summary>Keeps the hidden cursor away from the window edges, or turns at the edge for a remote pointer.</summary>
+        private void UpdateLookPointer()
+        {
+            if (!_cursorCaptured || !CursorWarp.Supported) return;
+            var position = (Vector2)Input.mousePosition;
+            var window = new Vector2(Screen.width, Screen.height);
+            if (_lookPointer.Step(position, window, Time.unscaledTime)) CursorWarp.ToWindowCenter();
+            float edge = _lookPointer.EdgeTurn(position, window);
+            if (edge != 0f) _camera.Turn(edge * _cameraTuning.EdgeTurnSpeed * Time.deltaTime);
         }
 
         private void LateUpdate()
@@ -508,7 +533,8 @@ namespace EchoCradle.Rpg
             // Trail the player, then pull in where solid geometry (props, NPCs, the floor) blocks
             // the view. Entity colliders of non-solid things, the player included, are triggers.
             float dt = Time.deltaTime;
-            Vector3 pivot = _camera.UpdatePivot(_playerObject.transform.position, dt);
+            // Follow only half of a jump so the view does not bounce with it.
+            Vector3 pivot = _camera.UpdatePivot(_playerObject.transform.position - Vector3.up * (_jumpOffset * 0.5f), dt);
             float freeDistance = float.PositiveInfinity;
             if (Physics.SphereCast(pivot, _cameraTuning.CollisionRadius, _camera.BackDirection, out RaycastHit hit,
                     _camera.Distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
@@ -557,6 +583,7 @@ namespace EchoCradle.Rpg
             // Camera: the mouse while the cursor is captured, right-drag while it is free, Q/E, scroll zoom.
             if (_cursorCaptured || (Input.GetMouseButton(1) && GUIUtility.hotControl == 0))
                 _camera.Look(Input.GetAxis("Mouse X"), Input.GetAxis("Mouse Y"));
+            UpdateLookPointer();
             if (!typing)
             {
                 if (Input.GetKey(KeyCode.Q)) _camera.Turn(-_cameraTuning.KeyTurnSpeed * Time.deltaTime);
@@ -579,6 +606,7 @@ namespace EchoCradle.Rpg
 
             Vector3 moveDir = Vector3.zero;
             bool moved = false;
+            bool running = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             float h = 0f, v = 0f;
             if (canAct)
             {
@@ -591,7 +619,7 @@ namespace EchoCradle.Rpg
             if (Mathf.Abs(h) > 0.01f || Mathf.Abs(v) > 0.01f)
             {
                 moveDir = (_camera.FlatRotation * new Vector3(h, 0f, v)).normalized;
-                float speed = Input.GetKey(KeyCode.LeftShift) ? 9.5f : 6.0f;
+                float speed = running ? _cameraTuning.RunSpeed : _cameraTuning.WalkSpeed;
                 Vector3 candidate = _playerObject.transform.position + moveDir * (speed * Time.deltaTime);
 
                 RegionRecord reg = _repo.CurrentRegion;
@@ -607,13 +635,16 @@ namespace EchoCradle.Rpg
                     moved = true;
                     CharacterRecord player = _repo.Player;
                     if (player != null)
-                        player.Position = new Vec3Data(candidate.x, candidate.y, candidate.z);
+                        player.Position = new Vec3Data(candidate.x, candidate.y, candidate.z); // saved on the ground
                 }
             }
 
+            if (canAct && Input.GetKeyDown(KeyCode.Space)) TryJump();
+            UpdateJump(Time.deltaTime);
+
             if (_playerMotion != null)
                 _playerMotion.SetGait(PlayerGaitOverride ?? (!moved ? CharacterMotion.Gait.Still
-                    : Input.GetKey(KeyCode.LeftShift) ? CharacterMotion.Gait.Running : CharacterMotion.Gait.Walking));
+                    : running ? CharacterMotion.Gait.Running : CharacterMotion.Gait.Walking));
 
             // Facing: in mouse look the character faces where the camera looks (strafe / backpedal);
             // with a free cursor it turns toward its walking direction.
@@ -636,6 +667,34 @@ namespace EchoCradle.Rpg
                     TriggerPrimaryInteraction(target);
                 }
             }
+        }
+
+        /// <summary>The player's feet are off the ground (mid-jump).</summary>
+        public bool PlayerAirborne => _jumpOffset > 0f || _jumpVelocity > 0f;
+
+        /// <summary>Starts a jump (Space) when the player stands on the ground; also used by play-tests.</summary>
+        public bool TryJump()
+        {
+            if (_playerObject == null || PlayerAirborne || _phase != GamePhase.Exploring) return false;
+            _jumpVelocity = _cameraTuning.JumpSpeed;
+            if (_playerMotion != null) _playerMotion.PlayJump(_cameraTuning.JumpAirSeconds);
+            return true;
+        }
+
+        /// <summary>Moves the player along the jump arc; the ground is flat (y = 0).</summary>
+        private void UpdateJump(float deltaTime)
+        {
+            if (_playerObject == null || !PlayerAirborne) return;
+            _jumpVelocity -= _cameraTuning.Gravity * deltaTime;
+            _jumpOffset += _jumpVelocity * deltaTime;
+            if (_jumpOffset <= 0f)
+            {
+                _jumpOffset = 0f;
+                _jumpVelocity = 0f;
+            }
+            Vector3 position = _playerObject.transform.position;
+            position.y = _jumpOffset;
+            _playerObject.transform.position = position;
         }
 
         /// <summary>Mouse-click selection path; also used by automated play-tests.</summary>
@@ -858,6 +917,8 @@ namespace EchoCradle.Rpg
             _playerYaw = ThirdPersonCamera.SanitizeYaw(repo.Player?.FacingYaw ?? 0f);
             _camera = new ThirdPersonCamera(_cameraTuning);
             _camera.SetYaw(_playerYaw);
+            _jumpOffset = 0f;
+            _jumpVelocity = 0f;
             if (!await PrepareAndShowCurrentRegionAsync(title + (current != null ? ": " + current.Name : "")))
             {
                 if (_repo == repo) ReturnToMainMenu("[3D] World not shown: its 3D models are not ready. Load the save to try again.");
@@ -891,6 +952,8 @@ namespace EchoCradle.Rpg
             _playerObject = null;
             _camera = new ThirdPersonCamera(_cameraTuning);
             _playerYaw = 0f;
+            _jumpOffset = 0f;
+            _jumpVelocity = 0f;
             _mouseLook = true;
             _spawnedViews.Clear();
             _renderedRegionId = "";
@@ -2125,6 +2188,10 @@ namespace EchoCradle.Rpg
                 GUI.FocusControl("ChatBox");
             }
 
+            // The hidden cursor of mouse look may rest over a HUD control: clicks go to the crosshair.
+            Event current = Event.current;
+            if (_cursorCaptured && (current.isMouse || current.type == EventType.ScrollWheel)) current.Use();
+
             DrawWorld3DFloatingLabels();
             DrawExplorationHud();
             if (_cursorCaptured)
@@ -2506,8 +2573,8 @@ namespace EchoCradle.Rpg
 
             // Left feed + controls guide
             GUI.Box(new Rect(8f, 58f, 330f, Screen.height - 66f), "");
-            GUI.Label(new Rect(16f, 62f, 314f, 36f), _mouseLook ? ControlsMouseLook : ControlsFreeCursor, _feedStyle);
-            DrawFeedBox(new Rect(14f, 100f, 318f, Screen.height - 252f));
+            GUI.Label(new Rect(16f, 62f, 314f, 52f), _mouseLook ? ControlsMouseLook : ControlsFreeCursor, _feedStyle);
+            DrawFeedBox(new Rect(14f, 116f, 318f, Screen.height - 268f));
 
             // Quick contextual target card (bottom-left inside panel)
             DrawTargetActionCard(new Rect(14f, Screen.height - 146f, 318f, 132f));

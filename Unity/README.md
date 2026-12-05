@@ -27,8 +27,18 @@ the animation step. A body the humanoid rig cannot map (a serpent, a slime) is
 tried with two animation seeds and then shown static rather than blocking the
 region. The animated GLB is stored next to the static one in the save slot's
 `assets/scene/` folder, so it is generated only once. `CharacterMotion` plays the
-clips: Idle by default, Walk/Run while the player moves. Without a real
+clips: Idle by default, Walk (WASD) / Run (Shift) while the player moves, Jump
+(Space). Generated clips are not cycles (a walk starts standing and drifts at the
+end), so each clip is sampled once on spawn (`CharacterClipAnalysis`): Walk and
+Run loop only their steady stretch with a cross-faded seam, and Jump plays its
+main burst with the apex lined up with the jump arc. Without a real
 animation pipeline (placeholder or missing deployment) characters are static.
+
+Mouse look hides and confines the cursor and recentres it itself instead of
+locking it: remote desktops such as DCV send absolute pointer positions, so a
+locked cursor stops turning once the viewer's pointer reaches its screen edge.
+Such a pointer is detected (it jumps back after a recentre) and holding it at
+the left or right edge keeps turning (`MouseLookPointer`).
 
 ## Local prerequisites
 

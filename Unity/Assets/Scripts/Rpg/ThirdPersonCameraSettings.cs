@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace EchoCradle.Rpg
 {
-    /// <summary>Tuning for the exploration camera and how the player character turns.</summary>
+    /// <summary>Tuning for the exploration camera and how the player character turns, walks, runs and jumps.</summary>
     [CreateAssetMenu(menuName = "EchoCradle/Third-person camera settings")]
     public sealed class ThirdPersonCameraSettings : ScriptableObject
     {
@@ -15,6 +15,9 @@ namespace EchoCradle.Rpg
 
         [SerializeField, Tooltip("Degrees per second that Q / E turn the camera.")]
         private float keyTurnSpeed = 90f;
+
+        [SerializeField, Min(0f), Tooltip("Degrees per second the camera keeps turning while a remote-desktop (absolute) pointer is held at the left or right edge.")]
+        private float edgeTurnSpeed = 180f;
 
         [Header("Orbit")]
         [SerializeField, Range(-80f, 0f), Tooltip("Lowest pitch (negative looks up from below the shoulder).")]
@@ -58,9 +61,22 @@ namespace EchoCradle.Rpg
         [SerializeField, Min(1f), Tooltip("Degrees per second the character turns to face the view or its walking direction.")]
         private float characterTurnSpeed = 720f;
 
+        [SerializeField, Min(0.1f), Tooltip("Walking speed (metres per second).")]
+        private float walkSpeed = 3.5f;
+
+        [SerializeField, Min(0.1f), Tooltip("Running speed while Shift is held (metres per second).")]
+        private float runSpeed = 7.5f;
+
+        [SerializeField, Min(0f), Tooltip("Height of a jump (Space), in metres.")]
+        private float jumpHeight = 1.1f;
+
+        [SerializeField, Min(1f), Tooltip("Downward acceleration while jumping (metres per second squared).")]
+        private float gravity = 22f;
+
         public float MouseSensitivity => mouseSensitivity;
         public bool InvertY => invertY;
         public float KeyTurnSpeed => keyTurnSpeed;
+        public float EdgeTurnSpeed => edgeTurnSpeed;
         public float MinPitch => minPitch;
         public float MaxPitch => maxPitch;
         public float DefaultPitch => defaultPitch;
@@ -74,5 +90,13 @@ namespace EchoCradle.Rpg
         public float SnapDistance => snapDistance;
         public float CollisionRadius => collisionRadius;
         public float CharacterTurnSpeed => characterTurnSpeed;
+        public float WalkSpeed => walkSpeed;
+        public float RunSpeed => Mathf.Max(walkSpeed, runSpeed);
+        public float JumpHeight => jumpHeight;
+        public float Gravity => gravity;
+        /// <summary>Take-off speed that reaches <see cref="JumpHeight"/>.</summary>
+        public float JumpSpeed => Mathf.Sqrt(2f * gravity * jumpHeight);
+        /// <summary>Time from take-off to landing on flat ground.</summary>
+        public float JumpAirSeconds => 2f * JumpSpeed / gravity;
     }
 }
