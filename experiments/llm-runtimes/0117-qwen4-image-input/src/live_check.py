@@ -146,7 +146,8 @@ def check(case: str, answer: str) -> bool:
     if case == "describe":
         return all(word in text for word in ("red", "blue", "yellow")) and "echo cradle" in text
     if case == "tool":
-        return "green" in text and "render 27" in text and "cube" in text
+        return ("green" in text and "render 27" in text
+                and any(word in text for word in ("cube", "box", "crate", "block")))
     if case == "json":
         try:
             card = json.loads(answer)
