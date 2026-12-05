@@ -273,9 +273,14 @@ namespace EchoCradle.Orchestration
             }
         }
 
-        public Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float temperature, int deadlineMs,
+        /// <param name="temperature">Null uses the model's sampling default for the reasoning mode.</param>
+        /// <param name="reasoning">Same for every model; see <see cref="OrchestratorReasoning"/>.</param>
+        /// <param name="contextWindow">Tokens the call needs (prompt + output); null uses the model's
+        /// configured context. Above the model's maximum the job fails with CONTEXT_LIMIT.</param>
+        public Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float? temperature, int deadlineMs,
             Action<string> onDelta, CancellationToken cancellationToken = default,
-            OrchestratorPriority priority = OrchestratorPriority.Interactive)
+            OrchestratorPriority priority = OrchestratorPriority.Interactive,
+            OrchestratorReasoning reasoning = OrchestratorReasoning.Off, int? contextWindow = null)
         {
             // Snapshot mutable caller data before handing it to the worker. Do not mutate during this call.
             JArray copy = messages == null ? null : (JArray)messages.DeepClone();
@@ -284,7 +289,7 @@ namespace EchoCradle.Orchestration
                 OrchestratorSession session = _session;
                 if (session == null) throw new OrchestratorException("NO_SESSION");
                 return await session.TextAsync(copy, maxTokens, temperature, deadlineMs,
-                    onDelta, cancellationToken, priority).ConfigureAwait(false);
+                    onDelta, cancellationToken, priority, reasoning, contextWindow).ConfigureAwait(false);
             });
         }
 
@@ -296,10 +301,12 @@ namespace EchoCradle.Orchestration
             JArray messages,
             JObject jsonSchema,
             int maxTokens = 1024,
-            float temperature = 0.65f,
+            float? temperature = 0.65f,
             int deadlineMs = 90000,
             CancellationToken cancellationToken = default,
-            OrchestratorPriority priority = OrchestratorPriority.Interactive)
+            OrchestratorPriority priority = OrchestratorPriority.Interactive,
+            OrchestratorReasoning reasoning = OrchestratorReasoning.Off,
+            int? contextWindow = null)
         {
             JArray msgCopy = messages == null ? null : (JArray)messages.DeepClone();
             JObject schemaCopy = jsonSchema == null ? null : (JObject)jsonSchema.DeepClone();
@@ -307,9 +314,7 @@ namespace EchoCradle.Orchestration
             {
                 if (msgCopy == null || msgCopy.Count == 0 || msgCopy.Count > 64 ||
                     schemaCopy == null || (string)schemaCopy["type"] != "object" ||
-                    maxTokens < 1 || maxTokens > 1536 ||
-                    float.IsNaN(temperature) || float.IsInfinity(temperature) || temperature < 0f || temperature > 2f ||
-                    deadlineMs < 1000 || deadlineMs > 120000)
+                    !OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow))
                     throw new OrchestratorException("INVALID_TEXT");
 
                 OrchestratorWire.Encode(schemaCopy, OrchestratorWire.ToolLimit);
@@ -337,10 +342,10 @@ namespace EchoCradle.Orchestration
                         ["messages"] = msgCopy,
                         ["json_schema"] = schemaCopy,
                         ["max_tokens"] = maxTokens,
-                        ["temperature"] = temperature,
                         ["deadline_ms"] = deadlineMs,
                         ["streaming"] = false
                     };
+                    OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow);
                     JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
                     string rawJson = OrchestratorWire.Text(result["text"]);
                     return OrchestratorWire.Decode(OrchestratorWire.Utf8.GetBytes(rawJson));

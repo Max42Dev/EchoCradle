@@ -19,6 +19,11 @@ class FakeTicket:
         self.released = True
 
 
+def context_window(requested: int | None) -> int:
+    """TextHost.context_window stand-in: a 4096-token default, no maximum."""
+    return 4096 if requested is None else requested
+
+
 def ready_future() -> Future:
     future: Future = Future()
     future.set_result(None)

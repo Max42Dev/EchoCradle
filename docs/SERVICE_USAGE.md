@@ -169,9 +169,11 @@ Only these fields are accepted; `kind` is required:
 | `messages` | `[]`; at most 64 objects with exactly `role` and `content`. Roles: `system`, `user`, `assistant`; content ≤16,384 characters. |
 | `text` | Optional nonempty string; ≤300 characters for TTS, otherwise ≤16,384. |
 | `input_artifact_id` | Optional UUID; required for STT, forbidden for other kinds. |
-| `max_tokens` | 512; integer 1..512. |
-| `temperature` | 0.7; finite number 0..2. |
-| `deadline_ms` | 30,000; integer 1,000..120,000, including queue time. |
+| `max_tokens` | 512; integer 1..32,768 (reasoning plus answer tokens). Prompt + `max_tokens` + 256 must fit the call's context window (`CONTEXT_LIMIT`). |
+| `temperature` | `null` = the model's catalog sampling default for the reasoning mode (0.7 if none); else a finite number 0..2, which overrides it. |
+| `reasoning` | `off`; text only. `off`, `low` or `high`, identical for every model: the catalog maps it to the model's control (`reasoning_effort`, `enable_thinking`, or `none` = ignored) and sampling set. Reasoning text never appears in results or deltas. |
+| `context_window` | `null` = the model's configured `context`; text only. Integer 512..1,048,576 tokens the call needs; above the model's `max_context` fails `CONTEXT_LIMIT`. A larger window restarts `llama-server` with a bigger power-of-two n_ctx (never shrinks per call). |
+| `deadline_ms` | 30,000; integer 1,000..600,000 for text (120,000 for TTS/STT), measured from the job's start. |
 | `idempotency_key` | Optional nonempty string ≤128 characters, scoped to session/instance. |
 | `streaming` | `false`; boolean, only text. Requires a negotiated session socket. |
 | `json_schema` | Optional schema object, text jobs only (streaming or not). Valid JSON Schema, ≤16 KiB; references are rejected. Grammar constrains generation; bounded final JSON values (object, array or scalar roots) are validated. Tool-enabled sessions cannot combine it with tools. |

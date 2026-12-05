@@ -8,6 +8,7 @@ import pytest
 from orchestrator.client import ServiceClient
 from orchestrator.service import _Runtime
 from orchestrator.service_protocol import JobSpec, ServiceError
+from service_fakes import context_window
 
 
 SCHEMA = {
@@ -53,7 +54,7 @@ def test_server_constrains_and_validates_output(output: str, valid: bool) -> Non
     runtime = object.__new__(_Runtime)
     runtime.sessions = {}
     runtime.facade = SimpleNamespace(text=SimpleNamespace(
-        stream_chat=chat, _post=lambda *args: {"tokens": [1]},
+        stream_chat=chat, context_window=context_window, _post=lambda *args: {"tokens": [1]},
     ))
     job = SimpleNamespace(
         spec=JobSpec.parse({"kind": "text", "priority": "interactive", "text": "Name?", "json_schema": SCHEMA}),

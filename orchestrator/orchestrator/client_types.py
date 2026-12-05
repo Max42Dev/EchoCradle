@@ -9,6 +9,8 @@ from typing import Any, Literal, Mapping, Protocol, TypedDict
 
 JsonValue = None | bool | int | float | str | tuple["JsonValue", ...] | Mapping[str, "JsonValue"]
 TerminalState = Literal["succeeded", "failed", "cancelled"]
+#: One reasoning interface for every text model (models without reasoning ignore it).
+Reasoning = Literal["off", "low", "high"]
 
 
 def freeze_json(value: Any) -> JsonValue:

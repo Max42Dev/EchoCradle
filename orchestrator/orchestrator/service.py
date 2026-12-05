@@ -44,11 +44,12 @@ from uuid import uuid4
 from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
 from orchestrator.config import ConfigurationError, OrchestratorConfig
+from orchestrator.hosts.text import ContextLimitError
 from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.scheduler import Scheduler
 from orchestrator.service_protocol import (
-    ARTIFACT_LIMIT, BATCH_LIMIT, INPUT_KINDS, JSON_LIMIT, PCM_LIMIT, PRIORITIES,
+    ARTIFACT_LIMIT, BATCH_LIMIT, INPUT_KINDS, JSON_LIMIT, MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES,
     PROTOCOL_VERSION, TERMINAL, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS, VISUAL_LIMIT,
     BatchSpec, JobSpec, ServiceError,
     decode, decode_value, encode, envelope, fields, session_spec, string, uuid_string,
@@ -779,7 +780,7 @@ class _Runtime:
                 "pcm_upload_bytes": PCM_LIMIT, "artifact_bytes": ARTIFACT_LIMIT,
                 "visual_upload_bytes": VISUAL_LIMIT,
                 "artifact_count": 256, "ttl_seconds": TTL_SECONDS,
-                "max_tokens": 1536, "tts_characters": 300, "tts_seconds": 20,
+                "max_tokens": MAX_TOKENS_LIMIT, "tts_characters": 300, "tts_seconds": 20,
             },
             "pcm": {"format": "pcm_s16le", "channels": 1, "input_sample_rate": 16000},
             "features": {"client_tools": True, "response_schema": True,
@@ -1335,22 +1336,33 @@ class _Runtime:
             messages = list(spec.messages)
             if spec.text:
                 messages.append({"role": "user", "content": spec.text})
+            host = self.facade.text
+            # The call's context window (default: the model's configured context)
+            # must fit the model's max_context; the host grows n_ctx to cover it.
+            try:
+                window = host.context_window(spec.context_window)
+            except ContextLimitError as exc:
+                raise ServiceError("CONTEXT_LIMIT", f"Context window exceeds the model "
+                                   f"maximum of {exc.maximum} tokens.") from None
             # Tokenize a conservative serialized prompt/schema budget before
             # inference; exact model chat-template accounting is a later host API.
             serialized = encode({
                 "messages": messages, "tools": registry.specs(),
                 "json_schema": spec.json_schema,
             }).decode()
-            tokens = self.facade.text._post("/tokenize", {"content": serialized}).get("tokens")
-            if not isinstance(tokens, list) or len(tokens) + spec.max_tokens + 256 > 4096:
-                raise ServiceError("CONTEXT_LIMIT", "Prompt and output exceed context budget.")
+            tokens = host._post("/tokenize", {"content": serialized}).get("tokens")
+            if not isinstance(tokens, list) or len(tokens) + spec.max_tokens + 256 > window:
+                raise ServiceError("CONTEXT_LIMIT", f"Prompt and output exceed the "
+                                   f"{window}-token context window.")
+            options = {"max_tokens": spec.max_tokens, "temperature": spec.temperature,
+                       "reasoning": spec.reasoning, "context_window": window}
             if spec.json_schema is not None:
                 from jsonschema import Draft202012Validator
 
                 parts: list[str] = []
                 size = 0
-                for chunk in self.facade.text.stream_chat(
-                    messages, max_tokens=spec.max_tokens, temperature=spec.temperature,
+                for chunk in host.stream_chat(
+                    messages, **options,
                     json_schema=spec.json_schema, should_stop=job.should_stop,
                 ):
                     size += len(chunk.encode("utf-8"))
@@ -1377,9 +1389,8 @@ class _Runtime:
                     self._emit_from_worker(job, chunk)
 
             try:
-                text, calls = self.facade.text.stream_chat_with_tools(
-                    messages, registry, max_tokens=spec.max_tokens,
-                    temperature=spec.temperature, max_rounds=4,
+                text, calls = host.stream_chat_with_tools(
+                    messages, registry, **options, max_rounds=4,
                     on_text=on_text, should_stop=job.should_stop,
                 )
             except Exception:

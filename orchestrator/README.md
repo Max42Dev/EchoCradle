@@ -313,8 +313,12 @@ complete-stack eligibility or player acceptance evidence.
   can suppress calls. Splitting extraction/persona was a historical finding;
   the current interview uses one call with short prompts and field meanings — see
   [`experiments/llm-runtimes/introduction-test-tts-sst/README.md`](../experiments/llm-runtimes/introduction-test-tts-sst/README.md).
-- **Reasoning models need `enable_thinking: false`** for short turns, or they
-  return empty content. Recorded per model in the catalog.
+- **Reasoning is opt-in per call.** `reasoning` defaults to `off`; `low`/`high`
+  spend `max_tokens` on hidden thinking first, so give them a large output budget
+  and context window. Each catalog text model declares `reasoning.control`
+  (`reasoning_effort`, `enable_thinking` or `none`), optional `sampling.off/on`
+  sets, a default `context` and a `max_context` (see `orchestrator/text_params.py`).
+  `max_context` values are conservative estimates, not measured memory budgets.
 - **Bounded service, not the full Unity design.** PCM uses REST artifacts; there
   are no binary WebSocket credits, server history/delivery reconciliation,
   or automatic visual provisioning. The shipped Unity client uses the bounded REST/JSON transport;

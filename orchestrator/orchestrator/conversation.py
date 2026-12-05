@@ -38,12 +38,16 @@ class Conversation:
         system_prompt: str,
         *,
         max_tokens: int = 512,
-        temperature: float = 0.7,
+        temperature: float | None = None,
+        reasoning: str = "off",
+        context_window: int | None = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.system_prompt = system_prompt
         self.max_tokens = max_tokens
         self.temperature = temperature
+        self.reasoning = reasoning
+        self.context_window = context_window
         self.messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt}
         ]
@@ -81,11 +85,7 @@ class Conversation:
         """Send a user turn, record the reply, and return it."""
         self._validate_options(kwargs)
         self.add_user(text)
-        reply = self.orchestrator.chat(
-            self._outgoing(),
-            max_tokens=kwargs.get("max_tokens", self.max_tokens),
-            temperature=kwargs.get("temperature", self.temperature),
-        )
+        reply = self.orchestrator.chat(self._outgoing(), **self._options(kwargs))
         self._clear_notes()
         self.add_assistant(reply)
         return reply
@@ -97,18 +97,21 @@ class Conversation:
         self._validate_options(kwargs)
         self.add_user(text)
         reply, calls = self.orchestrator.chat_with_tools(
-            self._outgoing(),
-            registry,
-            max_tokens=kwargs.get("max_tokens", self.max_tokens),
-            temperature=kwargs.get("temperature", self.temperature),
+            self._outgoing(), registry, **self._options(kwargs),
         )
         self._clear_notes()
         self.add_assistant(reply)
         return reply, calls
 
-    @staticmethod
-    def _validate_options(options: dict[str, Any]) -> None:
-        unknown = set(options) - {"max_tokens", "temperature"}
+    _OPTIONS = ("max_tokens", "temperature", "reasoning", "context_window")
+
+    def _options(self, overrides: dict[str, Any]) -> dict[str, Any]:
+        """Per-call overrides on top of the conversation's defaults."""
+        return {name: overrides.get(name, getattr(self, name)) for name in self._OPTIONS}
+
+    @classmethod
+    def _validate_options(cls, options: dict[str, Any]) -> None:
+        unknown = set(options) - set(cls._OPTIONS)
         if unknown:
             from orchestrator.config import ConfigurationError
 

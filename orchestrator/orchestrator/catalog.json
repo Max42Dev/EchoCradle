@@ -24,7 +24,11 @@
             "ram_gb": 2.2,
             "single_file": true,
             "params": {
-                "context": 4096
+                "context": 4096,
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "none"
+                }
             },
             "notes": "Tier 0 default. Runs on CPU. Good enough for short structured replies."
         },
@@ -45,7 +49,11 @@
             "ram_gb": 3.6,
             "single_file": true,
             "params": {
-                "context": 4096
+                "context": 4096,
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "none"
+                }
             },
             "notes": "Local operational choice. Qwen Research License grants non-commercial use; commercial use requires separate permission. Not cleared for distribution."
         },
@@ -66,7 +74,11 @@
             "ram_gb": 6.5,
             "single_file": true,
             "params": {
-                "context": 8192
+                "context": 8192,
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "none"
+                }
             },
             "notes": "Tier 2 default. The usual dialogue sweet spot."
         },
@@ -88,9 +100,12 @@
             "single_file": true,
             "params": {
                 "context": 8192,
-                "enable_thinking": false
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "enable_thinking"
+                }
             },
-            "notes": "Tier 1. Native tool calling, but no agentic RL block. Reasoning model: needs enable_thinking=false or a large token budget."
+            "notes": "Tier 1. Native tool calling, but no agentic RL block. Reasoning model: reasoning=off (the default) disables thinking; low/high need a large max_tokens budget."
         },
         {
             "id": "granite-4.2-8b-q4km",
@@ -110,9 +125,12 @@
             "single_file": true,
             "params": {
                 "context": 8192,
-                "enable_thinking": false
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "enable_thinking"
+                }
             },
-            "notes": "Tier 2 default. Agentic-RL trained; best 8B for tool use. Reasoning model: needs enable_thinking=false or a large token budget."
+            "notes": "Tier 2 default. Agentic-RL trained; best 8B for tool use. Reasoning model: reasoning=off (the default) disables thinking; low/high need a large max_tokens budget."
         },
         {
             "id": "k2-horizon-7b-q4km",
@@ -132,7 +150,10 @@
             "single_file": true,
             "params": {
                 "context": 8192,
-                "enable_thinking": false,
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "enable_thinking"
+                },
                 "chat_template_kwargs": {
                     "tool_presentation_format": "json",
                     "tool_call_format": "json"
@@ -158,7 +179,24 @@
             "single_file": true,
             "params": {
                 "context": 8192,
-                "enable_thinking": false
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "enable_thinking"
+                },
+                "sampling": {
+                    "off": {
+                        "temperature": 0.7,
+                        "top_p": 0.8,
+                        "top_k": 20,
+                        "min_p": 0
+                    },
+                    "on": {
+                        "temperature": 0.6,
+                        "top_p": 0.95,
+                        "top_k": 20,
+                        "min_p": 0
+                    }
+                }
             },
             "notes": "Tier 2. BFCL v4 42.57 - beats Llama-3.3-70B. XML-style tool calls supported by llama.cpp."
         },
@@ -179,7 +217,11 @@
             "ram_gb": 11.5,
             "single_file": true,
             "params": {
-                "context": 8192
+                "context": 8192,
+                "max_context": 16384,
+                "reasoning": {
+                    "control": "none"
+                }
             },
             "notes": "Tier 3. Good prose, but a 2024 model with weak tool-calling post-training; prefer Granite 4.2-8B for agentic work."
         },

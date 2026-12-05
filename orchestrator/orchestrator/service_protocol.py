@@ -20,6 +20,8 @@ from uuid import UUID
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from .text_params import CONTEXT_CEILING, CONTEXT_FLOOR, REASONING_MODES
+
 
 PROTOCOL_VERSION = 1
 JSON_LIMIT = 64 * 1024
@@ -36,6 +38,12 @@ PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources", "runnin
                     "waiting_tool"})
 BATCH_LIMIT = 32
 DEPENDENCY_LIMIT = 16
+#: Output tokens of one text call (reasoning plus answer); the per-call context
+#: window budget (prompt + max_tokens) is the binding limit below this bound.
+MAX_TOKENS_LIMIT = 32_768
+#: Run-time bound of a text job: long reasoning calls need minutes.
+TEXT_DEADLINE_LIMIT_MS = 600_000
+SPEECH_DEADLINE_LIMIT_MS = 120_000
 #: Visual input kinds: the job kind whose output a job may consume via ``input_job``.
 INPUT_KINDS = {"image_to_3d": "image", "animate_3d": "image_to_3d"}
 _REF = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -190,7 +198,14 @@ def _references(data: dict[str, Any], batch: bool) -> tuple[tuple[str, ...], str
 @dataclass(frozen=True)
 class JobSpec:
     """``deadline_ms`` bounds a job's run time from the moment it starts; how long it
-    waits for dependencies and resources is unbounded (callers cancel)."""
+    waits for dependencies and resources is unbounded (callers cancel).
+
+    Text jobs: ``reasoning`` (``off``/``low``/``high``, default ``off``) works the
+    same for every model (models without reasoning ignore it); ``context_window``
+    (tokens, optional) is the window the call needs, default the model's
+    configured context, bounded by the model's ``max_context``; ``temperature``
+    ``None`` uses the model's sampling default for the reasoning mode, an explicit
+    value overrides it."""
 
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
     priority: str = "interactive"
@@ -200,7 +215,9 @@ class JobSpec:
     text: str | None = None
     input_artifact_id: str | None = None
     max_tokens: int = 512
-    temperature: float = 0.7
+    temperature: float | None = None
+    reasoning: str = "off"
+    context_window: int | None = None
     deadline_ms: int = 30_000
     idempotency_key: str | None = None
     streaming: bool = False
@@ -276,10 +293,20 @@ class JobSpec:
             if message["role"] not in ("system", "user", "assistant"):
                 raise ServiceError("INVALID_SPEC", "Invalid message role.")
             string(message["content"], 16_384)
-        temperature = data.get("temperature", 0.7)
-        if (type(temperature) not in (int, float) or not 0 <= temperature <= 2
-            or not math.isfinite(temperature)):
+        temperature = data.get("temperature")
+        if temperature is not None and (
+                type(temperature) not in (int, float) or not 0 <= temperature <= 2
+                or not math.isfinite(temperature)):
             raise ServiceError("INVALID_SPEC", "Temperature must be finite and within 0..2.")
+        reasoning = data.get("reasoning", "off")
+        if reasoning not in REASONING_MODES:
+            raise ServiceError("INVALID_SPEC", "Reasoning must be off, low or high.")
+        window = data.get("context_window")
+        if window is not None:
+            window = integer(window, CONTEXT_FLOOR, CONTEXT_CEILING)
+        if kind != "text" and ("reasoning" in data or window is not None):
+            raise ServiceError("INVALID_SPEC", "Reasoning and context window require a "
+                                               "text job.")
         streaming = data.get("streaming", False)
         if type(streaming) is not bool:
             raise ServiceError("INVALID_SPEC", "Streaming must be boolean.")
@@ -323,9 +350,12 @@ class JobSpec:
                      if data.get("turn_id") is not None else None),
             messages=messages, text=text,
             input_artifact_id=uuid_string(artifact) if artifact is not None else None,
-            max_tokens=integer(data.get("max_tokens", 512), 1, 1536),
-            temperature=float(temperature),
-            deadline_ms=integer(data.get("deadline_ms", 30_000), 1000, 120_000),
+            max_tokens=integer(data.get("max_tokens", 512), 1, MAX_TOKENS_LIMIT),
+            temperature=float(temperature) if temperature is not None else None,
+            reasoning=reasoning, context_window=window,
+            deadline_ms=integer(data.get("deadline_ms", 30_000), 1000,
+                                TEXT_DEADLINE_LIMIT_MS if kind == "text"
+                                else SPEECH_DEADLINE_LIMIT_MS),
             idempotency_key=(string(data["idempotency_key"], 128, empty=False)
                              if data.get("idempotency_key") is not None else None),
             streaming=streaming, json_schema=schema,

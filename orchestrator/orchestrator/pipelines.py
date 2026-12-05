@@ -396,7 +396,13 @@ class PipelineCatalog:
                     eligibility_evidence=evidence,
                     workload_limits={
                         "resource_profile": "provisional, unmeasured",
-                        **({"context": model.params.get("context", 4096)} if text else {}),
+                        # context = default per-call window and n_ctx at load;
+                        # max_context = largest window a call may grow n_ctx to (a
+                        # placement step may lower it to what memory allows).
+                        **({"context": model.params.get("context", 4096),
+                            "max_context": model.params.get(
+                                "max_context", model.params.get("context", 4096))}
+                           if text else {}),
                         **limits,
                     },
                     adapter_options={"n_gpu_layers": 0 if device == "cpu" else 99} if text else {},
