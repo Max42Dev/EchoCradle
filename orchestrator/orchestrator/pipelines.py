@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from .catalog import Catalog, ModelDescriptor
 from .config import CAPABILITIES, ConfigurationError, finite_nonnegative
+from .placement import TextPlacement
 from .runtimes import RuntimeCatalog
 
 
@@ -146,6 +147,9 @@ class PipelineDescriptor:
     # Unknown is not zero: admission cannot infer resident RAM from a full peak.
     resident_ram_gib: float | None = None
     audit_warnings: tuple[str, ...] = ()
+    #: VRAM/RAM split profile. Catalog rows carry full-GPU costs; resolution
+    #: re-costs the selected row for its device budget (``vram_budget_gib``).
+    placement: TextPlacement | None = None
 
     def __post_init__(self) -> None:
         if (not isinstance(self.id, str) or not self.id or self.id == "auto"
@@ -175,6 +179,9 @@ class PipelineDescriptor:
             raise ConfigurationError("Resident RAM exceeds peak RAM")
         if "cpu" in self.devices and self.peak_vram_gib != 0:
             raise ConfigurationError("CPU variants must explicitly declare zero VRAM")
+        if self.placement is not None and (not isinstance(self.placement, TextPlacement)
+                                           or self.devices != ("cuda",)):
+            raise ConfigurationError("Placement profiles apply to cuda text pipelines only")
         for name in ("adapter_available", "stack_complete"):
             if type(getattr(self, name)) is not bool:
                 raise ConfigurationError(f"{name} must be a boolean")
@@ -253,6 +260,7 @@ class PipelineDescriptor:
             "shared_resources": [dict(vars(r)) for r in self.shared_resources],
             "workload_limits": dict(self.workload_limits),
             "adapter_options": dict(self.adapter_options),
+            **({"placement": self.placement.to_dict()} if self.placement else {}),
         }
 
 
@@ -363,11 +371,25 @@ class PipelineCatalog:
                 # 2026-11-29, granite-4.2-8b q4km ctx 4096: 6.3 GiB resident, +2 MiB
                 # during a 200-token chat). Resident therefore equals the peak.
                 cuda_resident = model.vram_gb if text and device == "cuda" else None
+                resident_ram = None
+                limits: dict[str, Any] = {}
+                if model.placement is not None:
+                    # One adaptive pipeline, not :cuda/:hybrid twins: equal quality
+                    # would make the resolver prefer the lower-VRAM twin even on a
+                    # GPU that holds everything. Full-GPU costs here; resolution
+                    # re-costs it for the device budget. Host buffers are also
+                    # allocated at startup, so resident RAM equals the peak.
+                    full = model.placement.plan(model.placement.full_vram_gib)
+                    cuda_resident = full.vram_gib
+                    cuda_ram = resident_ram = full.ram_gib
+                    limits["placement"] = "adaptive: MoE experts offload to RAM when VRAM is short"
                 entries.append(PipelineDescriptor(
                     id=f"{model.id}:{device}", capability=capability,
                     model_ids=(model.id,), asset_ids=assets,
-                    peak_vram_gib=model.vram_gb if device == "cuda" else 0.0,
+                    peak_vram_gib=(cuda_resident if model.placement is not None
+                                   else model.vram_gb if device == "cuda" else 0.0),
                     resident_vram_gib=cuda_resident, peak_ram_gib=cuda_ram,
+                    resident_ram_gib=resident_ram, placement=model.placement,
                     quality=model.quality, devices=(device,),
                     adapter="llama.cpp" if text else "sherpa-onnx",
                     stack_complete=False, audit_warnings=tuple(dict.fromkeys(warnings)),
@@ -375,6 +397,7 @@ class PipelineCatalog:
                     workload_limits={
                         "resource_profile": "provisional, unmeasured",
                         **({"context": model.params.get("context", 4096)} if text else {}),
+                        **limits,
                     },
                     adapter_options={"n_gpu_layers": 0 if device == "cpu" else 99} if text else {},
                     label=f"{model.family} / {model.id} ({device})",

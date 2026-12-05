@@ -135,6 +135,8 @@ class ModelOrchestrator:
                     provision_on_load=False,
                     main_gpu=(int(self.resolved.budget.device_id.split(":")[1])
                               if pipeline.peak_vram_gib else None),
+                    placement=pipeline.placement,
+                    vram_budget_gib=pipeline.adapter_options.get("vram_budget_gib"),
                 )
             if "tts" in selections:
                 hosts["tts"] = TtsHost()

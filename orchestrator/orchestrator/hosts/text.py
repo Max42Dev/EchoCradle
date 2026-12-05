@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterator
 from orchestrator.catalog import FileRole, ModelDescriptor
 from orchestrator.hosts.base import HostError
 from orchestrator.paths import model_store_dir
+from orchestrator.placement import TextPlacement
 from orchestrator.runtimes import RuntimeCatalog, RuntimeDescriptor
 from orchestrator.store import InstalledModel
 
@@ -53,6 +54,8 @@ class TextHost:
         runtime: RuntimeDescriptor | None = None,
         provision_on_load: bool = True,
         main_gpu: int | None = None,
+        placement: TextPlacement | None = None,
+        vram_budget_gib: float | None = None,
     ) -> None:
         #: When ``base_url`` is set the host talks to an *external* server
         #: (e.g. a running Ollama) and never spawns a process.
@@ -64,6 +67,9 @@ class TextHost:
         self.runtime = runtime if runtime is not None else RuntimeCatalog.default().get("llama.cpp")
         self.provision_on_load = provision_on_load
         self.main_gpu = main_gpu
+        #: VRAM/RAM split profile and the resolved device VRAM it may use.
+        self.placement = placement
+        self.vram_budget_gib = vram_budget_gib
         self.binary_dir = binary_dir or self.runtime.cache_dir(model_store_dir())
         self._process: subprocess.Popen | None = None
         self._model: InstalledModel | None = None
@@ -563,9 +569,7 @@ class TextHost:
             # for native tool calling and for reasoning models to behave.
             "--jinja",
         ]
-        if self.n_gpu_layers > 0:
-            # Full GPU offload copies weights to VRAM; skip redundant RAM mmap pages.
-            cmd.extend(["--load-mode", "none"])
+        cmd.extend(self._placement_flags())
         if self.main_gpu is not None:
             # A resolved portfolio belongs to ONE device, never pooled GPUs.
             cmd.extend(["--split-mode", "none", "--main-gpu", str(self.main_gpu)])
@@ -576,6 +580,22 @@ class TextHost:
             stderr=subprocess.DEVNULL,
         )
         self._wait_for_health()
+
+    def _placement_flags(self) -> list[str]:
+        """Where weights live: VRAM, or split with system RAM for placement profiles."""
+        if self.n_gpu_layers <= 0:
+            return []
+        if self.placement is None:
+            # Full GPU offload copies weights to VRAM; skip redundant RAM mmap pages.
+            return ["--load-mode", "none"]
+        if self.vram_budget_gib is None:
+            raise HostError("Placement-aware text model needs the resolved VRAM budget")
+        # Same pure split the resolver costed and admission reserved.
+        plan = self.placement.plan(self.vram_budget_gib)
+        if not plan.fits_vram:
+            raise HostError(f"Text model needs {plan.vram_gib:.2f} GiB VRAM even with every "
+                            f"expert in RAM; budget is {self.vram_budget_gib:.2f} GiB")
+        return plan.server_args()
 
     def _wait_for_health(self) -> None:
         deadline = time.time() + self.startup_timeout_s

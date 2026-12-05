@@ -18,6 +18,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
+from .placement import TextPlacement
+
 #: Git refs that float; a pinned artifact never resolves through one of these.
 FLOATING_REVISIONS = ("main", "master", "latest")
 
@@ -164,8 +166,14 @@ class ModelDescriptor:
     #: available. Still selectable; remove it once the named alternative is
     #: supported by the game.
     removal_flag: str = ""
+    #: Text models that may split between VRAM and system RAM (MoE expert
+    #: offload). None keeps the model fully on the GPU at ``vram_gb``.
+    placement: TextPlacement | None = None
 
     def __post_init__(self) -> None:
+        if self.placement is not None and (
+                not isinstance(self.placement, TextPlacement) or self.modality is not Modality.TEXT):
+            raise ValueError("placement is only valid for text models")
         validate_asset_metadata(self.sha256, size_bytes=self.size_bytes,
                                 installed_size_bytes=self.installed_size_bytes,
                                 temporary_bytes=self.temporary_bytes)
@@ -244,6 +252,7 @@ class ModelDescriptor:
             "params": self.params,
             "notes": self.notes,
             **({"removal_flag": self.removal_flag} if self.removal_flag else {}),
+            **({"placement": self.placement.to_dict()} if self.placement else {}),
             **{name: getattr(self, name) for name in (
                 "revision", "sha256", "size_bytes", "installed_size_bytes", "temporary_bytes",
             ) if getattr(self, name) is not None},
@@ -274,6 +283,8 @@ class ModelDescriptor:
             installed_size_bytes=data.get("installed_size_bytes"),
             temporary_bytes=data.get("temporary_bytes"),
             removal_flag=str(data.get("removal_flag", "")),
+            placement=(TextPlacement.from_dict(data["placement"])
+                       if "placement" in data else None),
         )
 
 

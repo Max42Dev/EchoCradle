@@ -119,6 +119,20 @@ this audit does not incorrectly call those current terms noncommercial.
 selected pipeline's context limit (4096 or 8192). Direct host callers must supply
 their own matching settings; the host does not resolve pipeline metadata itself.
 
+A text model may declare a catalog `placement` profile (`orchestrator/placement.py`)
+so that it can share VRAM and system RAM: non-expert weights, KV and compute
+buffers stay on the GPU, and the routed MoE experts of the first `N` layers go
+to RAM. Models without a profile stay fully on the GPU, as before. The model
+gets one adaptive `:cuda` pipeline. Resolution reprices the selected row for
+the device's AI VRAM budget: in staged mode that is the whole budget, in
+resident mode it is what the other selections leave. Resolution also checks
+the RAM that the split needs. `TextHost` gets the same budget
+(`adapter_options.vram_budget_gib`) and computes the same `N`. It launches with
+`--fit off --n-cpu-moe N` and `--override-tensor <pattern>=CPU` for the
+host-only tensors. It uses `--load-mode none` only when everything is on the
+GPU; otherwise it keeps the default mmap, which lazily read host tables need.
+These flags were verified against b11471.
+
 Both CPU and CUDA variants currently provision **the same** two archives:
 
 | b11471 artifact | GitHub asset ID | Observed bytes |
