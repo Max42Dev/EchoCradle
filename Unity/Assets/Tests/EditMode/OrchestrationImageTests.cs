@@ -125,7 +125,7 @@ public sealed class OrchestrationImageTests
         JObject Spec(OrchestratorReasoning? reasoning)
         {
             var spec = new JObject();
-            Internal("OrchestratorTextOptions", "Apply", spec, null, reasoning, null);
+            Internal("OrchestratorTextOptions", "Apply", spec, null, reasoning, null, null);
             return spec;
         }
         Assert.That(Spec(null).ContainsKey("reasoning"), Is.False);

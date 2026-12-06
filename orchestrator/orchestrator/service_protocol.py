@@ -49,6 +49,8 @@ SPEECH_DEADLINE_LIMIT_MS = 120_000
 #: Visual input kinds: the job kind whose output a job may consume via ``input_job``.
 INPUT_KINDS = {"image_to_3d": "image", "animate_3d": "image_to_3d"}
 _REF = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+#: A caller-chosen conversation key (e.g. ``npc.ilse`` or a UUID).
+_CONVERSATION = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
 class ServiceError(Exception):
@@ -208,7 +210,12 @@ class JobSpec:
     (tokens, optional) is the window the call needs, default the model's
     configured context, bounded by the model's ``max_context``; ``temperature``
     ``None`` uses the model's sampling default for the reasoning mode, an explicit
-    value overrides it."""
+    value overrides it. ``conversation_id`` (optional, 1..64 ``[A-Za-z0-9_.:-]``)
+    names the conversation or agent loop a call continues: the host keeps that
+    conversation's prompt cache for its next call, so only new tokens are
+    processed. A call without one is a one-shot and never evicts a conversation's
+    cache. (``session_id`` is the socket transport of streaming/tool turns, not a
+    conversation: clients open a new one per call or tool set.)"""
 
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
     priority: str = "interactive"
@@ -221,6 +228,7 @@ class JobSpec:
     temperature: float | None = None
     reasoning: str | None = None
     context_window: int | None = None
+    conversation_id: str | None = None
     deadline_ms: int = 30_000
     idempotency_key: str | None = None
     streaming: bool = False
@@ -315,9 +323,15 @@ class JobSpec:
         window = data.get("context_window")
         if window is not None:
             window = integer(window, CONTEXT_FLOOR, CONTEXT_CEILING)
-        if kind != "text" and (reasoning is not None or window is not None):
-            raise ServiceError("INVALID_SPEC", "Reasoning and context window require a "
-                                               "text job.")
+        conversation = data.get("conversation_id")
+        if conversation is not None and (not isinstance(conversation, str)
+                                         or not _CONVERSATION.fullmatch(conversation)):
+            raise ServiceError("INVALID_SPEC", "conversation_id must be 1..64 "
+                                               "[A-Za-z0-9_.:-] characters.")
+        if kind != "text" and (reasoning is not None or window is not None
+                               or conversation is not None):
+            raise ServiceError("INVALID_SPEC", "Reasoning, context window and conversation "
+                                               "require a text job.")
         streaming = data.get("streaming", False)
         if type(streaming) is not bool:
             raise ServiceError("INVALID_SPEC", "Streaming must be boolean.")
@@ -363,7 +377,7 @@ class JobSpec:
             input_artifact_id=uuid_string(artifact) if artifact is not None else None,
             max_tokens=integer(data.get("max_tokens", 512), 1, MAX_TOKENS_LIMIT),
             temperature=float(temperature) if temperature is not None else None,
-            reasoning=reasoning, context_window=window,
+            reasoning=reasoning, context_window=window, conversation_id=conversation,
             deadline_ms=integer(data.get("deadline_ms", 30_000), 1000,
                                 TEXT_DEADLINE_LIMIT_MS if kind == "text"
                                 else SPEECH_DEADLINE_LIMIT_MS),

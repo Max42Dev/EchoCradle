@@ -533,7 +533,7 @@
                     0.5489,
                     0.5489
                 ],
-                "host_ram_gib": 2.0,
+                "host_ram_gib": 3.0,
                 "host_tensors": [
                     {
                         "pattern": "per_layer_token_embd",
@@ -572,7 +572,7 @@
                     }
                 }
             },
-            "notes": "Qwen4 MoE (35B total / ~3B active) + 20.5B per-layer n-gram table. Unsloth UD-Q4_K_XL split GGUF: -m gets split 1, split 2 is the n-gram table kept in system RAM (memory-mapped, lazily read). Shares VRAM and RAM via MoE expert offload; needs llama.cpp b13005+. Measured on the L4 (exp. 0115): per-layer expert bytes exact from the GGUF, base VRAM and KV measured; 18/40 layers in RAM at a 15.4 GiB budget -> 14.9 GiB VRAM, ~29 tok/s generation, ~400 tok/s prompt. host_ram_gib assumes --cache-ram 1024; the n-gram table working set grows ~33 MiB per 1k new tokens as reclaimable page cache. MTP speculative decoding is slower on hybrid splits; keep it off. Vision (exp. 0117): mmproj-F16 on the GPU with --image-max-tokens 2048 costs 1.07 GiB idle, 1.23 GiB after the largest image (vision_vram_gib 1.25); 1024x768 = 770 image tokens, 3.2 s prompt on the GPU vs 26 s with the projector on the CPU; PNG and JPEG only (b13007 rejects WebP)."
+            "notes": "Qwen4 MoE (35B total / ~3B active) + 20.5B per-layer n-gram table. Unsloth UD-Q4_K_XL split GGUF: -m gets split 1, split 2 is the n-gram table kept in system RAM (memory-mapped, lazily read). Shares VRAM and RAM via MoE expert offload; needs llama.cpp b13005+. Measured on the L4 (exp. 0115): per-layer expert bytes exact from the GGUF, base VRAM and KV measured; 18/40 layers in RAM at a 15.4 GiB budget -> 14.9 GiB VRAM, ~29 tok/s generation, ~400 tok/s prompt. host_ram_gib assumes --cache-ram 2048 (exp. 0118: two alternating conversations plus one-shots stay restorable); the n-gram table working set grows ~33 MiB per 1k new tokens as reclaimable page cache. MTP speculative decoding is slower on hybrid splits; keep it off. Vision (exp. 0117): mmproj-F16 on the GPU with --image-max-tokens 2048 costs 1.07 GiB idle, 1.23 GiB after the largest image (vision_vram_gib 1.25); 1024x768 = 770 image tokens, 3.2 s prompt on the GPU vs 26 s with the projector on the CPU; PNG and JPEG only (b13007 rejects WebP)."
         }
     ]
 }

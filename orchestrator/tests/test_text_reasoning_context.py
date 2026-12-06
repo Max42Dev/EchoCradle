@@ -333,8 +333,8 @@ def test_budget_uses_the_requested_window_and_forwards_options() -> None:
     job = _job(context_window=32768, max_tokens=8192, reasoning="high")
     assert runtime._infer(job)["text"] == '"ok"'
     assert seen[0] == {"max_tokens": 8192, "temperature": None, "reasoning": "high",
-                       "context_window": 32768, "json_schema": {"type": "string"},
-                       "should_stop": job.should_stop}
+                       "context_window": 32768, "conversation_id": None,
+                       "json_schema": {"type": "string"}, "should_stop": job.should_stop}
 
 
 def test_window_above_the_model_maximum_is_a_context_limit() -> None:
@@ -496,7 +496,8 @@ def test_external_server_is_never_restarted() -> None:
         host.ensure_context(8193)
 
 
-def test_server_runs_one_slot_with_extracted_reasoning(tmp_path: Path, monkeypatch) -> None:
+def test_server_runs_two_pooled_slots_with_extracted_reasoning(tmp_path: Path,
+                                                              monkeypatch) -> None:
     path = tmp_path / "model.gguf"
     path.touch()
     host = TextHost(binary_dir=tmp_path, context=8192)
@@ -509,7 +510,7 @@ def test_server_runs_one_slot_with_extracted_reasoning(tmp_path: Path, monkeypat
     first, second = (call.args[0] for call in spawn.call_args_list)
     for cmd, n_ctx in ((first, "8192"), (second, "16384")):
         assert cmd[cmd.index("-c") + 1] == n_ctx
-        assert cmd[cmd.index("-np") + 1] == "1"
+        assert cmd[cmd.index("-np") + 1] == "2" and "--kv-unified" in cmd
         assert cmd[cmd.index("--reasoning-format") + 1] == "deepseek"
     host.unload()
 
@@ -646,4 +647,4 @@ def test_conversation_forwards_reasoning_options() -> None:
     convo.say("hi", reasoning="high")
     kwargs = orchestrator.chat.call_args.kwargs
     assert kwargs == {"max_tokens": 512, "temperature": None, "reasoning": "high",
-                      "context_window": 16384}
+                      "context_window": 16384, "conversation_id": convo.conversation_id}

@@ -1471,7 +1471,8 @@ class _Runtime:
                                    f"({allowance}) and output exceed the {window}-token "
                                    f"context window.")
             options = {"max_tokens": spec.max_tokens, "temperature": spec.temperature,
-                       "reasoning": spec.reasoning, "context_window": window}
+                       "reasoning": spec.reasoning, "context_window": window,
+                       "conversation_id": spec.conversation_id}
             if spec.json_schema is not None:
                 from jsonschema import Draft202012Validator
 

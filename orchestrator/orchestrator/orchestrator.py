@@ -428,6 +428,8 @@ class ModelOrchestrator:
     # ``context_window`` (tokens the call needs; default the model's configured
     # context, at most its ``max_context``) and ``temperature`` (``None`` = the
     # model's sampling default for the reasoning mode; explicit values win).
+    # ``conversation_id`` names the conversation a call continues (the host keeps
+    # its prompt cache); ``None`` is a one-shot that never evicts a conversation.
     # Reasoning text is never part of the returned or streamed text.
 
     @_admitted("agentic")
@@ -440,6 +442,7 @@ class ModelOrchestrator:
         temperature: float | None = None,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> str:
         """One text completion. Loads the text model on first use."""
         return self.text.chat(
@@ -449,6 +452,7 @@ class ModelOrchestrator:
             temperature=temperature,
             reasoning=reasoning,
             context_window=context_window,
+            conversation_id=conversation_id,
         )
 
     def stream_chat(
@@ -461,13 +465,15 @@ class ModelOrchestrator:
         should_stop: Callable[[], bool] | None = None,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> Iterator[str]:
         """Stream a text completion as deltas."""
         # A generator must own the lane during iteration, not just construction.
         # Exhaust/close it on the creating thread before another lane can run.
         with self.request("agentic"):
             options = {"max_tokens": max_tokens, "temperature": temperature,
-                       "reasoning": reasoning, "context_window": context_window}
+                       "reasoning": reasoning, "context_window": context_window,
+                       "conversation_id": conversation_id}
             if json_schema is not None:
                 options["json_schema"] = json_schema
             if should_stop is not None:
@@ -491,6 +497,7 @@ class ModelOrchestrator:
         max_rounds: int = 4,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> tuple[str, list[Any]]:
         """Chat, letting the model call tools from ``registry`` mid-turn.
 
@@ -504,6 +511,7 @@ class ModelOrchestrator:
             max_rounds=max_rounds,
             reasoning=reasoning,
             context_window=context_window,
+            conversation_id=conversation_id,
         )
 
     @_admitted("agentic")
@@ -519,6 +527,7 @@ class ModelOrchestrator:
         should_stop: Any = None,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> tuple[str, list[Any]]:
         """Stream a chat turn, executing tool calls, reporting text as it arrives.
 
@@ -537,6 +546,7 @@ class ModelOrchestrator:
             should_stop=should_stop,
             reasoning=reasoning,
             context_window=context_window,
+            conversation_id=conversation_id,
         )
 
     # -- speech ------------------------------------------------------------

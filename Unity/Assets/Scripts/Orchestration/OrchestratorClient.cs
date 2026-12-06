@@ -283,10 +283,14 @@ namespace EchoCradle.Orchestration
         /// (see <see cref="OrchestratorReasoning"/>).</param>
         /// <param name="contextWindow">Tokens the call needs (prompt + thinking allowance + output); null
         /// uses the model's configured context. Above the model's maximum the job fails with CONTEXT_LIMIT.</param>
+        /// <param name="conversationId">The conversation or agent loop this call continues (e.g. an NPC's ID;
+        /// 1..64 characters of <c>[A-Za-z0-9_.:-]</c>): the orchestrator keeps its prompt cache, so the next call
+        /// with the same ID only processes the new messages. Null makes the call a one-shot, which never evicts
+        /// a conversation's cache. Independent of the socket session (reset per tool set).</param>
         public Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float? temperature, int deadlineMs,
             Action<string> onDelta, CancellationToken cancellationToken = default,
             OrchestratorPriority priority = OrchestratorPriority.Interactive,
-            OrchestratorReasoning? reasoning = null, int? contextWindow = null)
+            OrchestratorReasoning? reasoning = null, int? contextWindow = null, string conversationId = null)
         {
             // Snapshot mutable caller data before handing it to the worker. Do not mutate during this call.
             JArray copy = messages == null ? null : (JArray)messages.DeepClone();
@@ -299,7 +303,8 @@ namespace EchoCradle.Orchestration
                 try
                 {
                     return await session.TextAsync(copy, maxTokens, temperature, deadlineMs,
-                        onDelta, cancellationToken, priority, reasoning, contextWindow).ConfigureAwait(false);
+                        onDelta, cancellationToken, priority, reasoning, contextWindow, conversationId)
+                        .ConfigureAwait(false);
                 }
                 finally { await ReleaseUploadsAsync(uploads).ConfigureAwait(false); }
             });
@@ -341,8 +346,10 @@ namespace EchoCradle.Orchestration
         }
 
         /// <summary>
-        /// Executes a stateless grammar-constrained JSON text completion validated against
+        /// Executes a grammar-constrained JSON text completion validated against
         /// <paramref name="jsonSchema"/> on both server (Draft 2020-12) and client (strict JSON).
+        /// A one-shot unless <paramref name="conversationId"/> names a conversation to continue
+        /// (see <see cref="TextAsync"/>).
         /// </summary>
         public Task<JObject> StructuredJsonAsync(
             JArray messages,
@@ -353,7 +360,8 @@ namespace EchoCradle.Orchestration
             CancellationToken cancellationToken = default,
             OrchestratorPriority priority = OrchestratorPriority.Interactive,
             OrchestratorReasoning? reasoning = null,
-            int? contextWindow = null)
+            int? contextWindow = null,
+            string conversationId = null)
         {
             JArray msgCopy = messages == null ? null : (JArray)messages.DeepClone();
             JObject schemaCopy = jsonSchema == null ? null : (JObject)jsonSchema.DeepClone();
@@ -361,7 +369,7 @@ namespace EchoCradle.Orchestration
             {
                 OrchestratorImages.ValidateMessages(msgCopy);
                 if (schemaCopy == null || (string)schemaCopy["type"] != "object" ||
-                    !OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow))
+                    !OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow, conversationId))
                     throw new OrchestratorException("INVALID_TEXT");
 
                 OrchestratorWire.Encode(schemaCopy, OrchestratorWire.ToolLimit);
@@ -386,7 +394,7 @@ namespace EchoCradle.Orchestration
                             ["deadline_ms"] = deadlineMs,
                             ["streaming"] = false
                         };
-                        OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow);
+                        OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow, conversationId);
                         JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
                         string rawJson = OrchestratorWire.Text(result["text"]);
                         return OrchestratorWire.Decode(OrchestratorWire.Utf8.GetBytes(rawJson));

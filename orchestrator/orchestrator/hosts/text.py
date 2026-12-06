@@ -11,10 +11,21 @@ stops it on unload. Structured output uses ``response_format`` with a JSON
 schema, because LLM output is untrusted (Golden Rule 5).
 
 Every call names its reasoning mode and, optionally, the context window it
-needs (see :mod:`orchestrator.text_params`). The server runs one slot whose
-n_ctx only grows: a call needing more than the running n_ctx restarts the
-server with a larger power-of-two bucket (bounded by the model's
-``max_context``) once in-flight calls have finished. Reasoning text arrives in
+needs (see :mod:`orchestrator.text_params`). n_ctx (per slot) only grows: a
+call needing more than the running n_ctx restarts the server with a larger
+power-of-two bucket (bounded by the model's ``max_context``) once in-flight
+calls have finished.
+
+Prompt caching is tied to conversations (exp. 0118). The server runs two slots
+over ONE unified KV pool of n_ctx tokens (no extra KV VRAM). A call that names a
+``conversation_id`` runs in the conversation slot, whose KV cache still holds
+that conversation, so a turn processes only its new tokens (~1 s instead of
+~30 s for a 9.5k-token history on the L4). A call without one is a one-shot and
+runs in the one-shot slot, so it never replaces the conversation's cache; only
+when conversation and one-shot together exceed the pool does llama-server drop
+the idle conversation (the call still succeeds). A slot whose content is
+replaced (another conversation, or the pool overflow) is saved to the host-RAM
+prompt cache and restored from it when its prompt returns. Reasoning text arrives in
 ``reasoning_content`` and never reaches returned or streamed text; it is kept
 only in the tool-round history sent back to the model.
 """
@@ -49,6 +60,19 @@ from orchestrator.store import InstalledModel
 from orchestrator.text_params import TextModelParams, context_bucket
 
 log = logging.getLogger(__name__)
+
+#: llama-server slot of calls that continue a conversation, and of one-shot calls.
+CONVERSATION_SLOT, ONE_SHOT_SLOT = 0, 1
+#: Host-RAM prompt cache cap (MiB). Qwen4 entries with 2 checkpoints: ~0.45 GiB per
+#: 9.5k-token conversation, ~0.2 GiB per one-shot; 2 GiB kept two alternating NPC
+#: conversations and four one-shots restorable (exp. 0118). Placement
+#: ``host_ram_gib`` includes it.
+PROMPT_CACHE_MIB = 2048
+#: Context checkpoints per slot: a hybrid (recurrent) model reuses a prefix only
+#: from a checkpoint, and a conversation turn needs only the latest one (at the end
+#: of the previous prompt). Each costs the ~63 MiB recurrent state in every saved
+#: prompt-cache entry, so 8 made one conversation fill a 1 GiB cache (exp. 0118).
+CONTEXT_CHECKPOINTS = 2
 
 
 class ContextLimitError(HostError):
@@ -127,6 +151,17 @@ class TextHost:
     def vision(self) -> bool:
         """True when the loaded model sees images (its catalog entry ships an mmproj)."""
         return self._model is not None and _sees_images(self._model)
+
+    def slot(self, conversation_id: str | None) -> int | None:
+        """The slot a call runs in (``id_slot``); ``None`` for an external server.
+
+        Conversations share :data:`CONVERSATION_SLOT` (a different conversation
+        replaces the cached one, which then waits in the RAM prompt cache);
+        one-shots use :data:`ONE_SHOT_SLOT`.
+        """
+        if self.base_url is not None:
+            return None
+        return CONVERSATION_SLOT if conversation_id is not None else ONE_SHOT_SLOT
 
     def reasoning_allowance(self, reasoning: str | None) -> int:
         """Thinking tokens a call with ``reasoning`` gets on top of its ``max_tokens``."""
@@ -290,6 +325,7 @@ class TextHost:
         temperature: float | None,
         reasoning: str | None = None,
         stream: bool = False,
+        conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Build a completion payload from the request and the model's params.
 
@@ -315,6 +351,9 @@ class TextHost:
         template_kwargs = params.template_kwargs(mode)
         if template_kwargs:
             payload["chat_template_kwargs"] = template_kwargs
+        slot = self.slot(conversation_id)
+        if slot is not None:
+            payload["id_slot"] = slot
         return payload
 
     def chat(
@@ -326,12 +365,14 @@ class TextHost:
         temperature: float | None = None,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> str:
         """One non-streaming completion. Returns the assistant text (no reasoning)."""
         converted, _ = self._messages(messages)
         self._prepare(context_window)
         payload = self._payload(
             converted, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
+            conversation_id=conversation_id,
         )
         if json_schema is not None:
             payload["response_format"] = {
@@ -355,6 +396,7 @@ class TextHost:
         max_rounds: int = 4,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> tuple[str, list[Any]]:
         """Run a completion, executing any tool calls the model requests.
 
@@ -374,6 +416,7 @@ class TextHost:
             return self._chat_with_tools(
                 converted, registry, max_tokens=max_tokens, temperature=temperature,
                 max_rounds=max_rounds, reasoning=reasoning, images=used,
+                conversation_id=conversation_id,
             )
 
     def _chat_with_tools(
@@ -386,6 +429,7 @@ class TextHost:
         max_rounds: int,
         reasoning: str | None,
         images: int,
+        conversation_id: str | None,
     ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
 
@@ -397,7 +441,7 @@ class TextHost:
         for _ in range(max_rounds):
             payload = self._payload(
                 conversation, max_tokens=max_tokens, temperature=temperature,
-                reasoning=reasoning,
+                reasoning=reasoning, conversation_id=conversation_id,
             )
             if tools:
                 payload["tools"] = tools
@@ -432,6 +476,7 @@ class TextHost:
         # Out of rounds: ask once more without tools so we always get text.
         payload = self._payload(
             conversation, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
+            conversation_id=conversation_id,
         )
         data = self._post("/v1/chat/completions", payload)
         try:
@@ -449,6 +494,7 @@ class TextHost:
         should_stop: Callable[[], bool] | None = None,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> Iterator[str]:
         """Stream plain or schema-constrained text, with interruptible body reads.
 
@@ -458,7 +504,7 @@ class TextHost:
         self._prepare(context_window)
         payload = self._payload(
             converted, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning,
-            stream=True,
+            stream=True, conversation_id=conversation_id,
         )
         if json_schema is not None:
             payload["response_format"] = {
@@ -496,6 +542,7 @@ class TextHost:
         should_stop: Callable[[], bool] | None = None,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> tuple[str, list[Any]]:
         """Stream a completion, executing tool calls, reporting text as it arrives.
 
@@ -524,7 +571,7 @@ class TextHost:
             return self._stream_chat_with_tools(
                 converted, registry, max_tokens=max_tokens, temperature=temperature,
                 max_rounds=max_rounds, on_text=on_text, should_stop=should_stop,
-                reasoning=reasoning, images=used,
+                reasoning=reasoning, images=used, conversation_id=conversation_id,
             )
 
     def _stream_chat_with_tools(
@@ -539,6 +586,7 @@ class TextHost:
         should_stop: Callable[[], bool] | None,
         reasoning: str | None,
         images: int,
+        conversation_id: str | None,
     ) -> tuple[str, list[Any]]:
         from orchestrator.tools import ToolCall  # noqa: PLC0415
 
@@ -584,7 +632,7 @@ class TextHost:
                 return full_text, calls
             payload = self._payload(
                 conversation, max_tokens=max_tokens, temperature=temperature,
-                reasoning=reasoning, stream=True,
+                reasoning=reasoning, stream=True, conversation_id=conversation_id,
             )
             if tools:
                 payload["tools"] = tools
@@ -669,7 +717,7 @@ class TextHost:
             return full_text, calls
         payload = self._payload(
             conversation, max_tokens=max_tokens, temperature=temperature,
-            reasoning=reasoning, stream=True,
+            reasoning=reasoning, stream=True, conversation_id=conversation_id,
         )
         with closing(chunks(payload)) as stream:
             for chunk in stream:
@@ -776,6 +824,7 @@ class TextHost:
             temperature=float(temperature) if temperature is not None else None,
             reasoning=spec.get("reasoning"),
             context_window=spec.get("context_window"),
+            conversation_id=spec.get("conversation_id"),
         )
 
     # -- internals ---------------------------------------------------------
@@ -821,9 +870,14 @@ class TextHost:
             str(self.n_gpu_layers),
             "-c",
             str(self.context),
-            # One slot owns the whole n_ctx; auto (-1) would add slots sharing it.
+            # A conversation slot and a one-shot slot sharing ONE KV pool of n_ctx
+            # tokens: either may use the whole window, the KV VRAM stays that of
+            # one slot (+0.07 GiB recurrent state on Qwen4). Idle slots stay in
+            # the pool (default would save and clear them on every new task).
             "-np",
-            "1",
+            "2",
+            "--kv-unified",
+            "--no-cache-idle-slots",
             # Thinking always goes to reasoning_content, never into content.
             "--reasoning-format",
             "deepseek",
@@ -831,9 +885,9 @@ class TextHost:
             # fills it within ~80k tokens (exp. 0115); placement host_ram_gib
             # includes this cap.
             "--cache-ram",
-            "1024",
+            str(PROMPT_CACHE_MIB),
             "--ctx-checkpoints",
-            "8",
+            str(CONTEXT_CHECKPOINTS),
             "--host",
             "127.0.0.1",
             # --jinja enables the model's own chat template, which is required
