@@ -370,10 +370,10 @@ namespace EchoCradle.Orchestration
 
         internal async Task<OrchestratorJob> TextAsync(JArray messages, int maxTokens, float? temperature,
             int deadlineMs, Action<string> onDelta, CancellationToken token, OrchestratorPriority priority = OrchestratorPriority.Interactive,
-            OrchestratorReasoning? reasoning = null, int? contextWindow = null)
+            OrchestratorReasoning? reasoning = null, int? contextWindow = null, string conversationId = null)
         {
             OrchestratorImages.ValidateMessages(messages);
-            if (!OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow))
+            if (!OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, contextWindow, conversationId))
                 throw new OrchestratorException("INVALID_TEXT");
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token))
             {
@@ -408,7 +408,7 @@ namespace EchoCradle.Orchestration
                         ["messages"] = messages, ["max_tokens"] = maxTokens,
                         ["deadline_ms"] = remaining, ["streaming"] = true, ["idempotency_key"] = _turn
                     };
-                    OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow);
+                    OrchestratorTextOptions.Apply(spec, temperature, reasoning, contextWindow, conversationId);
                     JObject result = await _client.RunJobAsync(spec, token, id =>
                     {
                         lock (_sync)
