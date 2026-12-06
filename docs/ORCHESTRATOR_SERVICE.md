@@ -266,19 +266,33 @@ dependencies or memory is unbounded server-side (callers cancel).
   non-interactive job must fit beside their workspace and may not evict them.
   So that preparation always progresses, a `blocking` job ignores the
   reservation when no interactive job is queued or running, and a `background`
-  job does the same after 120 s without interactive work. Interactive models
-  evicted that way are reloaded once no non-interactive job is queued/running.
-  While the game holds an interactive session (`/v1/control/interactive-hold`,
-  e.g. during an NPC conversation) that 120 s timer cannot run out; it restarts
-  whenever the hold is taken or renewed (not on release).
+  job does the same after 120 s without interactive work. While the game holds
+  an interactive session (`/v1/control/interactive-hold`, e.g. during an NPC
+  conversation) that 120 s timer cannot run out; it restarts whenever the hold
+  is taken or renewed (not on release).
+* Interactive models evicted that way are reloaded ("restored") once no queued
+  or running job would evict them again (a running one, a `blocking` one, a
+  `background` one past its 120 s; jobs waiting for a download do not count),
+  and, unless an interactive job waits or a hold is active, 5 s after the last
+  preparation job ended (a client submitting the next stage right away causes
+  no reload in between). Until then, work that may not evict them waits
+  (`wait.reason` `restore`) instead of taking their memory.
+* An interactive job never waits behind a `background` job that is still
+  loading its model: while an interactive job lacks memory (or a hold is active
+  and interactive models await their restore), the background job's load is
+  aborted and the job goes back to the queue in its old place (its state
+  returns to `queued`). A job whose model is loaded is never interrupted.
 * A caller may raise unfinished jobs' priority (`/v1/batches/{id}/priority`);
   priorities are never lowered and running jobs are never interrupted.
 * Client-side, `deadline_ms` likewise counts from the job's start: the Unity
   client never abandons a queued job locally (e.g. a chat reply waiting behind a
   background 3D model); each HTTP call has its own short bound, callers cancel.
-* Admission evicts idle models outside the protected set, models no queued job
-  needs first, and never evicts when even evicting every candidate could not
-  make the job fit. While another job runs, a non-interactive job does not evict
+* Admission evicts idle models outside the protected set that hold the short
+  resource (a VRAM shortage never unloads CPU-only STT/TTS): idle visual
+  workers first, then interactive models, models queued work needs last; among
+  those one model that frees enough alone, then the cheapest to reload
+  (measured load time), then the least recently used. It never evicts when even
+  evicting every candidate could not make the job fit. While another job runs, a non-interactive job does not evict
   a model that queued work still needs (it waits for memory instead of forcing a
   reload); with nothing running it may, so this cannot deadlock.
 

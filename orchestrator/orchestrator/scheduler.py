@@ -19,12 +19,26 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
   non-interactive job must fit beside its workspace and may not evict it. Exception,
   so preparation can always progress: when no interactive job is queued or running,
   a *blocking* job ignores the reservation at once and a *background* job after
-  ``idle_seconds`` without interactive work. Interactive models evicted this way are
-  reloaded ("restored") as soon as no non-interactive job is queued or running.
-  While the game holds an *interactive session* (``hold_interactive``, e.g. the player
-  is in a conversation and may answer at any moment), the idle timer does not run out:
-  background work never evicts the interactive models then. The hold expires by itself,
-  so a crashed client cannot pin the models forever.
+  ``idle_seconds`` without interactive work (counted from the end of the last
+  interactive job, submission or hold renewal). While the game holds an *interactive
+  session* (``hold_interactive``, e.g. the player is in a conversation and may answer
+  at any moment), the idle timer does not run out: background work never evicts the
+  interactive models then. The hold expires by itself, so a crashed client cannot pin
+  the models forever.
+* Restore: interactive models evicted for preparation are reloaded once no queued or
+  running non-interactive job would evict them again (a running one, a blocking one,
+  or a background one past its idle period; jobs waiting for a download do not
+  count). Without interactive demand or a hold the restore also waits
+  ``restore_delay`` seconds after the last preparation job finished, so a client that
+  submits the next stage (e.g. image, then image-to-3D) right after the previous one
+  does not cause a reload that is thrown out again moments later.
+* Interactive work never waits behind a background job that is still loading its
+  model: while an interactive job lacks memory, or a hold is active with interactive
+  models evicted, each running *background* job whose model load is still running is
+  preempted (``preempt``): the load aborts, nothing has been produced, and the job
+  returns to the queue in its old position (``requeue``). A job whose model is loaded
+  is never interrupted (killing a resident worker mid-inference would waste the work
+  and its minutes-long reload).
 * A caller may raise the priority of jobs that have not finished (``raise_priority``),
   e.g. when the player travels to an area whose background preparation is still running.
   Priorities are never lowered and a running job is never interrupted.
@@ -66,6 +80,8 @@ class Entry:
     queued_at: float = 0.0
     started_at: float | None = None
     cancelled: bool = False
+    #: A preemption of this running job's model load was accepted.
+    preempted: bool = False
 
     @property
     def order(self) -> tuple[int, int]:
@@ -79,7 +95,9 @@ class Scheduler:
     ``start(entry, ticket)`` must hand the job to an executor and return quickly;
     ``fail(entry, error)`` reports a job that can never be admitted;
     ``changed(entry)`` reports a phase or wait-reason change;
-    ``warm(role, ticket)`` reloads an evicted interactive model (``Ticket`` use).
+    ``warm(role, ticket)`` reloads an evicted interactive model (``Ticket`` use);
+    ``preempt(entry)`` asks a running job's model load to abort and returns whether it
+    was accepted; the owner then calls ``requeue(key)`` instead of ``finish``.
     """
 
     def __init__(self, *, roles: Iterable[str],
@@ -90,14 +108,19 @@ class Scheduler:
                  fail: Callable[[Entry, BaseException], None],
                  changed: Callable[[Entry], None] = lambda entry: None,
                  warm: Callable[[str, Ticket], None] | None = None,
+                 preempt: Callable[[Entry], bool] | None = None,
                  interactive_roles: Iterable[str] = INTERACTIVE_ROLES,
                  idle_seconds: float = 120.0,
+                 restore_delay: float = 5.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.roles = frozenset(roles)
         self.interactive = frozenset(interactive_roles) & self.roles
         self._admit, self._prepare, self._start = admit, prepare, start
         self._fail, self._changed, self._warm = fail, changed, warm
+        self._preempt = preempt
         self.idle_seconds = idle_seconds
+        self.restore_delay = restore_delay
+        self._last_preparation_end = -float("inf")
         self._clock = clock
         self._lock = threading.Condition(threading.RLock())
         self._entries: dict[str, Entry] = {}
@@ -113,6 +136,8 @@ class Scheduler:
         self._thread: threading.Thread | None = None
         #: (key, role, priority) in start order, for diagnostics and tests.
         self.started: list[tuple[str, str, str]] = []
+        #: Keys of jobs whose model load was preempted and that were requeued.
+        self.requeued: list[str] = []
 
     # -- owner API (any thread) -------------------------------------------------
 
@@ -156,6 +181,8 @@ class Scheduler:
                 del self._busy[entry.role]
                 if entry.priority == "interactive":
                     self._last_interactive = self._clock()
+                else:
+                    self._last_preparation_end = self._clock()
             dependents: list[str] = []
             if ok and (entry is None or not entry.cancelled):
                 for other in self._entries.values():
@@ -165,6 +192,25 @@ class Scheduler:
                 dependents = self._drop_dependents(key)
             self._wake()
             return dependents
+
+    def requeue(self, key: str) -> bool:
+        """A preempted job produced nothing: queue it again in its old position.
+
+        Returns False (the owner then calls ``finish``) when it was cancelled meanwhile.
+        """
+        with self._lock:
+            entry = self._running.get(key)
+            if entry is None or entry.cancelled:
+                return False
+            del self._running[key]
+            if self._busy.get(entry.role) == key:
+                del self._busy[entry.role]
+            entry.phase, entry.wait = "queued", None
+            entry.started_at, entry.preempted = None, False
+            self._entries[key] = entry
+            self.requeued.append(key)
+            self._wake()
+            return True
 
     def hold_interactive(self, seconds: float) -> None:
         """Keep interactive models reserved against background work for ``seconds`` from
@@ -213,7 +259,7 @@ class Scheduler:
             return {"queued": [(e.key, e.role, e.priority, e.phase)
                                for e in sorted(self._entries.values(), key=lambda e: e.order)],
                     "running": {role: key for role, key in self._busy.items()},
-                    "restore": list(self._restore)}
+                    "restore": list(self._restore), "requeued": list(self.requeued)}
 
     def start(self) -> None:
         with self._lock:
@@ -314,6 +360,7 @@ class Scheduler:
         with self._lock:
             ordered = sorted(self._entries.values(), key=lambda e: e.order)
         blocked: Entry | None = None
+        interactive_short = False
         for entry in ordered:
             with self._lock:
                 if self._stopping:
@@ -330,6 +377,13 @@ class Scheduler:
                     continue
                 if entry.role in self._busy:
                     self._set(entry, "waiting_resources", {"reason": "model_busy"}, notes)
+                    continue
+                if (self._restore and entry.priority != "interactive"
+                        and not self._may_evict_interactive(entry)):
+                    # Evicted interactive models come back first: work that may not
+                    # evict them must not take their memory while they are away.
+                    self._set(entry, "waiting_resources",
+                              {"reason": "restore", "roles": sorted(self._restore)}, notes)
                     continue
                 reserve, protected = self._policy(entry)
                 keep = self._keep(entry)
@@ -350,6 +404,7 @@ class Scheduler:
                             "available_gib": error.available_gib,
                             "reserved_gib": error.reserved_gib}, notes)
                     blocked = entry
+                    interactive_short = interactive_short or entry.priority == "interactive"
                     continue
                 if error.code in ("MODEL_BUSY", "ASSET_NOT_READY"):
                     with self._lock:
@@ -387,6 +442,7 @@ class Scheduler:
                 self._fail(entry, error)
         for entry in notes:
             self._changed(entry)
+        self._preempt_loading(interactive_short)
         self._restore_interactive()
 
     def _reject(self, entry: Entry, error: BaseException) -> None:
@@ -396,13 +452,50 @@ class Scheduler:
             del self._entries[entry.key]
         self._fail(entry, error)
 
+    def _engaged(self) -> bool:
+        """The player is (or may at any moment be) waiting on interactive models."""
+        return self._interactive_demand() or self._clock() < self._hold_until
+
+    def _preempt_loading(self, interactive_short: bool) -> None:
+        """Abort the model loads of running background jobs while interactive work
+        lacks memory, or while a hold is active and interactive models await restore."""
+        if self._preempt is None:
+            return
+        with self._lock:
+            if self._stopping or not (interactive_short or (
+                    self._restore and self._clock() < self._hold_until)):
+                return
+            targets = [e for e in self._running.values()
+                       if e.priority == "background" and e.role not in self.interactive
+                       and not e.preempted and not e.cancelled]
+        for entry in targets:
+            try:
+                accepted = self._preempt(entry)
+            except Exception:  # noqa: BLE001 - a failed preemption leaves the job running
+                accepted = False
+            if accepted:
+                with self._lock:
+                    entry.preempted = True
+
+    def _restore_blocked(self) -> bool:
+        """(Lock held) Would preparation work evict a restored model again soon?"""
+        if any(e.priority != "interactive" for e in self._running.values()):
+            return True
+        for entry in self._entries.values():
+            if entry.priority == "interactive" or (
+                    entry.wait is not None and entry.wait.get("reason") == "provisioning"):
+                continue  # A download may take minutes: restore meanwhile.
+            if self._may_evict_interactive(entry):
+                return True
+        return (not self._engaged()
+                and self._clock() - self._last_preparation_end < self.restore_delay)
+
     def _restore_interactive(self) -> None:
         """Reload interactive models evicted for preparation once that work is done."""
         if self._warm is None:
             return
         with self._lock:
-            if (self._stopping or not self._restore or any(e.priority != "interactive" for e in (
-                    *self._entries.values(), *self._running.values()))):
+            if self._stopping or not self._restore or self._restore_blocked():
                 return
             candidates = [role for role in self._restore if role not in self._busy]
         for role in candidates:

@@ -54,11 +54,14 @@ class Rig:
         self.running: dict[str, object] = {}
         self.failed: dict[str, BaseException] = {}
         self.warmed: list[str] = []
+        #: Roles whose job "start" leaves the model load running (preemptible).
+        self.slow_loads: set[str] = set()
+        self.preempted: list[str] = []
         self.scheduler = Scheduler(
             roles=peaks, admit=lambda role, reserve, protected, keep: self.admission.admit(
                 role, reserve=reserve, protected=protected, keep=keep),
             prepare=self.prepare, start=self.start, fail=self.fail, warm=self.warm,
-            idle_seconds=idle_seconds, clock=lambda: self.clock[0])
+            preempt=self.preempt, idle_seconds=idle_seconds, clock=lambda: self.clock[0])
         self.provisioning: dict[str, Future] = {}
 
     def snapshot(self):
@@ -73,8 +76,22 @@ class Rig:
         return self.provisioning[role]
 
     def start(self, entry, ticket) -> None:
-        self.admission._ensure_loaded(ticket)
+        if entry.role not in self.slow_loads:
+            self.admission._ensure_loaded(ticket)
         self.running[entry.key] = ticket
+
+    def preempt(self, entry) -> bool:
+        if entry.role not in self.slow_loads:
+            return False  # loaded: a running job is never interrupted
+        self.preempted.append(entry.key)
+        return True
+
+    def aborted(self, key) -> bool:
+        """The preempted load aborted: release its ticket and requeue the job."""
+        self.running.pop(key).release()
+        requeued = self.scheduler.requeue(key)
+        self.scheduler.pump()
+        return requeued
 
     def fail(self, entry, error) -> None:
         self.failed[entry.key] = error
@@ -238,6 +255,9 @@ def test_blocking_work_evicts_idle_llm_and_restores_it_afterwards(rig):
     r.finish("mesh-1")
     assert r.warmed == []  # mesh-2 still pending: no reload in between.
     r.finish("mesh-2")
+    assert r.warmed == []  # a short debounce: the client may submit the next stage
+    r.clock[0] += r.scheduler.restore_delay
+    r.scheduler.pump()
     assert r.warmed == ["agentic"] and r.hosts["agentic"].loaded_model_id == "agentic"
 
 
@@ -445,3 +465,152 @@ def test_raising_priority_lets_waiting_preparation_proceed_but_never_lowers(rig)
     assert r.scheduler.raise_priority("unknown", "blocking") is False
     with pytest.raises(ValueError):
         r.scheduler.raise_priority("mesh", "urgent")
+
+
+def test_restore_waits_out_a_short_debounce_between_dependent_stages(rig):
+    # Exp. 0116 b->c: the client submits the 3D stage right after the image stage
+    # finished; the LLM was reloaded in between (17 s) only to be evicted again.
+    r = rig({"agentic": 6, "image": 11, "image_to_3d": 12}, total=16,
+            resident={"agentic": 6, "image": 2, "image_to_3d": 5})
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("image", "image", "blocking")
+    assert r.admission.evictions == ["agentic"]
+    r.finish("image")
+    r.clock[0] += 1
+    r.scheduler.pump()
+    assert r.warmed == []
+    r.submit("mesh", "image_to_3d", "blocking")
+    assert r.started()[-1] == "mesh" and r.warmed == []
+    r.finish("mesh")
+    r.clock[0] += r.scheduler.restore_delay - 0.5
+    r.scheduler.pump()
+    assert r.warmed == []
+    r.clock[0] += 0.5
+    r.scheduler.pump()
+    assert r.warmed == ["agentic"] and r.hosts["agentic"].loads == 2
+
+
+def test_restore_is_immediate_while_the_player_is_engaged(rig):
+    r = rig({"agentic": 6, "image": 11}, total=16, resident={"agentic": 6, "image": 2})
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("image", "image", "blocking")
+    r.scheduler.hold_interactive(90)  # a conversation started meanwhile
+    r.finish("image")
+    assert r.warmed == ["agentic"]
+
+
+def test_queued_work_that_would_evict_again_blocks_the_restore(rig):
+    r = rig({"agentic": 6, "image": 11, "image_to_3d": 12}, total=16,
+            resident={"agentic": 6, "image": 2, "image_to_3d": 5}, idle_seconds=60)
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.clock[0] += 61
+    r.submit("image", "image", "background")  # the player is idle: may evict the LLM
+    r.scheduler.submit("mesh", "image_to_3d", "background", ("image",))
+    r.scheduler.pump()
+    r.finish("image")
+    r.clock[0] += 10
+    r.scheduler.pump()
+    assert r.started() == ["chat", "image", "mesh"] and r.warmed == []
+    r.finish("mesh")
+    r.clock[0] += r.scheduler.restore_delay
+    r.scheduler.pump()
+    assert r.warmed == ["agentic"]
+
+
+def test_background_job_within_its_idle_period_does_not_block_the_restore(rig):
+    r = rig({"agentic": 6, "image": 11, "image_to_3d": 12}, total=16,
+            resident={"agentic": 6, "image": 2}, idle_seconds=60)
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("image", "image", "blocking")
+    r.scheduler.submit("mesh", "image_to_3d", "background")
+    r.finish("image")
+    r.clock[0] += r.scheduler.restore_delay
+    r.scheduler.pump()
+    # The background mesh may not evict the LLM for another ~55 s: restore now.
+    assert r.warmed == ["agentic"] and "mesh" not in r.started()
+
+
+def test_jobs_waiting_for_a_download_do_not_block_the_restore(rig):
+    r = rig({"agentic": 6, "image": 11, "image_to_3d": 12}, total=16,
+            resident={"agentic": 6, "image": 2})
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("image", "image", "blocking")
+    r.provisioning["image_to_3d"] = Future()
+    r.submit("mesh", "image_to_3d", "blocking")
+    assert r.phase("mesh") == ("waiting_resources", {"reason": "provisioning"})
+    r.finish("image")
+    r.clock[0] += r.scheduler.restore_delay
+    r.scheduler.pump()
+    assert r.warmed == ["agentic"]
+
+
+def test_interactive_job_preempts_a_background_job_still_loading(rig):
+    # Exp. 0116 e: text submitted 5 s after a background mesh started waited 189 s
+    # for the mesh worker's load and job. Its load is aborted and the job requeued.
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
+            idle_seconds=60)
+    r.slow_loads = {"image_to_3d"}
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.clock[0] += 61
+    r.submit("mesh", "image_to_3d", "background")
+    assert r.admission.evictions == ["agentic"]
+    r.submit("chat-2", "agentic", "interactive")
+    assert r.preempted == ["mesh"]
+    r.scheduler.pump()
+    assert r.preempted == ["mesh"]  # asked once
+    assert r.aborted("mesh") is True
+    assert r.started() == ["chat", "mesh", "chat-2"]
+    assert r.phase("mesh")[0] == "waiting_resources"
+    r.slow_loads = set()
+    r.finish("chat-2")
+    assert r.started() == ["chat", "mesh", "chat-2"]  # the idle period restarts
+    r.clock[0] += 61
+    r.scheduler.pump()
+    assert r.started() == ["chat", "mesh", "chat-2", "mesh"]
+    assert r.scheduler.snapshot()["requeued"] == ["mesh"]
+
+
+def test_blocking_and_loaded_jobs_are_never_preempted(rig):
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6})
+    r.slow_loads = {"image_to_3d"}
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("mesh", "image_to_3d", "blocking")
+    r.submit("chat-2", "agentic", "interactive")
+    assert r.preempted == [] and r.phase("chat-2")[1]["reason"] == "resources"
+
+
+def test_hold_preempts_a_loading_background_job_so_the_llm_returns(rig):
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
+            idle_seconds=60)
+    r.slow_loads = {"image_to_3d"}
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.clock[0] += 61
+    r.submit("mesh", "image_to_3d", "background")
+    r.scheduler.hold_interactive(90)  # the player walks up to an NPC
+    r.scheduler.pump()
+    assert r.preempted == ["mesh"]
+    r.aborted("mesh")
+    assert r.warmed == ["agentic"] and r.hosts["agentic"].loaded_model_id == "agentic"
+    assert r.phase("mesh")[0] == "waiting_resources"
+
+
+def test_a_preempted_job_cancelled_meanwhile_is_not_requeued(rig):
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
+            idle_seconds=60)
+    r.slow_loads = {"image_to_3d"}
+    r.submit("mesh", "image_to_3d", "background")
+    r.submit("chat", "agentic", "interactive")
+    assert r.preempted == ["mesh"]
+    r.scheduler.cancel("mesh")
+    assert r.aborted("mesh") is False
+    r.scheduler.finish("mesh", False)
+    r.scheduler.pump()
+    assert r.started() == ["mesh", "chat"]

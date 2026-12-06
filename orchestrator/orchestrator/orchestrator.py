@@ -22,8 +22,11 @@ from orchestrator.hosts.text import TextHost
 from orchestrator.pipelines import PipelineCatalog
 from orchestrator.probe import ProbeReport, probe
 from orchestrator.provisioning import ProvisioningCoordinator, ProvisioningFailed, asset_adapters
-from orchestrator.resolution import HardwareSnapshot, hardware_from_report, resolve_configuration
+from orchestrator.resolution import (HardwareSnapshot, _available_ram_gib, hardware_from_report,
+                                     resolve_configuration)
+from orchestrator.page_cache import PageCacheWarmer, WarmRequest, evicted_model_request
 from orchestrator.runtimes import RuntimeCatalog
+from orchestrator.scheduler import INTERACTIVE_ROLES
 from orchestrator.store import ModelStore
 from orchestrator.visual import VisualCancelled
 from orchestrator.visual_deployment import VISUAL_STAGES, VisualHost, visual_backend
@@ -81,6 +84,7 @@ class ModelOrchestrator:
         runtime_ensure=None,
         runtime_ready=None,
         resolved_path: Path | None = None,
+        page_cache_warming: bool | None = None,
     ) -> None:
         if config is not None and not isinstance(config, OrchestratorConfig):
             raise ConfigurationError("config must be an OrchestratorConfig")
@@ -122,6 +126,7 @@ class ModelOrchestrator:
         self.storage.evict_unselected = self.config.storage.evict_unselected
         self.runtimes = runtimes if runtimes is not None else RuntimeCatalog.default()
         self._deployment = RuntimeAssets(self.store, self.runtimes)
+        native_hosts = hosts is None
         if hosts is None:
             hosts = {}
             if "agentic" in selections:
@@ -199,10 +204,21 @@ class ModelOrchestrator:
                 report if report is not None else probe(samples=1))
             return value if isinstance(value, HardwareSnapshot) else hardware_from_report(value)
 
+        # Interactive models are evicted after idle visual workers: a player waits
+        # on their reload, nobody waits on a background worker's.
         self._admission = RuntimeAdmission(self.resolved, self.storage, self._hosts,
-                                           snapshot, self._load)
+                                           snapshot, self._load, retain=INTERACTIVE_ROLES)
         self._lifecycle = threading.RLock()
         self._stopped = False
+        # Pull the LLM's weights back into the page cache after visual work evicted
+        # it (only for the native llama.cpp host: its GGUF files are on disk).
+        if page_cache_warming is None:
+            page_cache_warming = native_hosts
+        self._warm_files: tuple[Path, ...] | None = None
+        self.page_cache: PageCacheWarmer | None = None
+        if page_cache_warming and "agentic" in selections:
+            self.page_cache = PageCacheWarmer(self._page_cache_request)
+            self._admission.subscribe(self.page_cache.wake)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -212,6 +228,8 @@ class ModelOrchestrator:
             if self._stopped:
                 raise AdmissionError("startup", code="ORCHESTRATOR_STOPPED")
             self.provisioning.start()
+            if self.page_cache is not None:
+                self.page_cache.start()
 
     def stop(self) -> None:
         with self._lifecycle:
@@ -219,6 +237,8 @@ class ModelOrchestrator:
                 return
             self._stopped = True
         try:
+            if self.page_cache is not None:
+                self.page_cache.stop()
             # Unblock dependency waiters before waiting for active native lanes.
             # Signalling alone never releases their assets or process leases.
             self.provisioning.request_stop()
@@ -237,6 +257,36 @@ class ModelOrchestrator:
 
     def __exit__(self, *exc: object) -> None:
         self.stop()
+
+    def _page_cache_files(self) -> tuple[Path, ...]:
+        """The text model's files, the one llama.cpp loads first (memoized)."""
+        if self._warm_files is None:
+            model = self.catalog.get(self.resolved.selections["agentic"].model_ids[0])
+            installed = self.store.installed(model)
+            if installed is None:
+                return ()
+            root = installed.path
+            if model.downloads:
+                order = {"model": 0, "part": 1, "mmproj": 2}
+                files = sorted(model.downloads, key=lambda f: order.get(f.role.value, 3))
+                self._warm_files = tuple(root / f.path for f in files)
+            else:
+                self._warm_files = (root,) if root.is_file() else ()
+        return self._warm_files
+
+    def _page_cache_request(self) -> WarmRequest | None:
+        pipeline = self.resolved.selections["agentic"]
+        status = self._admission.status()
+        if "agentic" in status["loaded"] or status["loading"] or (
+                "agentic" not in status["evictions"]):
+            return None  # Cheap exit before any RAM query.
+        placement = pipeline.placement
+        return evicted_model_request(
+            status, "agentic", self._page_cache_files,
+            exclude=tuple(t.pattern for t in placement.host_tensors) if placement else (),
+            plan_ram_gib=float(pipeline.peak_ram_gib),
+            available_ram_gib=_available_ram_gib(),
+            pending_ram_gib=self._admission.pending_ram_gib())
 
     # -- model management --------------------------------------------------
 
@@ -417,7 +467,8 @@ class ModelOrchestrator:
         """Snapshot of loaded/active roles and each visual worker's measured figures."""
         return {**self._admission.status(),
                 "visual": {role: host.resident_status()
-                           for role, host in self._visual_hosts.items()}}
+                           for role, host in self._visual_hosts.items()},
+                "page_cache": self.page_cache.status() if self.page_cache else None}
 
     # -- text --------------------------------------------------------------
     #
