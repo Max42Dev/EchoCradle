@@ -10,3 +10,4 @@ run --name c_np2_auto --np 2 --ctx 65536
 run --name c_np2_unified_route --np 2 --ctx 32768 --route -- --kv-unified --no-cache-idle-slots
 run --name d_np1_ckpt2_ram2g --checkpoints 2 --cache-ram 2048
 run --name e_unified_overflow --np 2 --ctx 10240 --route -- --kv-unified --no-cache-idle-slots
+run --name f_unified_route_ckpt2_ram2g --np 2 --ctx 32768 --route --checkpoints 2 --cache-ram 2048 -- --kv-unified --no-cache-idle-slots
