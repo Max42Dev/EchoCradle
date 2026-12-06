@@ -12,6 +12,12 @@ one daemon thread (never the event loop), checks between chunks whether it is st
 wanted (cancellable: another model starts loading, the LLM is back, RAM got short,
 shutdown) and reads only what llama.cpp needs: tensors it reads lazily (``exclude``
 patterns of the placement profile, e.g. ``per_layer_token_embd``) are skipped.
+
+Never open with ``FILE_FLAG_SEQUENTIAL_SCAN`` (``O_SEQUENTIAL``): Windows puts such
+pages on the standby list at priority 2, below every ordinary cached page (5), so
+with no free memory each chunk repurposes the warmer's own earlier chunks and a
+15 GiB pass keeps ~0.6 GiB (exp. 0119 ``src/standby_priority.py``). Plain reads with
+the low I/O hint land at priority 5.
 """
 from __future__ import annotations
 
@@ -281,9 +287,7 @@ class PageCacheWarmer:
                 self._ranges[key] = file_ranges(path, request.exclude)
             for start, end in self._ranges[key]:
                 try:
-                    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(
-                        os, "O_SEQUENTIAL", 0)
-                    fd = os.open(path, flags)
+                    fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
                 except OSError:
                     self._record(request, "failed", read, began)
                     return
