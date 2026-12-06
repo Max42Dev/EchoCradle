@@ -24,6 +24,27 @@ namespace EchoCradle.Rpg
         /// </summary>
         public const int LlmDeadlineMs = 120000;
 
+        /// <summary>
+        /// Conversation ID for the orchestrator's prompt cache: calls with the same key reuse
+        /// the cached prompt prefix and are not evicted by one-shot calls (director, world
+        /// generation). Characters outside <c>[A-Za-z0-9_.:-]</c> become <c>_</c> and the key is
+        /// cut to 64 characters; a collision only costs a cache miss.
+        /// </summary>
+        public static string ConversationKey(string scope, string id)
+        {
+            string raw = string.IsNullOrEmpty(id) ? scope : scope + "." + id;
+            int length = Math.Min(raw.Length, 64);
+            var key = new char[length];
+            for (int i = 0; i < length; i++)
+            {
+                char c = raw[i];
+                bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                               c == '_' || c == '.' || c == ':' || c == '-';
+                key[i] = allowed ? c : '_';
+            }
+            return new string(key);
+        }
+
         private readonly OrchestratorClient _client;
 
         public GameplayAgentService(OrchestratorClient client)
@@ -131,7 +152,8 @@ namespace EchoCradle.Rpg
                     }
                 };
 
-                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.7f, LlmDeadlineMs, onDelta, token).ConfigureAwait(false);
+                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.7f, LlmDeadlineMs, onDelta, token,
+                    conversationId: ConversationKey("npc", npc.Id)).ConfigureAwait(false);
                 string text = WorldRepository.SanitizeAssistantProse(job.Text);
                 if (string.IsNullOrEmpty(text))
                     text = BuildFallbackNpcReply(repo, npc, player, cleanInput, effects);
@@ -279,7 +301,8 @@ namespace EchoCradle.Rpg
                     }
                 };
 
-                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.65f, LlmDeadlineMs, onDelta, token).ConfigureAwait(false);
+                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.65f, LlmDeadlineMs, onDelta, token,
+                    conversationId: ConversationKey("narrator", null)).ConfigureAwait(false);
                 string narration = WorldRepository.SanitizeAssistantProse(job.Text);
                 if (string.IsNullOrEmpty(narration))
                     narration = effects.Count > 0 ? string.Join(" ", effects) : ResolveDeterministicFreeform(repo, intent, effects);

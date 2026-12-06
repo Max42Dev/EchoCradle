@@ -45,4 +45,15 @@ public sealed class OrchestrationConversationTests
         Assert.That(Valid("npc/ilse"), Is.False);
         Assert.That(Valid("é"), Is.False);
     }
+
+    [Test]
+    public void ConversationKey_IsAlwaysAValidConversationId()
+    {
+        Assert.That(EchoCradle.Rpg.GameplayAgentService.ConversationKey("npc", "npc_ilse-2"), Is.EqualTo("npc.npc_ilse-2"));
+        Assert.That(EchoCradle.Rpg.GameplayAgentService.ConversationKey("interview", null), Is.EqualTo("interview"));
+        Assert.That(EchoCradle.Rpg.GameplayAgentService.ConversationKey("npc", "Ilse von Kräh/2"), Is.EqualTo("npc.Ilse_von_Kr_h_2"));
+        string longKey = EchoCradle.Rpg.GameplayAgentService.ConversationKey("npc", new string('x', 100));
+        Assert.That(longKey.Length, Is.EqualTo(64));
+        Assert.That(Valid(longKey), Is.True);
+    }
 }

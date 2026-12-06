@@ -1221,7 +1221,8 @@ namespace EchoCradle.Rpg
                     {
                         await _owner.Client.ResetSessionAsync(_interviewState.ToolDeclarations(), _interviewState.SessionHandler(), _appCts.Token);
                         JArray msgs = _interviewState.Messages(_interviewHistory, prompts, false, false);
-                        OrchestratorJob job = await _owner.Client.TextAsync(msgs, 220, 0.6f, GameplayAgentService.LlmDeadlineMs, null, _appCts.Token);
+                        OrchestratorJob job = await _owner.Client.TextAsync(msgs, 220, 0.6f, GameplayAgentService.LlmDeadlineMs, null, _appCts.Token,
+                            conversationId: GameplayAgentService.ConversationKey("interview", null));
                         assistantReply = WorldRepository.SanitizeAssistantProse(job.Text);
                     }
                     finally
