@@ -35,6 +35,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import os
 import shutil
 import socket
 import subprocess
@@ -900,12 +901,23 @@ class TextHost:
         if self.main_gpu is not None:
             # A resolved portfolio belongs to ONE device, never pooled GPUs.
             cmd.extend(["--split-mode", "none", "--main-gpu", str(self.main_gpu)])
-        self._process = subprocess.Popen(
-            cmd,
-            cwd=str(exe.parent),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        log = _debug_log()
+        if log is not None:
+            # Timestamped load/request log (diagnosing slow reloads, exp. 0119).
+            cmd.append("--log-timestamps")
+            log.write(f"# {time.strftime('%Y-%m-%dT%H:%M:%S')} {subprocess.list2cmdline(cmd)}\n"
+                      .encode())
+            log.flush()
+        try:
+            self._process = subprocess.Popen(
+                cmd,
+                cwd=str(exe.parent),
+                stdout=log if log is not None else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT if log is not None else subprocess.DEVNULL,
+            )
+        finally:
+            if log is not None:
+                log.close()  # The child holds its own handle.
         self._wait_for_health()
         if "--load-mode" not in placement_flags:
             # mmap loading keeps the file pages of weights already copied to VRAM
@@ -1010,6 +1022,20 @@ def _parse_params(params: dict[str, Any]) -> TextModelParams:
         return TextModelParams.parse(params)
     except ValueError as exc:
         raise HostError(f"invalid text model params: {exc}") from exc
+
+
+#: Directory for llama-server logs (opt-in, like ``ECHOCRADLE_VISUAL_DEBUG_DIR``).
+DEBUG_DIR_ENV = "ECHOCRADLE_TEXT_DEBUG_DIR"
+
+
+def _debug_log() -> Any:
+    """An append handle on ``$ECHOCRADLE_TEXT_DEBUG_DIR/llama-server.log``, or ``None``."""
+    root = os.environ.get(DEBUG_DIR_ENV)
+    if not root:
+        return None
+    path = Path(root).resolve()
+    path.mkdir(parents=True, exist_ok=True)
+    return (path / "llama-server.log").open("ab")
 
 
 def _trim_working_set(pid: int) -> None:

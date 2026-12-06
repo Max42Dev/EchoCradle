@@ -10,6 +10,7 @@ layout (two slots over one KV pool, so admission's split is unchanged).
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -248,3 +249,21 @@ def test_run_entry_point_forwards_the_conversation(qwen4) -> None:
     host.run({"messages": [], "conversation_id": "npc.ilse"})
     host.run({"messages": []})
     assert [p["id_slot"] for p in sent] == [CONVERSATION_SLOT, ONE_SHOT_SLOT]
+
+
+def test_llama_server_log_is_opt_in(qwen4, tmp_path: Path,
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default: no log. With ECHOCRADLE_TEXT_DEBUG_DIR: timestamped log, command line first."""
+    host, spawn = qwen4
+    first = spawn.call_args_list[0]
+    assert "--log-timestamps" not in first.args[0]
+    assert first.kwargs["stdout"] is subprocess.DEVNULL
+    debug = tmp_path / "debug"
+    monkeypatch.setenv("ECHOCRADLE_TEXT_DEBUG_DIR", str(debug))
+    host.ensure_context(40000)  # Restarts the server.
+    second = spawn.call_args_list[-1]
+    assert "--log-timestamps" in second.args[0]
+    assert second.kwargs["stderr"] is subprocess.STDOUT
+    assert second.kwargs["stdout"].closed  # The parent's handle is released.
+    text = (debug / "llama-server.log").read_text(encoding="utf-8")
+    assert text.startswith("# ") and "--n-cpu-moe" in text
