@@ -13,7 +13,10 @@ A conversation is:
 * an alternating list of **user** and **assistant** messages,
 * optional **transient notes** -- system messages injected for the *next* call
   only (state reminders, validation errors) and then discarded, so they never
-  accumulate in the history.
+  accumulate in the history,
+* a **conversation ID** sent with every call, so the text host keeps this
+  conversation's prompt cache between turns and one-shot calls made meanwhile
+  do not evict it (only the new turn's tokens are processed).
 
 Typical use::
 
@@ -25,6 +28,7 @@ Typical use::
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from orchestrator.tools import ToolRegistry
 
@@ -41,8 +45,11 @@ class Conversation:
         temperature: float | None = None,
         reasoning: str | None = None,
         context_window: int | None = None,
+        conversation_id: str | None = None,
     ) -> None:
         self.orchestrator = orchestrator
+        #: Names this conversation to the host's prompt cache (default: a fresh UUID).
+        self.conversation_id = conversation_id or str(uuid4())
         self.system_prompt = system_prompt
         self.max_tokens = max_tokens
         self.temperature = temperature
@@ -107,7 +114,8 @@ class Conversation:
 
     def _options(self, overrides: dict[str, Any]) -> dict[str, Any]:
         """Per-call overrides on top of the conversation's defaults."""
-        return {name: overrides.get(name, getattr(self, name)) for name in self._OPTIONS}
+        return {**{name: overrides.get(name, getattr(self, name)) for name in self._OPTIONS},
+                "conversation_id": self.conversation_id}
 
     @classmethod
     def _validate_options(cls, options: dict[str, Any]) -> None:

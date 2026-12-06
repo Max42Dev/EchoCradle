@@ -109,15 +109,18 @@ def _deadline(timeout: float, limit: int = 120) -> float:
 
 
 def _text_job(timeout: float, reasoning: Reasoning | None,
-              context_window: int | None) -> dict[str, Any]:
+              context_window: int | None, conversation_id: str | None) -> dict[str, Any]:
     """Shared text-call fields: the job's run-time bound follows the caller timeout
     (long reasoning calls may take up to ``TEXT_DEADLINE_LIMIT_MS``); ``reasoning``
-    ``None`` is left out so the service uses the model's default mode."""
+    ``None`` is left out so the service uses the model's default mode;
+    ``conversation_id`` ``None`` makes the call a one-shot."""
     spec: dict[str, Any] = {"deadline_ms": max(1000, int(timeout * 1000))}
     if reasoning is not None:
         spec["reasoning"] = reasoning
     if context_window is not None:
         spec["context_window"] = context_window
+    if conversation_id is not None:
+        spec["conversation_id"] = conversation_id
     return spec
 
 
@@ -715,17 +718,20 @@ class ServiceClient:
         temperature: float | None = None, json_schema: dict[str, Any] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
         priority: str = "interactive", reasoning: Reasoning | None = None,
-        context_window: int | None = None,
+        context_window: int | None = None, conversation_id: str | None = None,
     ) -> TextResult:
         """One text job. ``reasoning`` and ``context_window`` work for every model
         (see :class:`~orchestrator.service_protocol.JobSpec`); ``temperature`` ``None``
-        uses the model's sampling default; ``timeout`` may reach 600 s."""
+        uses the model's sampling default; ``timeout`` may reach 600 s.
+        ``conversation_id`` names the conversation or agent loop the call continues
+        (its prompt cache is kept for the next call); omit it for a one-shot."""
         _cancellation(cancellation)
         deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
         job = self._submit({
             "kind": "text", "priority": priority, "messages": messages,
             "max_tokens": max_tokens, "temperature": temperature,
-            "json_schema": json_schema, **_text_job(timeout, reasoning, context_window),
+            "json_schema": json_schema,
+            **_text_job(timeout, reasoning, context_window, conversation_id),
         }, deadline=deadline)
         try:
             final = self._poll(job, deadline=deadline, cancellation=cancellation, snapshot=True)
@@ -815,13 +821,14 @@ class ServiceClient:
         temperature: float | None = None, max_rounds: int = 4,
         cancellation: threading.Event | None = None, timeout: float = 120,
         priority: str = "interactive", reasoning: Reasoning | None = None,
-        context_window: int | None = None,
+        context_window: int | None = None, conversation_id: str | None = None,
     ) -> TextResult:
         return self.stream_chat_with_tools(
             messages, registry, max_tokens=max_tokens,
             temperature=temperature, max_rounds=max_rounds,
             cancellation=cancellation, timeout=timeout, priority=priority,
             reasoning=reasoning, context_window=context_window,
+            conversation_id=conversation_id,
         )
 
     def stream_chat(
@@ -830,12 +837,12 @@ class ServiceClient:
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
         priority: str = "interactive", reasoning: Reasoning | None = None,
-        context_window: int | None = None,
+        context_window: int | None = None, conversation_id: str | None = None,
     ) -> TextResult:
         """Deliver deltas via caller-thread callback, return explicit final outcome."""
         _cancellation(cancellation)
         deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
-        options = _text_job(timeout, reasoning, context_window)
+        options = _text_job(timeout, reasoning, context_window, conversation_id)
         session = self._request("POST", "/v1/sessions", payload={
             "tools": [],
         }, identity=True, deadline=deadline)
@@ -876,13 +883,13 @@ class ServiceClient:
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
         priority: str = "interactive", reasoning: Reasoning | None = None,
-        context_window: int | None = None,
+        context_window: int | None = None, conversation_id: str | None = None,
     ) -> TextResult:
         _cancellation(cancellation)
         if max_rounds != 4:
             raise _failure("UNSUPPORTED_OPTION", "Service fixes tool turns at four rounds.")
         deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
-        options = _text_job(timeout, reasoning, context_window)
+        options = _text_job(timeout, reasoning, context_window, conversation_id)
         declarations = self._tool_declarations(registry)
         names = [tool["function"]["name"] for tool in declarations]
         session = self._request("POST", "/v1/sessions", payload={

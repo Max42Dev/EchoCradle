@@ -302,7 +302,7 @@ def test_split_launch_trims_the_server_working_set(monkeypatch) -> None:
     host._start_server(model)
     assert trimmed == [4242]
     assert "--load-mode" not in commands[0]
-    assert commands[0][commands[0].index("--cache-ram") + 1] == "1024"
+    assert commands[0][commands[0].index("--cache-ram") + 1] == "2048"
 
 
 def test_full_gpu_launch_does_not_trim(monkeypatch) -> None:
