@@ -64,15 +64,17 @@ def evicted_model_request(status: dict[str, Any], role: str,
     ``status`` is ``RuntimeAdmission.status()``. Wanted only after ``role`` was
     evicted (its cache is what visual work pushed out), while it is not resident and
     no model is loading (a load streams from the same capped disk; warming beside it
-    only competes). One pass per eviction (``token``). RAM: skipped below the
-    model's planned RAM + headroom; at most what is available beyond headroom and the
-    RAM that running jobs may still allocate.
+    only competes). One pass per eviction and per completed model load since
+    (``token``): a load (e.g. the 3D worker's weights after an image job) may have
+    displaced what was warmed; re-reading pages still cached costs little. RAM:
+    skipped below the model's planned RAM + headroom; at most what is available
+    beyond headroom and the RAM that running jobs may still allocate.
     """
     if (role in status["loaded"] or status["loading"]
             or role not in status["evictions"]):
         return None
     budget = available_ram_gib - headroom_gib - pending_ram_gib
-    return WarmRequest(token=status["evictions"].count(role), files=files(),
+    return WarmRequest(token=(status["evictions"].count(role), status["loads"]), files=files(),
                        exclude=exclude, ram_floor_gib=plan_ram_gib + headroom_gib,
                        budget_bytes=max(0, int(budget * GIB)))
 

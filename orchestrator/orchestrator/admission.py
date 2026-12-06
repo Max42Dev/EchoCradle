@@ -113,6 +113,8 @@ class RuntimeAdmission:
         self._clock = clock
         #: Measured duration of each role's last successful load (its reload cost).
         self.load_seconds: dict[str, float] = {}
+        #: Completed model loads (any role): each may have displaced cached files.
+        self.loads = 0
         #: When each role last finished a load or a job (least recently used first).
         self._last_used: dict[str, float] = {}
 
@@ -146,7 +148,8 @@ class RuntimeAdmission:
         return {"loaded": [role for role in leases if role not in loading
                            and self.hosts[role].loaded_model_id is not None],
                 "loading": sorted(loading), "active": dict(self._active),
-                "evictions": list(self.evictions), "load_seconds": dict(self.load_seconds)}
+                "evictions": list(self.evictions), "load_seconds": dict(self.load_seconds),
+                "loads": self.loads}
 
     def pending_ram_gib(self) -> float:
         """RAM that active jobs may still allocate (their remaining workspace)."""
@@ -229,6 +232,19 @@ class RuntimeAdmission:
         peak = pipeline.peak_vram_gib if resource == "vram" else pipeline.peak_ram_gib
         return float(resident if resident is not None else peak or 0)
 
+    def _bound(self, other: str, resource: str) -> float:
+        """Most an idle ``other`` may hold: its resident estimate or its peak.
+
+        Workers keep caches beyond their resident estimate (DreamShaper + TripoSG
+        idle together held 7.5 GiB VRAM against 7.0 estimated), so judging
+        feasibility by resident estimates alone can refuse an eviction that would
+        succeed. Admission re-measures after every unload, so an upper bound here
+        never over-evicts: it only stops the first unload from being ruled out.
+        """
+        pipeline = self.resolved.selections[other]
+        peak = pipeline.peak_vram_gib if resource == "vram" else pipeline.peak_ram_gib
+        return max(self._share(other, resource), float(peak or 0))
+
     def _reload_cost(self, other: str) -> float:
         """Seconds to load ``other`` again: measured, else ~1 s per resident GiB."""
         if other in self.load_seconds:
@@ -262,17 +278,17 @@ class RuntimeAdmission:
         if resource is not None:
             for limit in (0, 1):
                 lower = [other for other in candidates if tier(other) <= limit]
-                if lower and sum(self._share(o, resource) for o in lower) >= shortfall:
+                if lower and sum(self._bound(o, resource) for o in lower) >= shortfall:
                     pool = lower
                     break
         return sorted(pool, key=lambda other: (
-            resource is not None and self._share(other, resource) < shortfall,
+            resource is not None and self._bound(other, resource) < shortfall,
             tier(other), self._reload_cost(other),
             self._last_used.get(other, -float("inf")), order[other]))
 
     def _frees(self, victims: list[str], resource: str) -> float:
-        """Optimistic estimate of what evicting ``victims`` frees (peak if unmeasured)."""
-        return sum(self._share(other, resource) for other in victims)
+        """Upper bound of what evicting ``victims`` frees, for the hopelessness check."""
+        return sum(self._bound(other, resource) for other in victims)
 
     def _check_with_eviction(self, role: str, reserve: Iterable[str],
                              protected: frozenset[str],
@@ -374,6 +390,7 @@ class RuntimeAdmission:
                 ticket._preempted = False
                 now = self._clock()
                 self.load_seconds[role] = round(now - began, 3)
+                self.loads += 1
                 self._last_used[role] = now
                 self._changed()
             return

@@ -74,9 +74,9 @@ def test_non_gguf_and_broken_files_are_read_whole(tmp_path: Path) -> None:
     assert file_ranges(tmp_path / "missing.gguf") == []
 
 
-def status(loaded=(), loading=(), evictions=()) -> dict:
+def status(loaded=(), loading=(), evictions=(), loads=0) -> dict:
     return {"loaded": list(loaded), "loading": list(loading), "active": {},
-            "evictions": list(evictions)}
+            "evictions": list(evictions), "loads": loads}
 
 
 def test_warming_is_wanted_only_while_the_evicted_model_is_away_and_no_load_runs() -> None:
@@ -91,9 +91,14 @@ def test_warming_is_wanted_only_while_the_evicted_model_is_away_and_no_load_runs
     assert request(status()) is None                             # never evicted (startup)
     assert request(status(evictions=["agentic"], loading=["image_to_3d"])) is None  # disk busy
     assert request(status(evictions=["agentic"], loading=["agentic"])) is None
-    wanted = request(status(evictions=["tts", "agentic", "agentic"], loaded=["image_to_3d"]))
-    assert wanted == WarmRequest(token=2, files=files, exclude=("per_layer_token_embd",),
+    wanted = request(status(evictions=["tts", "agentic", "agentic"], loaded=["image_to_3d"],
+                            loads=5))
+    assert wanted == WarmRequest(token=(2, 5), files=files, exclude=("per_layer_token_embd",),
                                  ram_floor_gib=13.7, budget_bytes=int(9.5 * GIB))
+    # A model loaded after the pass (the 3D worker after the image job) may have pushed
+    # the warmed pages out: a new token, so the next idle disk window warms again.
+    again = request(status(evictions=["agentic"], loaded=["image_to_3d"], loads=6))
+    assert again is not None and again.token == (1, 6)
 
 
 class Want:

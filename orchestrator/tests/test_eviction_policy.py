@@ -172,6 +172,18 @@ def test_hopeless_requests_evict_nothing(rig):
     assert r.admission.evictions == []
 
 
+def test_workers_holding_more_than_estimated_are_still_evicted_for_the_llm(rig):
+    # Exp. 0119 run 1: idle DreamShaper + TripoSG held 7.5 GiB VRAM against 7.0
+    # estimated resident; judged by estimates, Qwen4's 7.6 GiB shortfall looked
+    # hopeless and the interactive text waited forever. Peaks bound what they hold.
+    r = rig(L4, vram=15.88, ram=26, retain=("agentic",))
+    r.hosts["image"].vram, r.hosts["image_to_3d"].vram = 2.6, 5.4
+    r.run("image")
+    r.run("image_to_3d")
+    assert r.run("agentic") == ["image_to_3d", "image"]
+    assert r.hosts["agentic"].loaded_model_id == "agentic"
+
+
 def test_preempting_a_load_aborts_it_and_frees_the_role(rig):
     r = rig({"image_to_3d": (12, 5, 0, 0)})
     started, release = threading.Event(), threading.Event()
