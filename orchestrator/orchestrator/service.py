@@ -1560,6 +1560,10 @@ class _Runtime:
 
     def _scheduled(self, entry: Any, ticket: Any) -> None:
         """Scheduler thread: the job was admitted; run it on the event loop."""
+        budget = getattr(ticket, "vram_budget_gib", None)
+        log.info("Admitted %s job %s (%s)%s%s", entry.priority, entry.key, entry.role,
+                 f"; evicted {', '.join(ticket.evicted)}" if ticket.evicted else "",
+                 f"; split planned for {budget:.2f} GiB VRAM" if budget is not None else "")
         asyncio.run_coroutine_threadsafe(self.run_job(entry.key, ticket), self.loop)
 
     def _phase(self, identifier: str, phase: str, wait: dict[str, Any] | None) -> None:
@@ -1570,6 +1574,8 @@ class _Runtime:
             return
         job.phase, job.wait = phase, wait
         job.revision += 1
+        if job.spec.priority == "interactive":
+            log.info("Interactive job %s (%s) waits: %s", job.id, job.role, wait)
         self._notify_soon(job)
 
     def _rejected(self, identifier: str, error: BaseException) -> None:

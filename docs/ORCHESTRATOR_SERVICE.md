@@ -285,6 +285,10 @@ dependencies or memory is unbounded server-side (callers cancel).
 * Client-side, `deadline_ms` likewise counts from the job's start: the Unity
   client never abandons a queued job locally (e.g. a chat reply waiting behind a
   background 3D model); each HTTP call has its own short bound, callers cancel.
+* Diagnostics: with `ECHOCRADLE_SERVICE_LOG` set (trusted launcher environment)
+  the service log records every admission (priority, role, evicted models) and
+  each wait reason of an interactive job; `ECHOCRADLE_TEXT_DEBUG_DIR` appends the
+  llama-server log of every start.
 * Admission evicts idle models outside the protected set that hold the short
   resource (a VRAM shortage never unloads CPU-only STT/TTS): idle visual
   workers first, then interactive models, models queued work needs last; among

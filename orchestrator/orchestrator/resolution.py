@@ -279,16 +279,24 @@ def _cost(pipelines: tuple[PipelineDescriptor, ...]) -> tuple[float, float]:
     return max(0.0, vram), max(0.0, ram)
 
 
+#: VRAM a placement split leaves unused below its budget. The budget is measured once
+#: (free VRAM minus game reserve and margin) while the live budget drifts by MiBs (the
+#: game, drivers, idle CUDA contexts): a split filling it exactly could never load again
+#: after an eviction (exp. 0120: 15.242 GiB needed, 15.235-15.239 GiB free for an hour).
+PLACEMENT_HEADROOM_GIB = 0.5
+
+
 def _placed(pipeline: PipelineDescriptor, vram_gib: float) -> PipelineDescriptor:
     """Re-cost a placement-aware pipeline for the VRAM it may use on this device.
 
-    The allotted VRAM travels as ``vram_budget_gib`` so the host derives the same
-    split at load (``TextPlacement.plan`` is the single source of the split).
+    The allotted VRAM (``PLACEMENT_HEADROOM_GIB`` below ``vram_gib``) travels as
+    ``vram_budget_gib`` so the host derives the same split at load
+    (``TextPlacement.plan`` is the single source of the split).
     """
     if pipeline.placement is None:
         return pipeline
     # Floor to micro-GiB steps: never round a budget up past the device.
-    allotted = math.floor(max(0.0, vram_gib) * 1e6) / 1e6
+    allotted = math.floor(max(0.0, vram_gib - PLACEMENT_HEADROOM_GIB) * 1e6) / 1e6
     plan = pipeline.placement.plan(allotted)
     return replace(
         pipeline, peak_vram_gib=plan.vram_gib, resident_vram_gib=plan.vram_gib,

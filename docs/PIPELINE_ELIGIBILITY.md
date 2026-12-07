@@ -126,8 +126,14 @@ to RAM. Models without a profile stay fully on the GPU, as before. The model
 gets one adaptive `:cuda` pipeline. Resolution reprices the selected row for
 the device's AI VRAM budget: in staged mode that is the whole budget, in
 resident mode it is what the other selections leave. Resolution also checks
-the RAM that the split needs. `TextHost` gets the same budget
-(`adapter_options.vram_budget_gib`) and computes the same `N`. It launches with
+the RAM that the split needs. The split is planned 0.5 GiB below that budget
+(`PLACEMENT_HEADROOM_GIB`): the live budget drifts by MiBs, and exp. 0120 saw a
+split planned for exactly 15.242 GiB never load again beside 15.235 GiB free.
+Admission re-plans at every load: the resolved split is the upper bound; when
+evicting idle models cannot make it fit, the load gets the VRAM free now (more
+expert layers in RAM, slower) if RAM allows it, instead of waiting. `TextHost`
+gets the budget admission chose (`vram_budget_gib`, initially
+`adapter_options.vram_budget_gib`) and computes the same `N`. It launches with
 `--fit off --n-cpu-moe N` and `--override-tensor <pattern>=CPU` for the
 host-only tensors. It uses `--load-mode none` only when everything is on the
 GPU; otherwise it keeps the default mmap, which lazily read host tables need.

@@ -7,6 +7,7 @@ direct callers and raises instead of waiting when memory does not fit.
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from contextlib import contextmanager
@@ -50,6 +51,9 @@ class Ticket:
         self.should_stop: Callable[[], bool] | None = None
         #: A preload loads only into free memory and never evicts another model.
         self.preloading = False
+        #: VRAM the split of a placement-aware model was planned for at this admission
+        #: (``None``: not placement-aware, or already loaded).
+        self.vram_budget_gib: float | None = None
         self._released = False
         #: True while this ticket's model load runs (only then may it be preempted).
         self._load_running = False
@@ -89,6 +93,11 @@ class RuntimeAdmission:
 
     ``retain``: roles evicted only after other idle models (interactive models: a
     player waits on their reload, nobody waits on a background worker's).
+
+    Placement-aware models (an MoE LLM split between VRAM and RAM) are re-planned at
+    every load: the resolver's split is the upper bound; when evicting idle models
+    cannot make that fit, the load gets the VRAM that is free now (more expert layers
+    in RAM, slower but available) as long as RAM allows it.
     """
 
     def __init__(self, resolved: ResolvedConfiguration, storage: ManagedStorage,
@@ -117,6 +126,10 @@ class RuntimeAdmission:
         self.loads = 0
         #: When each role last finished a load or a job (least recently used first).
         self._last_used: dict[str, float] = {}
+        #: VRAM budget of each placement-aware role's split for its current/next load:
+        #: the resolver's split is the upper bound; a load may get less (see
+        #: ``_check_with_eviction``) instead of waiting for memory that never frees.
+        self._allotted: dict[str, float] = {}
 
     # -- observation ---------------------------------------------------------
 
@@ -178,9 +191,22 @@ class RuntimeAdmission:
             except Exception:  # noqa: BLE001 - the process is already gone
                 pass
 
+    def _cap(self, role: str) -> float | None:
+        """The resolver's VRAM budget for a placement-aware role (else ``None``)."""
+        pipeline = self.resolved.selections[role]
+        if pipeline.placement is None:
+            return None
+        cap = pipeline.adapter_options.get("vram_budget_gib")
+        return float(cap) if cap is not None else None
+
     def _workspace(self, role: str) -> tuple[float, float]:
         pipeline = self.resolved.selections[role]
         loaded = role in self._leases and role not in self._loading
+        cap = self._cap(role)
+        if cap is not None:
+            # Peak equals resident for a split: nothing left to allocate once loaded.
+            plan = pipeline.placement.plan(self._allotted.get(role, cap))
+            return (0.0, 0.0) if loaded else (plan.vram_gib, plan.ram_gib)
         vram = float(pipeline.peak_vram_gib) - (
             pipeline.resident_vram_gib if loaded and pipeline.resident_vram_gib is not None
             else 0)
@@ -203,7 +229,7 @@ class RuntimeAdmission:
         # measured residency, never infer residency from a full peak. Active
         # roles reserve their remaining workspace too: it may not be allocated
         # yet. If it is, charging it again is deliberately conservative.
-        vram, ram = self._workspace(role)
+        vram, ram = own = self._workspace(role)
         for other in self._active:
             if other != role:
                 extra = self._workspace(other)
@@ -215,11 +241,13 @@ class RuntimeAdmission:
                     and other not in self._loading and other in self.resolved.selections):
                 extra = self._workspace(other)
                 reserved_vram, reserved_ram = reserved_vram + extra[0], reserved_ram + extra[1]
-        for resource, required, reserved, available in (
-            ("vram", vram + reserved_vram, reserved_vram, budget.ai_vram_gib),
-            ("ram", ram + reserved_ram, reserved_ram, budget.ai_ram_gib),
+        for resource, needed, required, reserved, available in (
+            ("vram", own[0], vram + reserved_vram, reserved_vram, budget.ai_vram_gib),
+            ("ram", own[1], ram + reserved_ram, reserved_ram, budget.ai_ram_gib),
         ):
-            if required > available:
+            # A role that allocates none of a resource cannot overcommit it (CPU-only
+            # TTS waited a minute for VRAM while the LLM loaded, exp. 0120).
+            if needed > 0 and required > available:
                 raise AdmissionError(role, resource=resource, required_gib=round(required, 3),
                                      available_gib=round(available, 3),
                                      reserved_gib=round(reserved, 3))
@@ -294,6 +322,10 @@ class RuntimeAdmission:
                              protected: frozenset[str],
                              keep: frozenset[str] = frozenset()) -> list[str]:
         evicted: list[str] = []
+        cap = self._cap(role)
+        unloaded = role not in self._leases and role not in self._active
+        if cap is not None and unloaded:
+            self._allotted[role] = cap  # Each load starts from the full split.
         while True:
             try:
                 self._check_budget(role, reserve)
@@ -304,9 +336,33 @@ class RuntimeAdmission:
                 shortfall = error.required_gib - error.available_gib
                 victims = self._victims(role, protected, keep, error.resource, shortfall)
                 if not victims or shortfall > self._frees(victims, error.resource):
+                    if cap is not None and unloaded and error.resource == "vram":
+                        self._shrink(role, reserve, shortfall)
+                        return evicted
                     raise  # Hopeless now: never evict a model for nothing.
                 self._evict(victims[0])
                 evicted.append(victims[0])
+
+    #: VRAM a shrunken split leaves free for the live budget's drift.
+    SHRINK_HEADROOM_GIB = 0.25
+
+    def _shrink(self, role: str, reserve: Iterable[str], shortfall: float) -> None:
+        """Re-plan an unloaded split for the VRAM free now (more experts in RAM).
+
+        Raises the original shortage when no smaller split fits VRAM and RAM."""
+        pipeline = self.resolved.selections[role]
+        full = self._allotted[role]
+        current = pipeline.placement.plan(full).vram_gib
+        allotted = math.floor(max(0.0, current - shortfall - self.SHRINK_HEADROOM_GIB) * 1e6) / 1e6
+        if pipeline.placement.plan(allotted).fits_vram:
+            self._allotted[role] = allotted
+            try:
+                self._check_budget(role, reserve)
+                return
+            except AdmissionError:
+                pass
+        self._allotted[role] = full
+        self._check_budget(role, reserve)  # Raises the shortage with the full split.
 
     def _evict(self, other: str) -> None:
         self._unload(other)
@@ -349,6 +405,9 @@ class RuntimeAdmission:
                     return
                 self._leases[role] = self.storage.lease(pipeline.asset_ids, kind="load")
                 self._loading.add(role)
+                if self._cap(role) is not None and hasattr(self.hosts[role], "vram_budget_gib"):
+                    # The host derives the same split from this budget at launch.
+                    self.hosts[role].vram_budget_gib = self._allotted.get(role, self._cap(role))
                 ticket._load_running = True
                 began = self._clock()
             try:
@@ -426,6 +485,8 @@ class RuntimeAdmission:
             self._active[role] = self._active.get(role, 0) + 1
             ticket = Ticket(self, role, protection)
             ticket.preloading = preload
+            if self._cap(role) is not None and role not in self._leases:
+                ticket.vram_budget_gib = self._allotted.get(role, self._cap(role))
             ticket.evicted = tuple(evicted)
             return ticket
 

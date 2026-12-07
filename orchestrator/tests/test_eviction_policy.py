@@ -234,3 +234,78 @@ def test_a_loaded_model_cannot_be_preempted(rig):
     with r.admission.use(other):
         pass
     assert seen == [False]
+
+
+# -- placement-aware models are re-planned at every load ----------------------
+
+
+class PlacedHost(Host):
+    """A split LLM: its VRAM follows the budget it was launched with."""
+
+    def __init__(self, cap: float) -> None:
+        super().__init__("agentic", 0, 0)
+        self.vram_budget_gib = cap
+        self.launched_with: float | None = None
+
+    def load(self) -> None:
+        from test_placement import PROFILE
+        plan = PROFILE.plan(self.vram_budget_gib)
+        self.vram, self.ram, self.launched_with = plan.vram_gib, plan.ram_gib, self.vram_budget_gib
+        super().load()
+
+
+def placed_rig(rig, cap: float, *, vram: float, ram: float = 64, others=None):
+    from test_placement import PROFILE
+    r = rig({"agentic": (1, 1, 0, 0), **(others or {})}, vram=vram, ram=ram)
+    full = PROFILE.plan(cap)
+    selection = replace(r.admission.resolved.selections["agentic"], placement=PROFILE,
+                        peak_vram_gib=full.vram_gib, resident_vram_gib=full.vram_gib,
+                        peak_ram_gib=full.ram_gib, resident_ram_gib=full.ram_gib,
+                        adapter_options={"vram_budget_gib": cap})
+    r.admission.resolved.selections["agentic"] = selection
+    r.hosts["agentic"] = r.admission.hosts["agentic"] = PlacedHost(cap)
+    return r
+
+
+def test_split_loads_with_less_vram_instead_of_waiting_forever(rig):
+    # Exp. 0120: the split was planned for 15.242 GiB, the live budget stayed at 15.235.
+    from test_placement import PROFILE
+    r = placed_rig(rig, cap=15.0, vram=14.0)  # The full split needs 14.9 GiB.
+    ticket = r.admission.admit("agentic")
+    try:
+        assert ticket.vram_budget_gib is not None and ticket.vram_budget_gib < 15.0
+        r.admission._ensure_loaded(ticket)
+    finally:
+        ticket.release()
+    host = r.hosts["agentic"]
+    assert host.launched_with == ticket.vram_budget_gib
+    assert host.vram <= 14.0
+    assert PROFILE.plan(host.launched_with).cpu_moe_layers > PROFILE.plan(15.0).cpu_moe_layers
+
+
+def test_idle_models_are_evicted_before_the_split_shrinks(rig):
+    r = placed_rig(rig, cap=15.0, vram=17, others={"image": (3.4, 3.4, 0, 0)})  # 13.6 left beside it
+    r.run("image")
+    assert r.run("agentic") == ["image"]
+    assert r.hosts["agentic"].launched_with == 15.0  # The full split, not a smaller one.
+
+
+def test_split_that_fits_no_ram_still_waits(rig):
+    r = placed_rig(rig, cap=15.0, vram=8, ram=4)
+    with pytest.raises(AdmissionError) as error:
+        r.admission.admit("agentic")
+    assert error.value.code == "INSUFFICIENT_RESOURCES"
+    assert r.admission._allotted["agentic"] == 15.0  # Not left shrunk after a refusal.
+
+
+def test_cpu_only_role_is_not_held_back_by_a_loading_gpu_model(rig):
+    # Exp. 0120: TTS waited for "14.755 GiB VRAM" while the LLM was loading.
+    r = rig({"agentic": (14, 14, 2, 2), "tts": (0, 0, 0.8, 0.8)}, vram=15, ram=32)
+    llm = r.admission.admit("agentic")
+    try:
+        r.hosts["agentic"].vram = 14  # Half-loaded weights already show as used.
+        r.hosts["agentic"].loaded_model_id = "agentic"
+        speech = r.admission.admit("tts")
+        speech.release()
+    finally:
+        llm.release()

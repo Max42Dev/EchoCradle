@@ -12,7 +12,9 @@ from orchestrator.hosts.base import HostError
 from orchestrator.hosts.text import TextHost
 from orchestrator.pipelines import PipelineCatalog
 from orchestrator.placement import HostTensor, TextPlacement
-from orchestrator.resolution import GPUDevice, HardwareSnapshot, resolve_configuration
+from orchestrator.resolution import (
+    PLACEMENT_HEADROOM_GIB, GPUDevice, HardwareSnapshot, resolve_configuration,
+)
 from orchestrator.store import InstalledModel
 from test_resolution import config, hardware, pipeline
 
@@ -158,15 +160,26 @@ def test_l4_resolves_a_deterministic_hybrid_split() -> None:
     chosen = result.selections["agentic"]
     budget = result.budget.ai_vram_gib
     assert chosen.id == "moe-big"
-    assert chosen.adapter_options["vram_budget_gib"] == pytest.approx(budget, abs=1e-6)
+    assert chosen.adapter_options["vram_budget_gib"] == pytest.approx(
+        budget - PLACEMENT_HEADROOM_GIB, abs=1e-6)
     plan = PROFILE.plan(chosen.adapter_options["vram_budget_gib"])
-    assert plan.cpu_moe_layers == 20 and "20/40" in chosen.workload_limits["placement"]
+    assert plan.cpu_moe_layers == 21 and "21/40" in chosen.workload_limits["placement"]
     assert chosen.peak_vram_gib == chosen.resident_vram_gib == pytest.approx(plan.vram_gib)
-    assert chosen.peak_vram_gib <= budget
+    assert chosen.peak_vram_gib <= budget - PLACEMENT_HEADROOM_GIB
     assert chosen.peak_ram_gib == chosen.resident_ram_gib == pytest.approx(plan.ram_gib)
     assert result.accounting.scheduled_peak_vram_gib == pytest.approx(plan.vram_gib)
     again = resolve_configuration(game_config(), l4(), PipelineCatalog(portfolio()[::-1]))
     assert again.to_dict()["selections"] == result.to_dict()["selections"]
+
+
+def test_split_leaves_headroom_for_a_drifting_budget() -> None:
+    """The live budget drifts by MiBs after resolution: the split must still load
+    after an eviction (exp. 0120 waited an hour for 7 MiB)."""
+    result = resolve_configuration(game_config(), l4(), PipelineCatalog(portfolio()))
+    chosen = result.selections["agentic"]
+    drifted = result.budget.ai_vram_gib - PLACEMENT_HEADROOM_GIB
+    assert PLACEMENT_HEADROOM_GIB >= 0.25
+    assert chosen.peak_vram_gib <= drifted
 
 
 def test_large_gpu_keeps_the_whole_model_on_the_gpu() -> None:
@@ -197,13 +210,13 @@ def test_resident_split_gets_only_the_vram_others_leave() -> None:
     entries = [hybrid(), pipeline("gpu-voice", "tts", 3, 0.5)]
     resident = resolve_configuration(config(), hardware(20, 64), PipelineCatalog(entries))
     chosen = resident.selections["agentic"]
-    assert chosen.adapter_options["vram_budget_gib"] == pytest.approx(17)
-    assert PROFILE.plan(17).cpu_moe_layers == 16
+    assert chosen.adapter_options["vram_budget_gib"] == pytest.approx(17 - PLACEMENT_HEADROOM_GIB)
     assert resident.accounting.resident_peak_vram_gib <= 20
     staged = resolve_configuration(config(resources={"residency": "staged"}), hardware(20, 64),
                                    PipelineCatalog(entries)).selections["agentic"]
-    assert staged.adapter_options["vram_budget_gib"] == pytest.approx(20)
-    assert PROFILE.plan(20).cpu_moe_layers == 11
+    assert staged.adapter_options["vram_budget_gib"] == pytest.approx(20 - PLACEMENT_HEADROOM_GIB)
+    assert PROFILE.plan(20 - PLACEMENT_HEADROOM_GIB).cpu_moe_layers < PROFILE.plan(
+        17 - PLACEMENT_HEADROOM_GIB).cpu_moe_layers
 
 
 # -- TextHost launch --------------------------------------------------------
@@ -268,7 +281,7 @@ def test_orchestrator_hands_the_resolved_budget_to_the_text_host(tmp_path,
     try:
         kwargs = text.call_args.kwargs
         assert kwargs["placement"] == PROFILE
-        assert kwargs["vram_budget_gib"] == pytest.approx(16)
+        assert kwargs["vram_budget_gib"] == pytest.approx(16 - PLACEMENT_HEADROOM_GIB)
         assert kwargs["main_gpu"] == 0
     finally:
         instance.stop()
