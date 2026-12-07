@@ -331,6 +331,21 @@ namespace EchoCradle.Rpg
                 });
             }
 
+            // Background work that waits for memory beside the resident LLM makes no progress
+            // during play (it runs behind the loading screen on travel): stop waiting then.
+            string progressKey = "";
+            float progressAt = Time.realtimeSinceStartup;
+            const float StallSeconds = 600f;
+            bool Stalled()
+            {
+                PreparationStatus bg = _game.SceneAssets.Background.Status;
+                string key = nearby.RunningKind + "|" + nearby.RunningRegionId + "|" + (bg?.Generated ?? 0) + "|" +
+                             (bg?.CurrentName ?? "") + "|" + (bg?.CurrentStep ?? "") + "|" +
+                             _game.SceneAssets.BackgroundGenerationsStarted + "|" + nearby.Completed.Count;
+                if (key != progressKey) { progressKey = key; progressAt = Time.realtimeSinceStartup; }
+                return !string.IsNullOrEmpty(bg?.WaitingReason) && Time.realtimeSinceStartup - progressAt > StallSeconds;
+            }
+
             string FrontierTarget() =>
                 repo.CurrentRegion.Exits.FirstOrDefault(e => e.ExitId == frontier.ExitId)?.TargetRegionId ?? "";
 
@@ -373,6 +388,7 @@ namespace EchoCradle.Rpg
             {
                 if (Time.realtimeSinceStartup - lastSample > 10f) { Sample(null); lastSample = Time.realtimeSinceStartup; }
                 if (nearby.IsIdle) break;
+                if (Stalled()) { report["stalledBeforeChat2"] = _game.SceneAssets.Background.Status?.WaitingReason; break; }
                 yield return null;
             }
             Sample("before chat 2");
@@ -401,6 +417,7 @@ namespace EchoCradle.Rpg
                 frontierRegion = FrontierTarget();
                 if (frontierRegion.Length > 0 && nearby.Completed.Contains(frontierRegion)) break;
                 if (nearby.IsIdle && nearby.LastError.Length > 0) break;
+                if (Stalled()) { report["stalledInBackground"] = _game.SceneAssets.Background.Status?.WaitingReason; break; }
                 yield return new WaitForSeconds(0.5f);
             }
             Sample("background done");
@@ -471,6 +488,20 @@ namespace EchoCradle.Rpg
             yield return new WaitForSeconds(3f);
             Sample("after arrival");
             yield return Shot("arrived-follow-camera");
+            // 5) Chat in the new region: the LLM was restored after the loading screen.
+            CharacterRecord arrivedNpc = repo.Characters.Values.FirstOrDefault(c => c.Kind == EntityKind.Npc && !c.IsHostile &&
+                                                                                   !c.IsDefeated && c.RegionId == repo.CurrentRegion.Id);
+            if (arrivedNpc != null)
+            {
+                npc = arrivedNpc;
+                string before = _game.NarratorBanner;
+                float t0 = Time.realtimeSinceStartup;
+                Task chat = _game.TalkToNpcForTestAsync(npc.Id, "What happened here before I arrived?");
+                while (!chat.IsCompleted) yield return null;
+                steps.Add(Chat("chat_after_travel", t0, chat, before, nearby.RunningKind.ToString()));
+                _game.EndConversation();
+                Sample("after chat 3");
+            }
             report["nearbyTargetsAfterArrival"] = new JArray(NearbyAreaPlanner.Plan(repo, repo.Player?.Position).Select(t => t.ToString()));
             report["generationCallsTotal"] = _game.SceneAssets.GenerationsStarted - generationsAtEntry;
             _game.Repository.SaveToDisk();
