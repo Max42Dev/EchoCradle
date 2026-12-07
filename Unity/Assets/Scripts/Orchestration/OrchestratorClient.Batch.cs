@@ -124,21 +124,6 @@ namespace EchoCradle.Orchestration
             }
         }
 
-        /// <summary>
-        /// Interactive session signal: while held (renew before it expires), background work never
-        /// evicts the interactive models (LLM, TTS, STT). 0 releases. Returns the remaining hold.
-        /// </summary>
-        public async Task<int> HoldInteractiveAsync(int holdMs, CancellationToken token = default)
-        {
-            if (holdMs < 0 || holdMs > 600000) throw new OrchestratorException("INVALID_SPEC");
-            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime))
-            {
-                JObject data = await JsonAsync(HttpMethod.Post, "/v1/control/interactive-hold",
-                    new JObject { ["hold_ms"] = holdMs }, linked.Token, true).ConfigureAwait(false);
-                return OrchestratorWire.Integer(data["hold_ms"], 0, 600000);
-            }
-        }
-
         /// <summary>Verified output of a succeeded visual batch job (artifact stays until released).</summary>
         public async Task<OrchestratorVisualResult> FetchVisualResultAsync(OrchestratorBatchEntry entry, uint seed,
             CancellationToken token = default)

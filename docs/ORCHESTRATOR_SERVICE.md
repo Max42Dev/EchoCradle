@@ -238,7 +238,6 @@ validation/admission, with no download/inference in the request handler.
 | `GET /v1/batches/{id}` | Batch progress: state, counts by phase, per-job state/phase/wait reason (no results; GET each job). |
 | `POST /v1/batches/{id}/cancel` | Cancel every unfinished job of the batch. |
 | `POST /v1/batches/{id}/priority` | `{"priority": ...}`: raise every unfinished job of the batch (never lowers; running jobs keep running). The game uses it when the player travels to an area whose background preparation is still running. |
-| `POST /v1/control/interactive-hold` | `{"hold_ms": 0..600000}`: interactive session signal (the player is in a conversation). While held, background jobs never evict the interactive models; the hold expires by itself (the game renews 90 s every 30 s) and 0 releases it. Returns the remaining `hold_ms`. |
 | `GET /v1/artifacts/{id}` | Authorized bounded binary download by cache ID, size/hash/content type; range support for larger future assets. No filesystem path. |
 | `POST /v1/control/shutdown` | Spawned-owner credential only; drain, cancel, unload and close; forbidden to ordinary attached clients. |
 
@@ -262,26 +261,25 @@ dependencies or memory is unbounded server-side (callers cancel).
   overlap whenever runtime admission says they fit.
 * A job that does not fit in memory holds back every later job (`queued_behind`),
   so smaller jobs cannot starve it.
-* Interactive models (LLM, TTS, STT) are reserved while resident: a
-  non-interactive job must fit beside their workspace and may not evict them.
-  So that preparation always progresses, a `blocking` job ignores the
-  reservation when no interactive job is queued or running, and a `background`
-  job does the same after 120 s without interactive work. While the game holds
-  an interactive session (`/v1/control/interactive-hold`, e.g. during an NPC
-  conversation) that 120 s timer cannot run out; it restarts whenever the hold
-  is taken or renewed (not on release).
+* Interactive models (LLM, TTS, STT) stay loaded during play: while resident,
+  a `background` job must fit beside their workspace and never evicts them
+  (exp. 0120: a Qwen4 reload after a 3D job cost 88-114 s plus a cold first
+  prompt, so NPC chats timed out). Only a `blocking` job (the player waits
+  behind a loading screen) may evict them, and only while no interactive job is
+  queued or running. On a machine where a 3D model does not fit beside the LLM,
+  background 3D work therefore waits until the player travels there (the game
+  then raises it to `blocking`).
 * Interactive models evicted that way are reloaded ("restored") once no queued
-  or running job would evict them again (a running one, a `blocking` one, a
-  `background` one past its 120 s; jobs waiting for a download do not count),
-  and, unless an interactive job waits or a hold is active, 5 s after the last
+  or running `blocking` job would evict them again (jobs waiting for a download
+  do not count) and, unless an interactive job waits, 5 s after the last
   preparation job ended (a client submitting the next stage right away causes
-  no reload in between). Until then, work that may not evict them waits
-  (`wait.reason` `restore`) instead of taking their memory.
+  no reload in between). Until then, background work waits (`wait.reason`
+  `restore`) instead of taking their memory.
 * An interactive job never waits behind a `background` job that is still
-  loading its model: while an interactive job lacks memory (or a hold is active
-  and interactive models await their restore), the background job's load is
-  aborted and the job goes back to the queue in its old place (its state
-  returns to `queued`). A job whose model is loaded is never interrupted.
+  loading its model: while an interactive job lacks memory (or interactive
+  models await their restore), the background job's load is aborted and the
+  job goes back to the queue in its old place (its state returns to `queued`).
+  A job whose model is loaded is never interrupted.
 * A caller may raise unfinished jobs' priority (`/v1/batches/{id}/priority`);
   priorities are never lowered and running jobs are never interrupted.
 * Client-side, `deadline_ms` likewise counts from the job's start: the Unity

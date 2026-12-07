@@ -378,9 +378,10 @@ destination is taken over and raised to blocking priority (`POST /v1/batches/{id
 its remaining progress shown on the loading screen; nothing is generated twice
 (`AppearanceClaims` shared by the loading-screen and background preparers). Entering
 another region cancels work for areas no longer adjacent; menu, load and quit cancel
-everything; stored results stay and a load resumes from them. While the player talks,
-the game holds an interactive session (`POST /v1/control/interactive-hold`) so background
-work never evicts the LLM, and the director never starts authoring during a conversation.
+everything; stored results stay and a load resumes from them. Background
+work never evicts the LLM (2026-12-07, exp. 0120: reloads after 3D jobs made NPC chats
+time out); only loading-screen (blocking) work may. The director never starts authoring
+during a conversation.
 Interactive replies are never abandoned client-side while queued (deadlines count from
 job start). Semantic change: a frontier region now reflects events up to the moment
 the player *entered* the neighbouring region, not the moment of travel. Its seed is
@@ -388,11 +389,12 @@ derived from (campaign seed, source region, exit), so ahead-of-time and on-trave
 authoring use the same seed and no longer draw from the gameplay RNG.
 Built-player evidence (three runs, `experiments/three-d-generation/0113-scene-asset-backends/results/unity-nextarea-*`):
 authoring ahead 40-76 s, then 8-9 models in 969-1431 s in the background; travel through the
-prepared exit 0.26-2.3 s, no loading screen, 0 generation calls. Known cost on this
-machine: TripoSG does not fit beside the resident LLM, so a background mesh only starts
-after the 120 s idle period and then evicts the LLM; an NPC reply asked while such a mesh
-runs waits for it plus an LLM reload (258.6 s measured with a cold worker load; 21.7-54 s
-while only the director was authoring).
+prepared exit 0.26-2.3 s, no loading screen, 0 generation calls. That run let a
+background mesh evict the LLM after 120 s idle; an NPC reply asked while such a mesh
+ran waited for it plus an LLM reload (258.6 s; 21.7-54 s while only the director was
+authoring). Since 2026-12-07 the LLM stays loaded during play: on a machine where TripoSG
+does not fit beside it, background 3D work waits and runs behind the loading screen when
+the player travels there.
 
 Research and architecture inspection complete. **No pair selected or approved;
 no backend implementation, game changes, generated assets, or test results.**

@@ -36,7 +36,7 @@ class Rig:
     """Admission + scheduler; ``finish(key)`` completes a running job."""
 
     def __init__(self, tmp_path, peaks: dict[str, float], *, total: float = 16,
-                 resident: dict[str, float] | None = None, idle_seconds: float = 60) -> None:
+                 resident: dict[str, float] | None = None) -> None:
         resident = resident or {}
         selections = {
             role: replace(pipeline(f"{role}-fixture", role, vram=peak),
@@ -61,7 +61,7 @@ class Rig:
             roles=peaks, admit=lambda role, reserve, protected, keep: self.admission.admit(
                 role, reserve=reserve, protected=protected, keep=keep),
             prepare=self.prepare, start=self.start, fail=self.fail, warm=self.warm,
-            preempt=self.preempt, idle_seconds=idle_seconds, clock=lambda: self.clock[0])
+            preempt=self.preempt, clock=lambda: self.clock[0])
         self.provisioning: dict[str, Future] = {}
 
     def snapshot(self):
@@ -278,21 +278,29 @@ def test_blocking_work_waits_while_interactive_work_runs_then_proceeds(rig):
     assert r.hosts["agentic"].loads == 2
 
 
-def test_background_evicts_interactive_models_only_after_idle_period(rig):
-    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
-            idle_seconds=60)
+def test_background_work_never_evicts_interactive_models(rig):
+    # Exp. 0120: every LLM reload after a 3D job cost 88-114 s plus a cold first
+    # prompt, so NPC chats timed out. During play the LLM stays loaded.
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6})
     r.submit("chat", "agentic", "interactive")
     r.finish("chat")
     r.submit("mesh", "image_to_3d", "background")
-    assert r.started() == ["chat"]
-    r.clock[0] += 59
+    r.clock[0] += 3600
     r.scheduler.pump()
-    assert r.started() == ["chat"]
-    r.clock[0] += 2
-    r.scheduler.pump()
-    # Never dropped: once the player is idle the background job runs.
-    assert r.started() == ["chat", "mesh"]
+    assert r.started() == ["chat"] and r.hosts["agentic"].unloads == 0
+    # Never dropped: it waits for memory (or for the player to wait for it).
+    assert r.phase("mesh") == ("waiting_resources", {
+        "reason": "resources", "resource": "vram", "required_gib": 12.0,
+        "available_gib": r.phase("mesh")[1]["available_gib"],
+        "reserved_gib": r.phase("mesh")[1]["reserved_gib"]})
 
+
+def test_background_work_runs_beside_the_llm_when_it_fits(rig):
+    r = rig({"agentic": 6, "image": 4}, total=16, resident={"agentic": 6})
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("image", "image", "background")
+    assert r.started() == ["chat", "image"] and r.hosts["agentic"].unloads == 0
 
 def test_failure_and_cancel_propagate_to_transitive_dependents(rig):
     r = rig({"image": 1, "image_to_3d": 1, "animation": 1})
@@ -402,55 +410,8 @@ def test_preparation_waits_rather_than_evicting_a_model_queued_work_needs(rig):
     assert "image" in r.started() and "image_to_3d" not in r.admission.evictions
 
 
-def test_interactive_hold_keeps_background_from_evicting_the_llm(rig):
-    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
-            idle_seconds=60)
-    r.submit("chat", "agentic", "interactive")
-    r.finish("chat")
-    # The player is in a conversation: the game holds the interactive session.
-    r.scheduler.hold_interactive(90)
-    r.submit("mesh", "image_to_3d", "background")
-    r.clock[0] += 80
-    r.scheduler.pump()
-    assert r.started() == ["chat"] and r.hosts["agentic"].unloads == 0
-    # Renewed while the conversation lasts; never evicted meanwhile.
-    r.scheduler.hold_interactive(90)
-    r.clock[0] += 80
-    r.scheduler.pump()
-    assert r.started() == ["chat"]
-    # Released: the idle period counts from the last renewal (80 s ago), so work proceeds.
-    r.scheduler.hold_interactive(0)
-    assert r.scheduler.interactive_hold_remaining == 0
-    r.scheduler.pump()
-    assert r.started() == ["chat", "mesh"]
-
-
-def test_interactive_hold_expires_by_itself_and_does_not_stall_blocking_work(rig):
-    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
-            idle_seconds=60)
-    r.submit("chat", "agentic", "interactive")
-    r.finish("chat")
-    r.scheduler.hold_interactive(30)
-    r.submit("loading-screen", "image_to_3d", "blocking")
-    # Blocking work (a loading screen) is not held back by a conversation hold.
-    assert r.started() == ["chat", "loading-screen"]
-    r.finish("loading-screen")
-    r.scheduler.pump()  # the LLM is restored once preparation is done
-    assert r.hosts["agentic"].loaded_model_id == "agentic"
-    r.submit("mesh", "image_to_3d", "background")
-    r.clock[0] += 29
-    r.scheduler.pump()
-    assert "mesh" not in r.started()
-    r.clock[0] += 62  # hold expired (crashed client) and the idle period passed
-    r.scheduler.pump()
-    assert r.started()[-1] == "mesh"
-    with pytest.raises(ValueError):
-        r.scheduler.hold_interactive(-1)
-
-
 def test_raising_priority_lets_waiting_preparation_proceed_but_never_lowers(rig):
-    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
-            idle_seconds=60)
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6})
     r.submit("chat", "agentic", "interactive")
     r.finish("chat")
     r.submit("mesh", "image_to_3d", "background")
@@ -491,24 +452,13 @@ def test_restore_waits_out_a_short_debounce_between_dependent_stages(rig):
     assert r.warmed == ["agentic"] and r.hosts["agentic"].loads == 2
 
 
-def test_restore_is_immediate_while_the_player_is_engaged(rig):
-    r = rig({"agentic": 6, "image": 11}, total=16, resident={"agentic": 6, "image": 2})
-    r.submit("chat", "agentic", "interactive")
-    r.finish("chat")
-    r.submit("image", "image", "blocking")
-    r.scheduler.hold_interactive(90)  # a conversation started meanwhile
-    r.finish("image")
-    assert r.warmed == ["agentic"]
-
-
 def test_queued_work_that_would_evict_again_blocks_the_restore(rig):
     r = rig({"agentic": 6, "image": 11, "image_to_3d": 12}, total=16,
-            resident={"agentic": 6, "image": 2, "image_to_3d": 5}, idle_seconds=60)
+            resident={"agentic": 6, "image": 2, "image_to_3d": 5})
     r.submit("chat", "agentic", "interactive")
     r.finish("chat")
-    r.clock[0] += 61
-    r.submit("image", "image", "background")  # the player is idle: may evict the LLM
-    r.scheduler.submit("mesh", "image_to_3d", "background", ("image",))
+    r.submit("image", "image", "blocking")  # a loading screen: may evict the LLM
+    r.scheduler.submit("mesh", "image_to_3d", "blocking", ("image",))
     r.scheduler.pump()
     r.finish("image")
     r.clock[0] += 10
@@ -519,10 +469,9 @@ def test_queued_work_that_would_evict_again_blocks_the_restore(rig):
     r.scheduler.pump()
     assert r.warmed == ["agentic"]
 
-
-def test_background_job_within_its_idle_period_does_not_block_the_restore(rig):
+def test_queued_background_work_does_not_block_the_restore(rig):
     r = rig({"agentic": 6, "image": 11, "image_to_3d": 12}, total=16,
-            resident={"agentic": 6, "image": 2}, idle_seconds=60)
+            resident={"agentic": 6, "image": 2})
     r.submit("chat", "agentic", "interactive")
     r.finish("chat")
     r.submit("image", "image", "blocking")
@@ -530,9 +479,11 @@ def test_background_job_within_its_idle_period_does_not_block_the_restore(rig):
     r.finish("image")
     r.clock[0] += r.scheduler.restore_delay
     r.scheduler.pump()
-    # The background mesh may not evict the LLM for another ~55 s: restore now.
+    # The background mesh may never evict the LLM: restore now, the mesh waits.
     assert r.warmed == ["agentic"] and "mesh" not in r.started()
-
+    r.clock[0] += 3600
+    r.scheduler.pump()
+    assert "mesh" not in r.started() and r.hosts["agentic"].unloads == 1
 
 def test_jobs_waiting_for_a_download_do_not_block_the_restore(rig):
     r = rig({"agentic": 6, "image": 11, "image_to_3d": 12}, total=16,
@@ -552,29 +503,25 @@ def test_jobs_waiting_for_a_download_do_not_block_the_restore(rig):
 def test_interactive_job_preempts_a_background_job_still_loading(rig):
     # Exp. 0116 e: text submitted 5 s after a background mesh started waited 189 s
     # for the mesh worker's load and job. Its load is aborted and the job requeued.
-    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
-            idle_seconds=60)
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6})
     r.slow_loads = {"image_to_3d"}
+    r.submit("mesh", "image_to_3d", "background")  # the LLM is not loaded yet
     r.submit("chat", "agentic", "interactive")
-    r.finish("chat")
-    r.clock[0] += 61
-    r.submit("mesh", "image_to_3d", "background")
-    assert r.admission.evictions == ["agentic"]
-    r.submit("chat-2", "agentic", "interactive")
     assert r.preempted == ["mesh"]
     r.scheduler.pump()
     assert r.preempted == ["mesh"]  # asked once
     assert r.aborted("mesh") is True
-    assert r.started() == ["chat", "mesh", "chat-2"]
+    assert r.started() == ["mesh", "chat"]
     assert r.phase("mesh")[0] == "waiting_resources"
     r.slow_loads = set()
-    r.finish("chat-2")
-    assert r.started() == ["chat", "mesh", "chat-2"]  # the idle period restarts
-    r.clock[0] += 61
+    r.finish("chat")
+    r.clock[0] += 3600
     r.scheduler.pump()
-    assert r.started() == ["chat", "mesh", "chat-2", "mesh"]
+    assert r.started() == ["mesh", "chat"]  # never beside the LLM, never evicting it
+    assert r.scheduler.raise_priority("mesh", "blocking")  # the player travels there
+    r.scheduler.pump()
+    assert r.started() == ["mesh", "chat", "mesh"]
     assert r.scheduler.snapshot()["requeued"] == ["mesh"]
-
 
 def test_blocking_and_loaded_jobs_are_never_preempted(rig):
     r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6})
@@ -586,25 +533,8 @@ def test_blocking_and_loaded_jobs_are_never_preempted(rig):
     assert r.preempted == [] and r.phase("chat-2")[1]["reason"] == "resources"
 
 
-def test_hold_preempts_a_loading_background_job_so_the_llm_returns(rig):
-    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
-            idle_seconds=60)
-    r.slow_loads = {"image_to_3d"}
-    r.submit("chat", "agentic", "interactive")
-    r.finish("chat")
-    r.clock[0] += 61
-    r.submit("mesh", "image_to_3d", "background")
-    r.scheduler.hold_interactive(90)  # the player walks up to an NPC
-    r.scheduler.pump()
-    assert r.preempted == ["mesh"]
-    r.aborted("mesh")
-    assert r.warmed == ["agentic"] and r.hosts["agentic"].loaded_model_id == "agentic"
-    assert r.phase("mesh")[0] == "waiting_resources"
-
-
 def test_a_preempted_job_cancelled_meanwhile_is_not_requeued(rig):
-    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6},
-            idle_seconds=60)
+    r = rig({"agentic": 6, "image_to_3d": 12}, total=16, resident={"agentic": 6})
     r.slow_loads = {"image_to_3d"}
     r.submit("mesh", "image_to_3d", "background")
     r.submit("chat", "agentic", "interactive")

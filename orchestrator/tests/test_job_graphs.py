@@ -325,7 +325,7 @@ def test_late_running_phase_note_never_contradicts_the_state():
             executor.shutdown(wait=True)
 
 
-def test_batch_priority_can_be_raised_and_interactive_hold_route():
+def test_batch_priority_can_be_raised():
     async def run() -> None:
         app = create_app(ServiceConfig(port=8765), token="offline")
         service = app.state.service
@@ -359,16 +359,6 @@ def test_batch_priority_can_be_raised_and_interactive_hold_route():
                 bad = await client.post(f"/v1/batches/{body['batch_id']}/priority",
                                         json={"priority": "urgent"})
                 assert bad.status_code == 422
-                hold = await client.post("/v1/control/interactive-hold", json={"hold_ms": 90000})
-                assert hold.status_code == 200, hold.text
-                assert 89000 <= hold.json()["hold_ms"] <= 90000
-                assert service.scheduler.interactive_hold_remaining > 80
-                released = await client.post("/v1/control/interactive-hold", json={"hold_ms": 0})
-                assert released.json()["hold_ms"] == 0
-                for bad_hold in (-1, 600001, True, "5", 1.5):
-                    response = await client.post("/v1/control/interactive-hold",
-                                                 json={"hold_ms": bad_hold})
-                    assert response.status_code == 422, bad_hold
                 await client.post(f"/v1/batches/{body['batch_id']}/cancel")
         finally:
             service.facade.release.set()

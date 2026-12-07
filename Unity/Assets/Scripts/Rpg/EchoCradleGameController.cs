@@ -140,16 +140,11 @@ namespace EchoCradle.Rpg
         private Task _travelTask;
         private TravelReport _lastTravel;
 
-        // Interactive session signal (keeps the LLM resident against background work while talking)
-        private const int InteractiveHoldMs = 90000;
-        private const float InteractiveHoldRenewSeconds = 30f;
+        // Conversation tracking (background authoring waits while the player talks)
         private const float ConversationIdleSeconds = 90f;
         private int _interactiveCalls;
         private float _interactiveStartedAt;
         private float _lastInteractiveAt = -1000f;
-        private bool _holdActive;
-        private float _holdRenewAt;
-        private Task _holdTask = Task.CompletedTask;
 
         // Interaction & Busy State
         private WorldObjectView _selectedTarget;
@@ -443,7 +438,6 @@ namespace EchoCradle.Rpg
                 _ = HandleCapturedSpeechAsync(pcm);
             }
 
-            UpdateInteractiveHold();
             UpdateCursorCapture();
             if (_phase != GamePhase.Exploring || _repo == null) return;
             UpdateNearbyStatus();
@@ -1685,59 +1679,17 @@ namespace EchoCradle.Rpg
             _nearbyStatus = now - _nearbyReadySince < 10f ? "Nearby areas ready" + (models.Length > 0 ? " (" + models + ")" : "") : "";
         }
 
-        /// <summary>
-        /// The player waits for an interactive reply (chat, narrator, God Mode): hold the interactive
-        /// session so background work cannot evict the LLM meanwhile.
-        /// </summary>
+        /// <summary>The player waits for an interactive reply (chat, narrator, God Mode).</summary>
         private void BeginInteractive()
         {
             if (_interactiveCalls++ == 0) _interactiveStartedAt = Time.realtimeSinceStartup;
             _lastInteractiveAt = Time.realtimeSinceStartup;
-            UpdateInteractiveHold();
         }
 
         private void EndInteractive()
         {
             _interactiveCalls = Math.Max(0, _interactiveCalls - 1);
             _lastInteractiveAt = Time.realtimeSinceStartup;
-        }
-
-        /// <summary>
-        /// While a conversation is active the orchestrator is told so (renewed every 30 s, expiring
-        /// after 90 s by itself if the game dies); released when the conversation ends or goes idle.
-        /// </summary>
-        private void UpdateInteractiveHold()
-        {
-            OrchestratorClient client = _owner?.Client;
-            if (client == null || !_companionReady || !_holdTask.IsCompleted) return;
-            bool want = (_phase == GamePhase.Exploring || _phase == GamePhase.Interview) && InConversation;
-            float now = Time.realtimeSinceStartup;
-            if (want && (!_holdActive || now >= _holdRenewAt))
-            {
-                _holdActive = true;
-                _holdRenewAt = now + InteractiveHoldRenewSeconds;
-                _holdTask = SendHoldAsync(client, InteractiveHoldMs);
-            }
-            else if (!want && _holdActive)
-            {
-                _holdActive = false;
-                _holdTask = SendHoldAsync(client, 0);
-            }
-        }
-
-        private async Task SendHoldAsync(OrchestratorClient client, int holdMs)
-        {
-            try
-            {
-                await client.HoldInteractiveAsync(holdMs, _appCts.Token);
-                Debug.Log("INTERACTIVE_HOLD " + (holdMs > 0 ? "held " + holdMs + " ms" : "released"));
-            }
-            catch (Exception error)
-            {
-                // An older service without the route: the orchestrator's idle timer still applies.
-                if (!_appCts.IsCancellationRequested)
-                    Debug.LogWarning("INTERACTIVE_HOLD failed: " + RegionAssetPreparer.Describe(error));
-            }
         }
 
         /// <summary>Background authoring may start: no conversation, no interactive call in flight.</summary>
