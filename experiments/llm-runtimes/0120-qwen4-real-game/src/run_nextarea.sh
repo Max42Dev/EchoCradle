@@ -17,8 +17,10 @@ mkdir -p "$out"
 ) &
 sampler=$!
 export ECHOCRADLE_TEXT_DEBUG_DIR="$(cygpath -w "$out")"
+export ECHOCRADLE_SERVICE_LOG="$(cygpath -w "$out")\service.log"
 start=$(date +%s)
-Unity/Builds/Windows/EchoCradle.exe --scene-asset-smoke --scene-asset-smoke-nextarea \
+# Windowed (1280x720) so the desktop stays visible while it runs.
+Unity/Builds/Windows/EchoCradle.exe -screen-fullscreen 0 -screen-width 1280 -screen-height 720 --scene-asset-smoke --scene-asset-smoke-nextarea \
   "${load[@]}" --scene-asset-smoke-output "$(cygpath -w "$out")" \
   --quit-after-smoke -logFile "$(cygpath -w "$out/player.log")"
 echo "player exit=$? after $(( $(date +%s) - start )) s"

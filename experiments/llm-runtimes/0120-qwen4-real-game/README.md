@@ -1,6 +1,6 @@
 # 0120 — Qwen4-35B-A3B in the real game (built player, next-area smoke)
 
-**Status:** done
+**Status:** done (part 2: 2026-12-07)
 **Date:** 2026-12-06
 **Author:** agent
 
@@ -109,3 +109,75 @@ LLM change (their slowdown vs. 0113 is the animation stage added on 2026-12-01).
 4. Consider keeping Granite (or a smaller dense model) as the interactive NPC model
    on this machine and Qwen4 for heavier agentic work, or a bigger machine
    (≥ 64 GB RAM) where the GGUF stays cached.
+
+## Part 2 (2026-12-07): the LLM stays loaded during play
+
+User requirement: the LLM is not unloaded during play, only in the "waiting room" (the
+loading screen before an area); 3D work runs during play only if it fits beside the LLM.
+Scheduler change (d8a7287): background work never evicts interactive models; only
+`blocking` work (behind a loading screen) may, and only while no interactive job waits.
+
+### Two long runs exposed a deadlock
+
+| Run | What happened |
+| --- | --- |
+| `results/resident-llm-1` (new world, 93 min) | During play the LLM stayed loaded: background 3D waited ("needs 3.4 GiB, 0.1 GiB free"), chat 2 answered in **11.9 s** (chat 1: 168.7 s, queued behind the background frontier authoring on the same model). Travel prepared the frontier behind the loading screen (1722 s). After arrival the chat waited the full 600 s queue limit: the LLM never loaded again although the GPU was nearly empty. |
+| `results/resident-llm-2` (same save, killed after 47 min) | With `ECHOCRADLE_SERVICE_LOG` the cause showed: the LLM needed **15.242 GiB**, the live budget was **15.235–15.239 GiB** — every chat and the frontier authoring waited for 7 MiB, forever. |
+
+Cause: the VRAM/RAM split of a placement-aware model was planned once, at startup, for
+exactly the measured budget; the budget then drifts by MiBs (game, drivers, idle CUDA
+contexts), and the split never fits again after an eviction. Run 1 also showed that a
+director beat adding a prop mid-play opened a "New things appeared" loading screen,
+which evicted the LLM during play.
+
+### Fixes
+
+- Orchestrator: the split is planned 0.5 GiB below the budget (`PLACEMENT_HEADROOM_GIB`),
+  and admission re-plans it at every load: the resolved split is the upper bound; if
+  evicting idle models cannot make it fit, the load takes the VRAM free now (more expert
+  layers in RAM) instead of waiting. A role that needs none of a resource skips that
+  check (CPU-only TTS had waited a minute "for VRAM" while the LLM loaded).
+  The service log records admissions (evictions, planned split) and interactive waits.
+- Game: a loading screen that generated anything (and always the first one) ends only
+  after the LLM answered a warm-up request with ~1000 tokens of the region's text (10 min
+  deadline, one-shot structured call; the conversation session is not open yet on the
+  first screen). Things added mid-play stay hidden (never a box) and are prepared in the
+  background first; no mid-play loading screen.
+- Tests: `src/run_quick.sh <save> <out>` (`--scene-asset-smoke-quick`, ~13 min): no
+  background preparation; chat; travel to a prepared neighbour with one model dropped
+  (one generation behind the loading screen); chat twice. Both run scripts now start the
+  player windowed (1280×720).
+
+### Quick runs (same save, `results/quick-*`)
+
+| Step | quick-1 (no entry warm-up) | quick-3 (warm-up failed: no session) | quick-4 (all fixes) |
+| --- | --- | --- | --- |
+| Enter (incl. warm-up) | 2 s (nothing generated) | 250 s, warm-up `NO_SESSION` | 517 s, warm-up **287 s** |
+| Chat before travel | 268.2 s (startup load + cold prompt) | 120.8 s (deadline, fallback) | **71.1 s** |
+| Travel, 1 generation | 403 s, warm-up hit its 120 s deadline | 328 s, warm-up cancelled | 393 s, warm-up **142 s** |
+| Chat after travel | 40.7 s | 154.9 s (waited for the reload) | **24.6 s** |
+| Chat again | 10.4 s | 12.6 s | **11.5 s** |
+
+In quick-4 the LLM was evicted exactly once, by the travel's blocking image job inside
+the loading screen, and was loaded for every chat.
+
+### What still costs time: cold weights after a reload
+
+After every reload the first prompt is slow because the expert weights in RAM come back
+from the VM disk (~0.13 GiB/s) page by page: the warm-up's 435 prompt tokens ran at
+**3.5 tok/s** (123 s), the next chat's 1694 tokens at 29 tok/s, later prompts at
+55–230 tok/s; decode stays ~22 tok/s. The warm-up moves most of this behind the loading
+screen but does not finish it. On this 31 GB machine the 3D workers push the GGUF's pages
+out of the file cache, so every waiting-room reload pays it again.
+
+### Follow-ups
+
+1. Cold weights: compare `--load-mode none` (sequential read at load), skipping
+   `_trim_working_set`, and a longer warm-up, measured with `run_quick.sh`.
+2. A chat waits for background LLM work (frontier authoring) on the same model
+   (chat 1 of run 1: 168.7 s). llama-server already runs 2 slots; the scheduler could run
+   an interactive text job beside a background one.
+3. The player character of this world ("Aldric") cannot be animated: UniRig rigs it, but
+   the retarget fails ("Cannot distinguish spine and two legs from rest positions"), so it
+   stays static after two attempts. A mesh regeneration with another seed when rigging
+   fails would likely fix it.
