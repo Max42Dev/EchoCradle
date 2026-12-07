@@ -131,6 +131,15 @@ namespace EchoCradle.Rpg
         private int _loadingScreenShows;
         /// <summary>The loading screen shows the adopted background preparation (travel hand-off).</summary>
         private bool _prepShowsBackground;
+        /// <summary>The loading screen waits for the language model to answer before play resumes.</summary>
+        private bool _prepWaking;
+        private double _prepWakeStartedAt;
+        /// <summary>Generations started when the storyteller last answered (only generation evicts
+        /// it); -1 until the first loading screen, which always waits for it.</summary>
+        private int _generationsAtWake = -1;
+        /// <summary>Behind a loading screen: a reload plus a cold first prompt took 230 s (exp. 0120).</summary>
+        private const int WakeDeadlineMs = 10 * 60 * 1000;
+        public double LastWakeSeconds { get; private set; } = -1;
 
         // Background preparation of the areas behind the current region's exits
         private NearbyAreaPreparation _nearby;
@@ -1030,8 +1039,9 @@ namespace EchoCradle.Rpg
                               (result.Ok ? "" : " failure=\"" + result.Failure.Request?.DisplayName + ": " + result.Failure.Error + "\""));
                     if (result.Ok)
                     {
-                        done.TrySetResult(true);
-                        return true;
+                        await WakeStorytellerAsync();
+                        done.TrySetResult(_repo == repo);
+                        return _repo == repo;
                     }
                     _prepFailure = result.Failure;
                     while (_prepChoice == PreparationChoice.None)
@@ -1063,6 +1073,76 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
+        /// The waiting room ends with the language model loaded and warm: generating 3D models
+        /// may have evicted it, and the first conversation after the loading screen must not wait
+        /// for the reload. The first prompt after a load is slow while the expert weights in RAM
+        /// are paged in (15 tok/s vs 120, exp. 0120), so the request reads about a thousand
+        /// tokens of this region's own text. Keeps the loading screen until it is answered
+        /// (first screen always, later ones only after a generation); failures are logged only.
+        /// </summary>
+        private async Task WakeStorytellerAsync()
+        {
+            OrchestratorClient client = _owner?.Client;
+            int generations = _sceneAssets.GenerationsStarted;
+            if (client == null || !_companionReady || generations == _generationsAtWake) return;
+            // The first loading screen always waits: the startup load may still run.
+            _prepWaking = true;
+            _prepWakeStartedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                var messages = new JArray
+                {
+                    new JObject { ["role"] = "system", ["content"] = "You narrate a tabletop RPG. Read the notes, then answer {\"ready\": true}." },
+                    new JObject { ["role"] = "user", ["content"] = WakeNotes() }
+                };
+                // A one-shot without the conversation session (not open yet on the first screen).
+                var schema = new JObject
+                {
+                    ["type"] = "object", ["properties"] = new JObject { ["ready"] = new JObject { ["type"] = "boolean" } },
+                    ["required"] = new JArray("ready"), ["additionalProperties"] = false
+                };
+                await client.StructuredJsonAsync(messages, schema, 16, 0f, WakeDeadlineMs, _appCts.Token,
+                    reasoning: OrchestratorReasoning.Off);
+                _generationsAtWake = generations; // Only once answered: a failure retries next screen.
+            }
+            catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { throw; }
+            catch (Exception error) { Debug.LogWarning("Storyteller warm-up failed: " + error.Message); }
+            finally
+            {
+                _prepWaking = false;
+                LastWakeSeconds = Time.realtimeSinceStartupAsDouble - _prepWakeStartedAt;
+                Debug.Log("STORYTELLER_AWAKE seconds=" + LastWakeSeconds.ToString("F1"));
+            }
+        }
+
+        /// <summary>About 4000 characters of the current region's text (varied, game-like words).</summary>
+        private string WakeNotes()
+        {
+            var notes = new StringBuilder();
+            WorldRepository repo = _repo;
+            if (repo != null)
+            {
+                lock (repo.SyncRoot)
+                {
+                    RegionRecord reg = repo.CurrentRegion;
+                    if (reg != null) notes.Append(reg.Name).Append(": ").Append(reg.Summary).AppendLine();
+                    foreach (PropRecord prop in reg?.Props ?? new List<PropRecord>())
+                        notes.Append(prop.Label).Append(": ").Append(prop.Description).Append(' ').Append(prop.InteractionHint).AppendLine();
+                    foreach (CharacterRecord ch in repo.Characters.Values)
+                        if (reg != null && ch.RegionId == reg.Id)
+                            notes.Append(ch.Name).Append(", ").Append(ch.Role).Append(" (").Append(ch.Mood).Append(')').AppendLine();
+                    foreach (RegionRecord other in repo.Regions.Values)
+                    {
+                        if (notes.Length > 4000) break;
+                        notes.Append(other.Name).Append(": ").Append(other.Summary).AppendLine();
+                    }
+                }
+            }
+            if (notes.Length == 0) notes.Append("The adventure begins.");
+            return notes.Length > 4000 ? notes.ToString(0, 4000) : notes.ToString();
+        }
+
+        /// <summary>
         /// Prepares and shows the current region. Entities added while preparing (director
         /// beats, conversations) are prepared in another pass instead of being dropped.
         /// </summary>
@@ -1087,8 +1167,12 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
-        /// The scene changed (God Mode spawn, new entity). Show it directly when every
-        /// appearance is already decoded; otherwise prepare first (Back = main menu).
+        /// The scene changed (director beat, God Mode spawn). Show it directly when every
+        /// appearance is decoded. Otherwise, in the region already shown, things without a model
+        /// yet stay hidden and are prepared in the background (the language model stays loaded
+        /// during play; only the waiting room before an area may evict it); they appear once
+        /// ready, at the latest behind the loading screen when the player comes back. A region not
+        /// shown yet is prepared behind the loading screen (Back = main menu).
         /// </summary>
         private void RequestSceneRefresh()
         {
@@ -1097,8 +1181,15 @@ namespace EchoCradle.Rpg
             if (reg == null) return;
             RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, reg.Id);
             if (_sceneAssets.IsReady(plan) && Rebuild3DRegionScene(plan)) return;
+            // Rebuilding re-plans the nearby preparation, which then starts with the hidden things.
+            if (string.Equals(_renderedRegionId, reg.Id, StringComparison.OrdinalIgnoreCase) &&
+                Rebuild3DRegionScene(plan, allowPending: true))
+                return;
             _ = PrepareAndRefreshAsync(reg.Id);
         }
+
+        /// <summary>Things in the shown region hidden until their model is prepared in the background.</summary>
+        public int PendingAppearances { get; private set; }
 
         private async Task PrepareAndRefreshAsync(string regionId)
         {
@@ -1515,6 +1606,12 @@ namespace EchoCradle.Rpg
                 // Every mesh of the destination is ready before travelling; Back stays here.
                 bool ready = _sceneAssets.IsReady(RegionAppearancePlan.Build(_repo, destination.Id)) ||
                              await PrepareRegionAsync(destination.Id, title);
+                if (ready && report.AdoptedBackgroundAssets)
+                {
+                    _phase = GamePhase.PreparingRegion;
+                    await WakeStorytellerAsync();
+                    if (_repo != repo) return;
+                }
                 _phase = GamePhase.Exploring;
                 if (!ready)
                 {
@@ -1594,12 +1691,23 @@ namespace EchoCradle.Rpg
             ScheduleNearbyPreparation();
         }
 
+        /// <summary>Automated play-tests: no background preparation (short, deterministic runs).</summary>
+        public void SuspendNearbyPreparationForTest()
+        {
+            _nearbySuspended = true;
+            _nearby.CancelAll();
+        }
+
+        private bool _nearbySuspended;
+
         private void ScheduleNearbyPreparation()
         {
-            if (_repo == null || _phase != GamePhase.Exploring) return;
+            if (_repo == null || _phase != GamePhase.Exploring || _nearbySuspended) return;
             RegionRecord reg = _repo.CurrentRegion;
             if (reg == null) return;
             List<NearbyTarget> targets = NearbyAreaPlanner.Plan(_repo, _repo.Player?.Position);
+            // Things added during play come first: the player is here.
+            if (PendingAppearances > 0) targets.Insert(0, new NearbyTarget("", reg.Id));
             _nearby.SetTargets(reg.Id, targets);
             _nearbyStatusAt = 0f; // refresh the HUD line now
         }
@@ -1751,7 +1859,12 @@ namespace EchoCradle.Rpg
                 while (_game._sceneAssets.IsPreparingBackground) await Awaitable.NextFrameAsync(token);
                 WorldRepository repo = _game._repo;
                 RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, regionId);
-                return await _game._sceneAssets.PrepareRegionAsync(plan, token, background: true);
+                PreparationResult result = await _game._sceneAssets.PrepareRegionAsync(plan, token, background: true);
+                // Hidden things of the shown region are ready: show them.
+                if (result != null && result.Ok && _game._repo == repo && _game.PendingAppearances > 0 &&
+                    string.Equals(repo.CurrentRegion?.Id, regionId, StringComparison.OrdinalIgnoreCase))
+                    _game.RequestSceneRefresh();
+                return result;
             }
 
             public Task PromoteAssetsAsync(CancellationToken token) => _game._sceneAssets.PromoteBackgroundAsync(token);
@@ -1890,12 +2003,12 @@ namespace EchoCradle.Rpg
         /// appearance (checked by the caller via SceneAssetLibrary.IsReady); if one is
         /// missing the partial scene is discarded and false is returned. Never a box.
         /// </summary>
-        private bool Rebuild3DRegionScene(RegionAppearancePlan plan)
+        private bool Rebuild3DRegionScene(RegionAppearancePlan plan, bool allowPending = false)
         {
             try
             {
                 bool built;
-                lock (_repo.SyncRoot) built = BuildRegionScene(plan);
+                lock (_repo.SyncRoot) built = BuildRegionScene(plan, allowPending);
                 if (built) OnRegionShown();
                 return built;
             }
@@ -1906,7 +2019,8 @@ namespace EchoCradle.Rpg
             }
         }
 
-        private bool BuildRegionScene(RegionAppearancePlan plan)
+        /// <summary><paramref name="allowPending"/>: leave out things without a model (never a box).</summary>
+        private bool BuildRegionScene(RegionAppearancePlan plan, bool allowPending)
         {
             if (_repo == null || plan == null) return false;
             RegionRecord reg = _repo.CurrentRegion;
@@ -1929,6 +2043,7 @@ namespace EchoCradle.Rpg
                 var views = new Dictionary<string, WorldObjectView>(StringComparer.OrdinalIgnoreCase);
                 GameObject player = null;
                 string missing = null;
+                int pending = 0;
 
                 // Ground floor grid (clean checkerboard grid so object labels stand out sharply)
                 Color groundCol = new Color(reg.GroundColor.R, reg.GroundColor.G, reg.GroundColor.B, 1f);
@@ -1949,6 +2064,12 @@ namespace EchoCradle.Rpg
                         ToVector3(position), new Bounds(Vector3.up * 0.5f, Vector3.one), solid);
                     if (!_sceneAssets.TrySpawn(plan, id, go.transform, footprint, rotation, fitAs, out Bounds fitted))
                     {
+                        if (allowPending && kind != WorldObjectKind.Player)
+                        {
+                            pending++;
+                            Destroy(go);
+                            return null;
+                        }
                         missing = missing ?? label;
                         return go;
                     }
@@ -2019,6 +2140,8 @@ namespace EchoCradle.Rpg
                 }
 
                 if (_worldRoot != null) Destroy(_worldRoot);
+                PendingAppearances = pending;
+                if (pending > 0) Debug.Log("SCENE_PENDING region=" + reg.Id + " hidden=" + pending + " (prepared in the background)");
                 _worldRoot = root;
                 _playerObject = player;
                 // Rebuilds happen on every scene change: keep the character facing where it was.
@@ -2412,6 +2535,11 @@ namespace EchoCradle.Rpg
                 line1 = "3D models and animations cannot be prepared: " + _prepFailure.Error;
                 line2 = (_prepFailure.Request != null ? "Affected: " + _prepFailure.Request.DisplayName + ". " : "") +
                         "Fix the cause (local AI service, GPU, disk), then Retry.";
+            }
+            else if (_prepWaking)
+            {
+                line1 = "Waking the storyteller (loading the language model)…";
+                line2 = $"{(int)(Time.realtimeSinceStartupAsDouble - _prepWakeStartedAt)} s — characters answer right away afterwards.";
             }
             else if (progress.CurrentStage == SceneAssetLibrary.Stage.Importing)
             {

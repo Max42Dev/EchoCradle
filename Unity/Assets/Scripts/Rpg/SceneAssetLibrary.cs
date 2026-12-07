@@ -200,6 +200,9 @@ namespace EchoCradle.Rpg
         public Task PromoteBackgroundAsync(CancellationToken token) =>
             _background.Preparer == null ? Task.CompletedTask : _background.Preparer.PromoteAsync(token);
 
+        /// <summary>Automated play-tests: drop one stored appearance so it is generated again.</summary>
+        public void ForgetForTest(string key) => _store?.Forget(key);
+
         /// <summary>True when every appearance of the plan is stored and decoded.</summary>
         public bool IsReady(RegionAppearancePlan plan)
         {

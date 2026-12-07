@@ -71,6 +71,7 @@ namespace EchoCradle.Rpg
                 yield return new WaitForSeconds(0.5f);
             }
             report["enterSeconds"] = Math.Round(Time.realtimeSinceStartup - started, 1);
+            report["enterStorytellerWakeSeconds"] = Math.Round(_game.LastWakeSeconds, 1);
             if (enter.IsFaulted) report["enterError"] = enter.Exception?.GetBaseException().ToString();
             PreparationReport prep = _game.LastPreparation;
             int generationsWhileEntering = _game.SceneAssets.GenerationsStarted;
@@ -100,6 +101,13 @@ namespace EchoCradle.Rpg
             }
 
             yield return Shot("region");
+
+            if (Array.IndexOf(args, "--scene-asset-smoke-quick") >= 0)
+            {
+                yield return QuickRun(report, steps);
+                Finish(report, steps.All(x => (bool?)x["ok"] == true));
+                yield break;
+            }
 
             if (Array.IndexOf(args, "--scene-asset-smoke-nextarea") >= 0)
             {
@@ -455,6 +463,8 @@ namespace EchoCradle.Rpg
             float arrivalSeconds = Time.realtimeSinceStartup - travelStarted;
             EchoCradleGameController.TravelReport tr = _game.LastTravel;
             report["travel"] = tr == null ? null : JObject.FromObject(tr);
+            report["travelStorytellerWakeSeconds"] = Math.Round(_game.LastWakeSeconds, 1);
+            report["hiddenUntilPrepared"] = _game.PendingAppearances;
             bool arrived = _game.Phase == GamePhase.Exploring && repo.CurrentRegion.Id == frontierRegion;
             steps.Add(new JObject
             {
@@ -506,6 +516,85 @@ namespace EchoCradle.Rpg
             report["generationCallsTotal"] = _game.SceneAssets.GenerationsStarted - generationsAtEntry;
             _game.Repository.SaveToDisk();
             report["saveFolder"] = _game.Repository.SaveFolder;
+        }
+
+        /// <summary>
+        /// --scene-asset-smoke-quick (about 10 min, needs a loaded save with a travelled exit):
+        /// is the language model loaded during play? No background preparation; chat, then
+        /// travel to an already prepared neighbour with exactly one model dropped, so the
+        /// loading screen generates one model (may evict the LLM) and wakes the LLM before
+        /// play resumes; then chat again. Both replies should come within seconds.
+        /// </summary>
+        private IEnumerator QuickRun(JObject report, JArray steps)
+        {
+            _game.SuspendNearbyPreparationForTest();
+            WorldRepository repo = _game.Repository;
+            JObject ChatStep(string label, float t0, Task chat, string before) => new JObject
+            {
+                ["step"] = label, ["ok"] = chat.IsCompleted && !chat.IsFaulted && _game.NarratorBanner != before &&
+                                         _game.LastNpcReplySeconds < 60,
+                ["replySeconds"] = Math.Round(_game.LastNpcReplySeconds, 1),
+                ["secondsIncludingDirectorBeat"] = Math.Round(Time.realtimeSinceStartup - t0, 1),
+                ["reply"] = _game.NarratorBanner,
+                ["error"] = chat.IsFaulted ? chat.Exception?.GetBaseException().Message : null
+            };
+            IEnumerator Talk(string label, string message)
+            {
+                CharacterRecord npc = repo.Characters.Values.FirstOrDefault(c => c.Kind == EntityKind.Npc && !c.IsHostile &&
+                                                                                !c.IsDefeated && c.RegionId == repo.CurrentRegion.Id);
+                if (npc == null)
+                {
+                    steps.Add(new JObject { ["step"] = label, ["ok"] = false, ["error"] = "no NPC here" });
+                    yield break;
+                }
+                string before = _game.NarratorBanner;
+                float t0 = Time.realtimeSinceStartup;
+                Task chat = _game.TalkToNpcForTestAsync(npc.Id, message);
+                while (!chat.IsCompleted) yield return null;
+                steps.Add(ChatStep(label, t0, chat, before));
+                _game.EndConversation();
+            }
+
+            yield return Talk("chat_before_travel", "What is the news around here?");
+
+            RegionExit exit = repo.CurrentRegion.Exits.FirstOrDefault(e => !e.IsLocked && !string.IsNullOrEmpty(e.TargetRegionId) &&
+                                                                          repo.Regions.ContainsKey(e.TargetRegionId) &&
+                                                                          e.TargetRegionId != repo.CurrentRegion.Id);
+            if (exit == null)
+            {
+                steps.Add(new JObject { ["step"] = "travel", ["ok"] = false, ["error"] = "no exit to an existing region" });
+                yield break;
+            }
+            AppearanceRequest dropped = RegionAppearancePlan.Build(repo, exit.TargetRegionId).Unique
+                .FirstOrDefault(r => r.Kind == AppearanceKind.Object);
+            if (dropped != null) _game.SceneAssets.ForgetForTest(dropped.Key);
+            report["droppedAppearance"] = dropped?.DisplayName;
+
+            int generationsBefore = _game.SceneAssets.GenerationsStarted;
+            float travelStarted = Time.realtimeSinceStartup;
+            Task travel = _game.TravelThroughExitForTestAsync(exit.ExitId);
+            bool sawLoading = false;
+            while (!travel.IsCompleted)
+            {
+                if (_game.Phase == GamePhase.PreparingRegion && !sawLoading)
+                {
+                    sawLoading = true;
+                    StartCoroutine(Shot("travel-loading"));
+                }
+                yield return null;
+            }
+            EchoCradleGameController.TravelReport tr = _game.LastTravel;
+            steps.Add(new JObject
+            {
+                ["step"] = "travel_with_one_generation", ["ok"] = tr != null && tr.Ok && repo.CurrentRegion.Id == exit.TargetRegionId,
+                ["seconds"] = Math.Round(Time.realtimeSinceStartup - travelStarted, 1), ["loadingScreenShown"] = sawLoading,
+                ["generationCalls"] = _game.SceneAssets.GenerationsStarted - generationsBefore,
+                ["storytellerWakeSeconds"] = Math.Round(_game.LastWakeSeconds, 1), ["error"] = tr?.Error
+            });
+            yield return Shot("arrived");
+            yield return Talk("chat_after_travel", "What happened here before I arrived?");
+            yield return Talk("chat_again", "Thank you. Anything else I should know?");
+            _game.Repository.SaveToDisk();
         }
 
         private void FrameEntity(WorldObjectView v)

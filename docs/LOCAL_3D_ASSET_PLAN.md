@@ -394,7 +394,11 @@ background mesh evict the LLM after 120 s idle; an NPC reply asked while such a 
 ran waited for it plus an LLM reload (258.6 s; 21.7-54 s while only the director was
 authoring). Since 2026-12-07 the LLM stays loaded during play: on a machine where TripoSG
 does not fit beside it, background 3D work waits and runs behind the loading screen when
-the player travels there.
+the player travels there. Things added to the shown region during play (director beats,
+God Mode) no longer open a loading screen: they stay hidden (never a box) and are prepared
+in the background first, appearing once ready or behind the loading screen on the next
+visit. A loading screen that generated anything ends only after the LLM has answered a
+tiny warm-up request, so the first conversation afterwards does not wait for the reload.
 
 Research and architecture inspection complete. **No pair selected or approved;
 no backend implementation, game changes, generated assets, or test results.**
