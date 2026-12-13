@@ -22,7 +22,10 @@ from orchestrator.conversation import Conversation
 from orchestrator.hosts.base import HostError
 from orchestrator.hosts.text import ContextLimitError, TextHost
 from orchestrator.service import ServiceConfig, _Job, _Runtime
-from orchestrator.service_protocol import MAX_TOKENS_LIMIT, JobSpec, ServiceError
+from orchestrator.service_protocol import (
+    DEFAULT_MAX_ROUNDS, DEFAULT_TOOL_TIMEOUT_MS, MAX_TOKENS_LIMIT, TEXT_DEADLINE_LIMIT_MS, JobSpec,
+    ServiceError,
+)
 from orchestrator.store import InstalledModel
 from orchestrator.text_params import DEFAULT_TEMPERATURE, TextModelParams, context_bucket
 from orchestrator.tools import ToolRegistry, ToolSpec
@@ -61,11 +64,27 @@ def test_reasoning_modes_are_accepted(reasoning: str) -> None:
     {"reasoning": "xhigh"}, {"reasoning": True}, {"reasoning": ""},
     {"context_window": 511}, {"context_window": (1 << 20) + 1}, {"context_window": 8192.0},
     {"context_window": True}, {"max_tokens": MAX_TOKENS_LIMIT + 1}, {"temperature": "0.7"},
-    {"deadline_ms": 600_001},
+    {"deadline_ms": TEXT_DEADLINE_LIMIT_MS + 1}, {"max_rounds": 0}, {"max_rounds": True},
+    {"max_rounds": 4.0}, {"tool_timeout_ms": 0}, {"tool_timeout_ms": "5000"},
+    {"tool_timeout_ms": TEXT_DEADLINE_LIMIT_MS + 1},
 ])
 def test_invalid_text_options_are_rejected(fields: dict) -> None:
     with pytest.raises(ServiceError) as caught:
         JobSpec.parse({**TEXT, **fields})
+    assert caught.value.code == "INVALID_SPEC"
+
+
+def test_tool_turn_rounds_and_tool_timeout_are_the_callers_choice() -> None:
+    spec = JobSpec.parse(dict(TEXT))
+    assert (spec.max_rounds, spec.tool_timeout_ms) == (DEFAULT_MAX_ROUNDS, DEFAULT_TOOL_TIMEOUT_MS)
+    spec = JobSpec.parse({**TEXT, "max_rounds": 60, "tool_timeout_ms": 120_000})
+    assert (spec.max_rounds, spec.tool_timeout_ms) == (60, 120_000)
+
+
+@pytest.mark.parametrize("fields", [{"max_rounds": 8}, {"tool_timeout_ms": 9000}])
+def test_tool_turn_options_require_a_text_job(fields: dict) -> None:
+    with pytest.raises(ServiceError) as caught:
+        JobSpec.parse({"kind": "tts", "priority": "interactive", "text": "hi", **fields})
     assert caught.value.code == "INVALID_SPEC"
 
 

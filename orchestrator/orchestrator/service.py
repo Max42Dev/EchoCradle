@@ -52,7 +52,8 @@ from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.scheduler import Scheduler
 from orchestrator.service_protocol import (
     ARTIFACT_LIMIT, BATCH_LIMIT, INPUT_KINDS, JSON_LIMIT, MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES,
-    PROTOCOL_VERSION, TERMINAL, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS, VISUAL_LIMIT,
+    PROTOCOL_VERSION, TERMINAL, TEXT_OUTPUT_LIMIT, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS,
+    VISUAL_LIMIT,
     BatchSpec, JobSpec, ServiceError,
     decode, decode_value, encode, envelope, fields, session_spec, string, uuid_string,
 )
@@ -464,8 +465,6 @@ class _RemoteRegistry:
             record["result"] = {"ok": False, "error": "TOOL_NOT_PERMITTED"}
             return record["result"]
         self.count += 1
-        if self.count > 8:
-            raise ServiceError("TOOL_LIMIT", "At most eight tool calls are permitted.")
         try:
             encode(arguments, TOOL_LIMIT)
             validate(arguments, self.declarations[name]["function"]["parameters"])
@@ -476,9 +475,10 @@ class _RemoteRegistry:
             self.runtime.remote_tool(self.job, name, arguments, record), self.runtime.loop,
         )
         try:
-            # The coroutine imposes a 5s remote result deadline; allow emission's
+            # The coroutine imposes the job's remote result deadline; allow emission's
             # own bounded backpressure in this outer worker guard.
-            return future.result(timeout=min(10.1, max(0.01, self.job.deadline - time.monotonic())))
+            guard = self.job.spec.tool_timeout_ms / 1000 + 5.1
+            return future.result(timeout=min(guard, max(0.01, self.job.deadline - time.monotonic())))
         except concurrent.futures.TimeoutError as exc:
             future.cancel()
             raise ServiceError("TOOL_TIMEOUT", "Tool outcome is unknown.", 409) from exc
@@ -1272,10 +1272,12 @@ class _Runtime:
             # Enqueueing is not proof of execution. Any dispatched attempt stays
             # unknown until an authenticated client result is received.
             await connection.emit("tool.call", {
-                "call_id": identifier, "name": name, "arguments": arguments, "timeout_ms": 5000,
+                "call_id": identifier, "name": name, "arguments": arguments,
+                "timeout_ms": job.spec.tool_timeout_ms,
             }, job)
             result = await asyncio.wait_for(
-                future, min(5, max(0.001, job.deadline - time.monotonic())),
+                future, min(job.spec.tool_timeout_ms / 1000,
+                            max(0.001, job.deadline - time.monotonic())),
             )
             record["outcome"] = "completed"
             record["result"] = result
@@ -1481,7 +1483,7 @@ class _Runtime:
                     json_schema=spec.json_schema, should_stop=job.should_stop,
                 ):
                     size += len(chunk.encode("utf-8"))
-                    if size > 24 * 1024:
+                    if size > TEXT_OUTPUT_LIMIT:
                         raise ServiceError("OUTPUT_LIMIT", "Generated JSON exceeds its byte limit.")
                     parts.append(chunk)
                     if spec.streaming:
@@ -1489,7 +1491,7 @@ class _Runtime:
                 if job.should_stop():
                     return None
                 text = "".join(parts)
-                data = decode_value(text, 24 * 1024)
+                data = decode_value(text, TEXT_OUTPUT_LIMIT)
                 if not Draft202012Validator(spec.json_schema).is_valid(data):
                     raise ServiceError("INVALID_OUTPUT", "Model response failed its schema.")
                 return {"text": text, "calls": []}
@@ -1498,14 +1500,14 @@ class _Runtime:
             def on_text(chunk: str) -> None:
                 nonlocal output_bytes
                 output_bytes += len(chunk.encode("utf-8"))
-                if output_bytes > 24 * 1024:
+                if output_bytes > TEXT_OUTPUT_LIMIT:
                     raise ServiceError("OUTPUT_LIMIT", "Generated text exceeds its byte limit.")
                 if spec.streaming:
                     self._emit_from_worker(job, chunk)
 
             try:
                 text, calls = host.stream_chat_with_tools(
-                    messages, registry, **options, max_rounds=4,
+                    messages, registry, **options, max_rounds=spec.max_rounds,
                     on_text=on_text, should_stop=job.should_stop,
                 )
             except Exception:

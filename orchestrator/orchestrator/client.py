@@ -33,8 +33,8 @@ from orchestrator.errors import OrchestratorError
 from orchestrator.images import ImageError, inspect_image, tool_images
 from orchestrator.paths import model_store_dir
 from orchestrator.service_protocol import (
-    JSON_LIMIT, PCM_LIMIT, PHASES, PRIORITIES, PROTOCOL_VERSION, TERMINAL,
-    TEXT_DEADLINE_LIMIT_MS, TOOL_LIMIT,
+    DEFAULT_MAX_ROUNDS, DEFAULT_TOOL_TIMEOUT_MS, JSON_LIMIT, PCM_LIMIT, PHASES, PRIORITIES,
+    PROTOCOL_VERSION, TERMINAL, TEXT_DEADLINE_LIMIT_MS, TOOL_LIMIT,
     BatchSpec, JobSpec, ServiceError, decode, encode, envelope, uuid_string,
 )
 from orchestrator.client_types import (
@@ -818,17 +818,18 @@ class ServiceClient:
 
     def chat_with_tools(
         self, messages: list[Message], registry: ToolRegistry, *, max_tokens: int = 512,
-        temperature: float | None = None, max_rounds: int = 4,
+        temperature: float | None = None, max_rounds: int = DEFAULT_MAX_ROUNDS,
         cancellation: threading.Event | None = None, timeout: float = 120,
         priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None, conversation_id: str | None = None,
+        tool_timeout: float = DEFAULT_TOOL_TIMEOUT_MS / 1000,
     ) -> TextResult:
         return self.stream_chat_with_tools(
             messages, registry, max_tokens=max_tokens,
             temperature=temperature, max_rounds=max_rounds,
             cancellation=cancellation, timeout=timeout, priority=priority,
             reasoning=reasoning, context_window=context_window,
-            conversation_id=conversation_id,
+            conversation_id=conversation_id, tool_timeout=tool_timeout,
         )
 
     def stream_chat(
@@ -879,17 +880,26 @@ class ServiceClient:
 
     def stream_chat_with_tools(
         self, messages: list[Message], registry: ToolRegistry, *, max_tokens: int = 512,
-        temperature: float | None = None, max_rounds: int = 4,
+        temperature: float | None = None, max_rounds: int = DEFAULT_MAX_ROUNDS,
         on_text: Callable[[str], None] | None = None,
         cancellation: threading.Event | None = None, timeout: float = 120,
         priority: str = "interactive", reasoning: Reasoning | None = None,
         context_window: int | None = None, conversation_id: str | None = None,
+        tool_timeout: float = DEFAULT_TOOL_TIMEOUT_MS / 1000,
     ) -> TextResult:
+        """A tool turn of up to ``max_rounds`` model rounds; the service waits up to
+        ``tool_timeout`` seconds for each tool result. Both are the caller's choice."""
         _cancellation(cancellation)
-        if max_rounds != 4:
-            raise _failure("UNSUPPORTED_OPTION", "Service fixes tool turns at four rounds.")
+        if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
+            raise _failure("INVALID_CONFIG", "max_rounds must be a positive integer.")
+        if (isinstance(tool_timeout, bool) or not isinstance(tool_timeout, (int, float))
+                or not 0 < tool_timeout <= TEXT_TIMEOUT_LIMIT):
+            raise _failure("INVALID_CONFIG",
+                           f"tool_timeout must be in (0, {TEXT_TIMEOUT_LIMIT}] seconds.")
         deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
         options = _text_job(timeout, reasoning, context_window, conversation_id)
+        options["max_rounds"] = max_rounds
+        options["tool_timeout_ms"] = max(1, int(tool_timeout * 1000))
         declarations = self._tool_declarations(registry)
         names = [tool["function"]["name"] for tool in declarations]
         session = self._request("POST", "/v1/sessions", payload={
@@ -1608,13 +1618,15 @@ class _Turn:
                     call_id = _identifier(payload.get("call_id"))
                     if (payload.get("name") not in self.names
                             or not isinstance(payload.get("arguments"), dict)
-                            or payload.get("timeout_ms") != 5000):
+                            or isinstance(payload.get("timeout_ms"), bool)
+                            or not isinstance(payload.get("timeout_ms"), int)
+                            or payload["timeout_ms"] < 1):
                         raise _failure("PROTOCOL_ERROR", "Invalid remote tool call.")
                     with self.lock:
                         if call_id in self.seen or self.pending:
                             raise _failure("PROTOCOL_ERROR", "Duplicate or overlapping tool call.")
                         self.seen.add(call_id)
-                        self.pending[call_id] = time.monotonic() + 5
+                        self.pending[call_id] = time.monotonic() + payload["timeout_ms"] / 1000
                 try:
                     self.queue.put_nowait((event, payload))
                 except queue.Full:

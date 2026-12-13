@@ -139,7 +139,7 @@ support is not automatic deployment.
 
 Every REST route and WebSocket upgrade requires `Authorization: Bearer ...`.
 Host must match the loopback listener; browser origins are rejected by default.
-JSON is UTF-8, capped at 64 KiB, with duplicate keys, non-finite values, excessive
+JSON is UTF-8, capped at 4 MiB, with duplicate keys, non-finite values, excessive
 depth and unknown spec fields rejected. No compatibility translation is provided.
 
 | Route | Actual behavior |
@@ -173,7 +173,9 @@ Only these fields are accepted; `kind` is required:
 | `reasoning` | `off`; text only. `off`, `low` or `high`, identical for every model: the catalog maps it to the model's control (`reasoning_effort`, `enable_thinking`, or `none` = ignored) and sampling set. Reasoning text never appears in results or deltas. |
 | `context_window` | `null` = the model's configured `context`; text only. Integer 512..1,048,576 tokens the call needs; above the model's `max_context` fails `CONTEXT_LIMIT`. A larger window restarts `llama-server` with a bigger power-of-two n_ctx (never shrinks per call). |
 | `conversation_id` | `null` = a one-shot call; text only. 1..64 characters `[A-Za-z0-9_.:-]` naming the conversation or agent loop the call continues (an NPC ID, a UUID). The host keeps that conversation's prompt cache in its conversation slot, so the next call with the same ID only processes the new messages; one-shots run in their own slot and never evict it (unless both together exceed the context window; the call still succeeds). Other conversations are swapped through a host-RAM prompt cache. Not the socket `session_id` (a transport, renewed per tool set). See exp. 0118. |
-| `deadline_ms` | 30,000; integer 1,000..600,000 for text (120,000 for TTS/STT), measured from the job's start. |
+| `max_rounds` | 4; text only. Integer ≥1: model rounds a tool turn may take. When they run out, one last round without tools forces a text answer. The caller's choice; long agent loops (exp. 0121, 22 rounds) need more than 4. |
+| `tool_timeout_ms` | 5,000; text only. Integer 1..3,600,000: how long the service waits for one remote tool result before the call fails `TOOL_TIMEOUT` (outcome unknown). Raise it for slow tools such as renders. |
+| `deadline_ms` | 30,000; integer 1,000..3,600,000 for text (120,000 for TTS/STT), measured from the job's start. |
 | `idempotency_key` | Optional nonempty string ≤128 characters, scoped to session/instance. |
 | `streaming` | `false`; boolean, only text. Requires a negotiated session socket. |
 | `json_schema` | Optional schema object, text jobs only (streaming or not). Valid JSON Schema, ≤16 KiB; references are rejected. Grammar constrains generation; bounded final JSON values (object, array or scalar roots) are validated. Tool-enabled sessions cannot combine it with tools. |
@@ -221,8 +223,9 @@ JSON Schema parameters), bounded to 16 KiB total. Schema references and duplicat
 names are rejected. The service validates arguments; the client performs domain
 validation and executes only its registered implementation, returning a correlated
 result. No executable callbacks are uploaded or executed by the server. One pending
-call per session, four generation rounds, at most eight calls/job, 16 KiB tool
-arguments/results and a 5 s result timeout. Late/duplicate results cannot resume
+call per session; the job's `max_rounds` (default 4) and `tool_timeout_ms` (default
+5 s) bound the turn, with no separate cap on the number of calls; tool
+arguments/results ≤1 MiB. Late/duplicate results cannot resume
 cancelled work; a timeout after dispatch means the action outcome is unknown.
 The client has bounded per-turn call-ID deduplication, not a durable action ledger.
 Socket `tool.call.call_id` and `tool.result.call_id` are dispatch UUIDs, **not**
@@ -289,7 +292,8 @@ declarations) and `invoke(name, arguments) -> Any` (bounded JSON result).
 The concrete registry is compatible; applications may supply their own.
 Declarations are validated before creating a session; arbitrary validated names
 are supported, not just `config_set`. Tool choice is automatic, never required.
-Tool turns currently fix `max_rounds=4`; other values fail `UNSUPPORTED_OPTION`.
+Tool turns take `max_rounds` (default 4) and `tool_timeout` in seconds (default 5);
+both are the caller's choice, bounded only by the call's `timeout`.
 
 `ToolOutcome` separates nullable `model_call_id` and `dispatch_id`, immutable
 `arguments`/`result`, server `outcome`, `result_delivered` and `executed_locally`.
@@ -359,7 +363,7 @@ unknown outcome.
   isolation**: a native crash can kill the entire service.
 - JSON event queue: 64 messages / 256 KiB, 5 s slow-consumer guard. Prompt budget
   uses conservative serialized-prompt tokenization with a 4,096-token context;
-  exact chat-template accounting is not implemented. Generated text ≤24 KiB.
+  exact chat-template accounting is not implemented. Generated text ≤1 MiB.
 - Server TTS ≤300 chars / 20 s per job. The client can split a sentence into
   ≤300-character whitespace chunks, bounded to 2,400 chars / 120 s total; it
   downloads and integrity-checks completed PCM artifacts, not binary socket audio.

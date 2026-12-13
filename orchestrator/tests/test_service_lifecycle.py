@@ -15,7 +15,7 @@ import pytest
 from orchestrator.pipelines import EligibilityEvidence, PipelineDescriptor
 from orchestrator.provisioning import AssetAdapter, ProvisioningCoordinator
 from orchestrator.service import ServiceConfig, _Connection, _Runtime, _Session
-from orchestrator.service_protocol import JobSpec, ServiceError, TTL_SECONDS
+from orchestrator.service_protocol import JSON_LIMIT, JobSpec, ServiceError, TTL_SECONDS
 from orchestrator.storage import ManagedStorage
 from service_fakes import facade
 
@@ -366,7 +366,7 @@ def test_multibyte_stt_is_failed_before_success() -> None:
         runtime.loop = asyncio.get_running_loop()
         artifact = runtime.publish(b"\0\0", 16000)
         job = runtime.submit(JobSpec.parse({"kind": "stt", "priority": "interactive", "input_artifact_id": artifact["artifact_id"]}))
-        runtime.infer = lambda job, ticket: {"text": "🙂" * 16_384}
+        runtime.infer = lambda job, ticket: {"text": "🙂" * (JSON_LIMIT // 4 + 1)}
         runtime.start_scheduler()
         try:
             await runtime.idle(1)

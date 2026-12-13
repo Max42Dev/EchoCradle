@@ -25,8 +25,10 @@ from .text_params import CONTEXT_CEILING, CONTEXT_FLOOR, REASONING_MODES
 
 
 PROTOCOL_VERSION = 1
-JSON_LIMIT = 64 * 1024
-TOOL_LIMIT = 16 * 1024
+#: Wire bounds (memory safety, not policy): an agent turn's result carries every
+#: call's arguments and result, and tool arguments may be whole script files.
+JSON_LIMIT = 4 * 1024 * 1024
+TOOL_LIMIT = 1024 * 1024
 PCM_LIMIT = 960_000
 VISUAL_LIMIT = 32 * 1024 * 1024
 VISUAL_KINDS = frozenset({"image", "image_to_3d", "animate_3d"})
@@ -43,8 +45,14 @@ DEPENDENCY_LIMIT = 16
 #: top, see ``TextModelParams.reasoning_allowance``); the per-call context window
 #: budget (prompt + images + allowance + max_tokens) is the binding limit below this.
 MAX_TOKENS_LIMIT = 32_768
-#: Run-time bound of a text job: long reasoning calls need minutes.
-TEXT_DEADLINE_LIMIT_MS = 600_000
+#: Run-time bound of a text job: long agent turns (many tool rounds) need up to an hour.
+TEXT_DEADLINE_LIMIT_MS = 3_600_000
+#: Generated text of one job (answer text, or the JSON of a schema call).
+TEXT_OUTPUT_LIMIT = 1024 * 1024
+#: Default tool rounds of an agent turn and default wait for one remote tool result;
+#: callers choose their own (``max_rounds``, ``tool_timeout_ms``).
+DEFAULT_MAX_ROUNDS = 4
+DEFAULT_TOOL_TIMEOUT_MS = 5000
 SPEECH_DEADLINE_LIMIT_MS = 120_000
 #: Visual input kinds: the job kind whose output a job may consume via ``input_job``.
 INPUT_KINDS = {"image_to_3d": "image", "animate_3d": "image_to_3d"}
@@ -215,7 +223,10 @@ class JobSpec:
     conversation's prompt cache for its next call, so only new tokens are
     processed. A call without one is a one-shot and never evicts a conversation's
     cache. (``session_id`` is the socket transport of streaming/tool turns, not a
-    conversation: clients open a new one per call or tool set.)"""
+    conversation: clients open a new one per call or tool set.) ``max_rounds`` is
+    how many model rounds a tool turn may take (default 4) and ``tool_timeout_ms`` how
+    long the service waits for one remote tool result (default 5000); both are the
+    caller's choice, bounded only by the job's ``deadline_ms``."""
 
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
     priority: str = "interactive"
@@ -229,6 +240,8 @@ class JobSpec:
     reasoning: str | None = None
     context_window: int | None = None
     conversation_id: str | None = None
+    max_rounds: int = DEFAULT_MAX_ROUNDS
+    tool_timeout_ms: int = DEFAULT_TOOL_TIMEOUT_MS
     deadline_ms: int = 30_000
     idempotency_key: str | None = None
     streaming: bool = False
@@ -328,10 +341,16 @@ class JobSpec:
                                          or not _CONVERSATION.fullmatch(conversation)):
             raise ServiceError("INVALID_SPEC", "conversation_id must be 1..64 "
                                                "[A-Za-z0-9_.:-] characters.")
+        rounds = data.get("max_rounds")
+        tool_timeout = data.get("tool_timeout_ms")
         if kind != "text" and (reasoning is not None or window is not None
-                               or conversation is not None):
-            raise ServiceError("INVALID_SPEC", "Reasoning, context window and conversation "
-                                               "require a text job.")
+                               or conversation is not None or rounds is not None
+                               or tool_timeout is not None):
+            raise ServiceError("INVALID_SPEC", "Reasoning, context window, conversation, "
+                                               "rounds and tool timeout require a text job.")
+        rounds = DEFAULT_MAX_ROUNDS if rounds is None else integer(rounds, 1, 1_000_000)
+        tool_timeout = (DEFAULT_TOOL_TIMEOUT_MS if tool_timeout is None
+                        else integer(tool_timeout, 1, TEXT_DEADLINE_LIMIT_MS))
         streaming = data.get("streaming", False)
         if type(streaming) is not bool:
             raise ServiceError("INVALID_SPEC", "Streaming must be boolean.")
@@ -378,6 +397,7 @@ class JobSpec:
             max_tokens=integer(data.get("max_tokens", 512), 1, MAX_TOKENS_LIMIT),
             temperature=float(temperature) if temperature is not None else None,
             reasoning=reasoning, context_window=window, conversation_id=conversation,
+            max_rounds=rounds, tool_timeout_ms=tool_timeout,
             deadline_ms=integer(data.get("deadline_ms", 30_000), 1000,
                                 TEXT_DEADLINE_LIMIT_MS if kind == "text"
                                 else SPEECH_DEADLINE_LIMIT_MS),

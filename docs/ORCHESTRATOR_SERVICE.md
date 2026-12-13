@@ -443,7 +443,7 @@ Proposed initial limits, configurable downward and returned by `hello`:
 
 | Resource | Hard limit / behavior |
 | --- | --- |
-| JSON | 64 KiB/message, bounded nesting/strings/arrays; tool args/results ≤ 16 KiB. |
+| JSON | 4 MiB/message, bounded nesting/strings/arrays; tool args/results ≤ 1 MiB (raised for agent loops that pass script files, exp. 0121). |
 | Mic | 20 ms/frame; 500 ms queued PCM per endpoint; utterance ≤ 30 s / 960,000 PCM bytes at 16 kHz. |
 | Playback transport | 500 ms pending wire PCM per endpoint; 250 ms credit grants. Driver/device queues are additionally bounded by the Unity adapter. |
 | Sentence synthesis | One native synthesis at a time; at most two pending sentences; ≤ 300 characters and 20 s audio per sentence. Chunk long clauses or fail on the cap. |
@@ -451,7 +451,7 @@ Proposed initial limits, configurable downward and returned by `hello`:
 | Sessions/jobs | At most 4 sessions, 16 queued jobs total (including blocked), 1 response/session, 1 text generation and 1 native TTS call globally to start. |
 | Text/history | Max context 4,096 model tokens including prompt/tools/output reserve; output ≤ 512 tokens; history snapshot ≤ 256 KiB, bounded turns. |
 
-The 64 KiB JSON limit applies to socket events and ordinary REST bodies; the
+The 4 MiB JSON limit applies to socket events and ordinary REST bodies; the
 history reconciliation endpoint alone permits a 256 KiB snapshot. Enforce both
 byte and model-token limits after tokenization, reserving output/tool-round space;
 reject over-limit history or explicitly compact it at an idle reconciliation

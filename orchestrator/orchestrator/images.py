@@ -33,10 +33,11 @@ from typing import Any
 IMAGE_MEDIA_TYPES = ("image/png", "image/jpeg")
 #: One image's encoded bytes.
 IMAGE_BYTES_LIMIT = 8 * 1024 * 1024
-#: Images of one request (message parts and tool results together).
-IMAGES_LIMIT = 8
+#: Images of one request (message parts and tool results together): an agent that
+#: looks at its work after many rounds collects one image per look.
+IMAGES_LIMIT = 64
 #: Encoded bytes of all images of one request.
-IMAGES_BYTES_LIMIT = 24 * 1024 * 1024
+IMAGES_BYTES_LIMIT = 64 * 1024 * 1024
 #: Pixel bounds (the PNG validator's own bounds).
 IMAGE_SIDE_LIMIT = 8192
 IMAGE_PIXELS_LIMIT = 16_777_216

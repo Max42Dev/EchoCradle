@@ -172,7 +172,7 @@ def test_complete_snapshot_and_event_budgets() -> None:
     service.sessions[sid] = session
     job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "session_id": sid}))
     try:
-        result = {"text": "🙂" * 16_384}
+        result = {"text": "🙂" * (JSON_LIMIT // 4 + 1)}
         with pytest.raises(ServiceError):
             service.validate_success(job, result)
         # Find a REST-valid result whose state event overflows the same budget.
