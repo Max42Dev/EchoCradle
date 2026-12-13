@@ -29,8 +29,7 @@ warnings. Consequences:
   Shared system memory is never credited as dedicated VRAM.
 - Cached visual workers are selectable and rank above the placeholders. A missing
   visual deployment file only adds a warning, so `auto` can select a worker that
-  then fails provisioning; pin `placeholder-*` pipelines (as
-  `Unity/Assets/Data/OrchestratorGame.json` does) for a guaranteed CPU path.
+  then fails provisioning; pin `placeholder-*` pipelines for a guaranteed CPU path.
 - This is a **development posture**. The findings below are unchanged: no default
   stack is cleared for distribution, and no modality may be advertised as a
   cleared, shippable live capability until `distribution_eligible` is true.

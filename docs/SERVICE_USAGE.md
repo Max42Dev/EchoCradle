@@ -24,8 +24,7 @@ This installs dependencies, **not weights or llama.cpp**. `{}`, blank input or
 missing/default configuration resolves to operationally eligible pipelines when
 the hardware fits; **none is cleared for distribution**, and audit findings appear
 as resolution warnings ([audit](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility)).
-No full automatic visual pipeline is claimed; visual roles use CPU placeholders or
-cached workers.
+No automatic visual installer is claimed; visual roles use cached workers from local weights.
 
 After successful resolution, provisioning runs in the background off the HTTP
 event loop. Configuration readiness does not wait for installation or warmup.
@@ -134,8 +133,8 @@ Programmatic `spawned_owner=False` denies shutdown, but there is no CLI flag for
 
 ## Implemented API (protocol version 1)
 
-Image/3D/animation resolve to CPU `placeholder-*` pipelines or cached visual
-workers when deployed. See [visual status](VISUAL_GENERATION_API.md); protocol
+Image/3D/animation resolve to cached visual workers (weights on disk), with CPU
+`placeholder-*` pipelines as fallbacks. See [visual status](VISUAL_GENERATION_API.md); protocol
 support is not automatic deployment.
 
 Every REST route and WebSocket upgrade requires `Authorization: Bearer ...`.

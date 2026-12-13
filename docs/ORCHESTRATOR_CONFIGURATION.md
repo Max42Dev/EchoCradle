@@ -174,8 +174,8 @@ reclaimable bytes, without deleting selected assets or choosing smaller models.
 
 ## Limits
 
-Visual `image`, `image_to_3d`, `animation` resolve to CPU `placeholder-*` pipelines
-or to cached visual workers. Worker deployment metadata comes from
+Visual `image`, `image_to_3d`, `animation` resolve to cached visual workers (weights
+on disk), with CPU `placeholder-*` pipelines as fallbacks. Worker deployment metadata comes from
 `ECHOCRADLE_VISUAL_CONFIG`, the application's `visual.json`, or (development
 checkouts only) existing experiment `automatic.local.json` files; a missing file
 only warns. Protocol helpers/research workers do not provide automatic complete

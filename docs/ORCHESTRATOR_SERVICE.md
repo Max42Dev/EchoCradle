@@ -12,8 +12,8 @@ For actual commands, wire fields and limitations, use
 **Eligibility:** default pipelines are operationally eligible and resolve when the
 hardware fits; none is cleared for distribution
 ([audit](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility)). Visual
-roles resolve to CPU placeholders or cached visual workers when present. No complete
-automatic visual installer is claimed.
+roles resolve to cached visual workers (weights on disk); CPU placeholders are fallbacks.
+No automatic visual installer is claimed.
 
 See [ORCHESTRATOR_CONFIGURATION.md](ORCHESTRATOR_CONFIGURATION.md) for the current
 schema, path precedence, reserves, standalone GUI and managed cleanup. It supersedes

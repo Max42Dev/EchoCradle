@@ -1,11 +1,11 @@
 # Visual generation API
 
-Status (2026-11-28): visual roles are selectable through unified startup as CPU
-`placeholder-image:cpu`, `placeholder-box:cpu` and `placeholder-motion:cpu`
-(deterministic labelled boxes, `orchestrator/visual_placeholder.py`) or as cached
-visual workers when a local deployment exists. No complete automatic deployment or
+Status (2026-12-07): the unified configuration selects cached visual workers from
+local weights: `dreamshaper-8:cuda` (image), `triposr:cuda` (image_to_3d) and
+`unirig-retarget:cuda` (animation). The CPU `placeholder-*` pipelines
+(`orchestrator/visual_placeholder.py`) are fallbacks only. No automatic visual
 installer exists, and no visual stack is cleared for distribution. A missing
-deployment file only warns, so pin placeholders for a guaranteed path. See
+deployment file only warns. See
 [configuration](ORCHESTRATOR_CONFIGURATION.md) and
 [audit](PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility).
 
@@ -48,8 +48,7 @@ each and share the existing aggregate artifact quota and expiry policy.
 ## Execution and ownership
 
 There is no public startup opt-in to the cached experimental backend. Visual roles
-are currently unsupported and omitted from automatic resolution; explicit visual
-pins fail as unsupported.
+are selectable and run as cached workers (see the status note above).
 The following describes the research worker boundary, not an available deployment.
 Use trusted configured worker paths, offline environment variables, argument lists
 and isolated temporary output directories. Never accept paths or commands from a
@@ -67,8 +66,9 @@ cannot invalidate queued/running work. Publication occurs only after validation.
 ## Public Python surface
 
 Python/Unity helpers and typed artifact contracts remain transport surfaces, not
-installers or backend selectors. Unified `ModelOrchestrator` has no selectable
-product visual adapter. Helper presence/fake-backed tests do not prove inference.
+installers or backend selectors. Unified `ModelOrchestrator` selects the cached visual
+workers through the same configuration as text and speech. Helper presence/fake-backed
+tests do not prove inference.
 
 ## Eligibility and initial limits
 
@@ -119,9 +119,9 @@ this is not an offline-only product mode or a manual-cache workaround.
 
 ## Python usage
 
-No automatic visual deployment exists. For a runnable path, pin the
-`placeholder-*` pipelines in the [unified configuration](ORCHESTRATOR_CONFIGURATION.md),
-as `Unity/Assets/Data/OrchestratorGame.json` does. Experiment-local interpreter/Blender/weight paths
+No automatic visual installer exists. Visual pipelines are chosen by the
+[unified configuration](ORCHESTRATOR_CONFIGURATION.md) and run from local weights. For a
+CPU-only path, pin the `placeholder-*` pipelines. Experiment-local interpreter/Blender/weight paths
 are not config selections. Service/client startup no longer accepts a visual
 deployment file or profile, and Unity performs no experiment discovery.
 
