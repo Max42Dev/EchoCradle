@@ -561,7 +561,7 @@ class ServiceClient:
             raise _failure("INVALID_IMAGE", str(exc), phase="validation") from None
         artifact = self._request("POST", "/v1/artifacts", content=image.data,
                                  headers={"Content-Type": image.media_type},
-                                 deadline=_deadline(timeout))
+                                 deadline=_deadline(timeout, TEXT_TIMEOUT_LIMIT))
         return _identifier(artifact.get("artifact_id"))
 
     def release_artifact(self, artifact_id: str, *, timeout: float = 5) -> None:
