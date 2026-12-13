@@ -51,11 +51,20 @@ class ResourceConfig:
     game_ram_reserve_gib: float = 4.0
     device: str = "auto"
     residency: str = "resident"
+    #: Optional VRAM ceiling (GiB) per capability, e.g. {"agentic": 12.0}. The placement
+    #: planner gives that role at most this much VRAM; the rest stays free for other models
+    #: or the game. Capabilities without an entry use all VRAM the budget leaves them.
+    vram_caps: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in ("game_vram_reserve_gib", "vram_safety_margin_fraction",
                      "game_ram_reserve_gib"):
             object.__setattr__(self, name, finite_nonnegative(getattr(self, name), name))
+        caps = _object(self.vram_caps, set(CAPABILITIES), "vram_caps")
+        object.__setattr__(self, "vram_caps", {
+            capability: finite_nonnegative(value, f"vram_caps.{capability}")
+            for capability, value in caps.items()
+        })
         if self.vram_safety_margin_fraction >= 1:
             raise ConfigurationError("vram_safety_margin_fraction must be less than 1")
         if not isinstance(self.device, str) or not self.device.strip():

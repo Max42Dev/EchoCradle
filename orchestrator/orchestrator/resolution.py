@@ -286,15 +286,19 @@ def _cost(pipelines: tuple[PipelineDescriptor, ...]) -> tuple[float, float]:
 PLACEMENT_HEADROOM_GIB = 0.5
 
 
-def _placed(pipeline: PipelineDescriptor, vram_gib: float) -> PipelineDescriptor:
+def _placed(pipeline: PipelineDescriptor, vram_gib: float,
+            cap_gib: float | None = None) -> PipelineDescriptor:
     """Re-cost a placement-aware pipeline for the VRAM it may use on this device.
 
-    The allotted VRAM (``PLACEMENT_HEADROOM_GIB`` below ``vram_gib``) travels as
+    The allotted VRAM (``PLACEMENT_HEADROOM_GIB`` below ``vram_gib``, and never above
+    ``cap_gib`` when the configuration caps this capability) travels as
     ``vram_budget_gib`` so the host derives the same split at load
     (``TextPlacement.plan`` is the single source of the split).
     """
     if pipeline.placement is None:
         return pipeline
+    if cap_gib is not None:
+        vram_gib = min(vram_gib, cap_gib)
     # Floor to micro-GiB steps: never round a budget up past the device.
     allotted = math.floor(max(0.0, vram_gib - PLACEMENT_HEADROOM_GIB) * 1e6) / 1e6
     plan = pipeline.placement.plan(allotted)
@@ -307,23 +311,27 @@ def _placed(pipeline: PipelineDescriptor, vram_gib: float) -> PipelineDescriptor
 
 
 def _place(selected: tuple[PipelineDescriptor, ...], residency: str,
-           budget: ResourceBudget) -> tuple[PipelineDescriptor, ...]:
+           budget: ResourceBudget,
+           caps: Mapping[str, float] | None = None) -> tuple[PipelineDescriptor, ...]:
     """Split placement-aware pipelines against the VRAM the portfolio leaves them.
 
     Staged: each capability is costed alone, so it may use the whole AI budget
     (others are unloaded under pressure). Resident: everything coexists, so the
     split gets what fixed-cost selections leave, in canonical role order.
-    Deterministic: a pure function of the selection, residency and budget.
+    ``caps`` (``resources.vram_caps``) limits each capability's share.
+    Deterministic: a pure function of the selection, residency, budget and caps.
     """
     if all(p.placement is None for p in selected):
         return selected
+    caps = caps or {}
     if residency == "staged":
-        return tuple(_placed(p, budget.ai_vram_gib) for p in selected)
+        return tuple(_placed(p, budget.ai_vram_gib, caps.get(p.capability))
+                     for p in selected)
     remaining = budget.ai_vram_gib - _cost(tuple(p for p in selected if p.placement is None))[0]
     placed = []
     for pipeline in selected:
         if pipeline.placement is not None:
-            pipeline = _placed(pipeline, remaining)
+            pipeline = _placed(pipeline, remaining, caps.get(pipeline.capability))
             remaining -= float(pipeline.peak_vram_gib)  # type: ignore[arg-type]
         placed.append(pipeline)
     return tuple(placed)
@@ -429,7 +437,9 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
                     )
                     if support:
                         choices.append(pipeline)
-                        alone = _cost((_placed(pipeline, budget.ai_vram_gib),))
+                        alone = _cost((_placed(
+                            pipeline, budget.ai_vram_gib,
+                            config.resources.vram_caps.get(pipeline.capability)),))
                         if not _fits(alone, budget):
                             vram_peak, ram_peak = alone
                             limits = []
@@ -468,7 +478,7 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
                         search(index + 1, selected + (pipeline,), score + ranks[pipeline.id])
                     return
                 quality = score / len(roles) if roles else 0.0
-                selected = _place(selected, residency, budget)
+                selected = _place(selected, residency, budget, config.resources.vram_caps)
                 accounting = _accounting(selected, residency, quality)
                 fits = _fits((accounting.scheduled_peak_vram_gib,
                           accounting.scheduled_peak_ram_gib), budget)
