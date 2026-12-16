@@ -49,7 +49,8 @@ text/speech eligibility gate.**
     "game_ram_reserve_gib": 4.0,
     "device": "auto",
     "residency": "resident",
-    "vram_caps": {}
+    "vram_caps": {},
+    "text_slots": 5
   },
   "pipelines": {},
   "provisioning": {
@@ -91,6 +92,12 @@ text/speech eligibility gate.**
   Unknown capabilities and negative or non-numeric values are rejected. Measured on a
   22.5 GiB L4 (exp. 0121): `agentic` 12.0 loads Qwen4 at ~11.7 GiB (29 of 40 layers'
   experts in RAM) and DreamShaper loads beside it (14.0 GiB total), no eviction.
+- `text_slots` (default 5, 2..32) is the number of llama-server slots the text model
+  starts with: slot 0 runs one-shot calls, each other slot keeps one conversation
+  (`conversation_id`) cached, the least recently used giving its slot to a new one.
+  The slots share one KV pool, so unused slots cost no KV memory; a hybrid model's
+  per-slot state is costed by its catalog placement (`slot_state_vram_gib`, Qwen4
+  ~0.07 GiB per slot above two). It takes effect when the orchestrator starts.
 - Both modes reuse resident models. Before loading or inference, admission rechecks
   live memory and reserves active request workspaces. Under memory pressure it
   unloads inactive models oldest-loaded-first, rechecking after each unload, and

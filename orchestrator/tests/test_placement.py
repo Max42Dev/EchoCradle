@@ -280,7 +280,8 @@ def test_orchestrator_hands_the_resolved_budget_to_the_text_host(tmp_path,
     )
     try:
         kwargs = text.call_args.kwargs
-        assert kwargs["placement"] == PROFILE
+        assert kwargs["placement"] == replace(PROFILE, slots=5)
+        assert kwargs["slots"] == 5
         assert kwargs["vram_budget_gib"] == pytest.approx(16 - PLACEMENT_HEADROOM_GIB)
         assert kwargs["main_gpu"] == 0
     finally:

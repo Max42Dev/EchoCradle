@@ -18,6 +18,10 @@ CAPABILITIES = ("agentic", "tts", "stt", "image", "image_to_3d", "animation")
 # Download and background-load order: speech and reaction models first, then the
 # reasoning LLM, then 3D/visual generation (needed only for newly entering entities).
 DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "image_to_3d", "animation")
+#: Parallel sequences (llama-server slots) of the text model: one for one-shot calls,
+#: the rest each hold one conversation's prompt cache. Bounds of ``text_slots``.
+DEFAULT_TEXT_SLOTS = 5
+TEXT_SLOTS_RANGE = (2, 32)
 
 
 class ConfigurationError(ValueError):
@@ -55,6 +59,12 @@ class ResourceConfig:
     #: planner gives that role at most this much VRAM; the rest stays free for other models
     #: or the game. Capabilities without an entry use all VRAM the budget leaves them.
     vram_caps: dict[str, float] = field(default_factory=dict)
+    #: llama-server slots of the text model, chosen when the orchestrator starts. Slot 0
+    #: runs one-shot calls; each other slot keeps one conversation (``conversation_id``)
+    #: cached, the least recently used conversation giving up its slot to a new one.
+    #: Unused slots cost no KV memory (one shared pool); a hybrid model's recurrent state
+    #: costs ``placement.slot_state_vram_gib`` per slot.
+    text_slots: int = DEFAULT_TEXT_SLOTS
 
     def __post_init__(self) -> None:
         for name in ("game_vram_reserve_gib", "vram_safety_margin_fraction",
@@ -65,6 +75,9 @@ class ResourceConfig:
             capability: finite_nonnegative(value, f"vram_caps.{capability}")
             for capability, value in caps.items()
         })
+        low, high = TEXT_SLOTS_RANGE
+        if type(self.text_slots) is not int or not low <= self.text_slots <= high:
+            raise ConfigurationError(f"text_slots must be an integer in {low}..{high}")
         if self.vram_safety_margin_fraction >= 1:
             raise ConfigurationError("vram_safety_margin_fraction must be less than 1")
         if not isinstance(self.device, str) or not self.device.strip():

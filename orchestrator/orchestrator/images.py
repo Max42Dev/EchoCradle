@@ -155,12 +155,19 @@ def openai_messages(
     """In-process messages -> llama-server messages, plus their validated images.
 
     String content passes through; a list of ``text``/``image`` parts becomes
-    OpenAI parts (images as data URIs). Images are only valid in user messages.
+    OpenAI parts (images as data URIs). Images are valid in user and tool messages
+    (llama-server renders a tool message's images inside the tool response, exp.
+    0117). An assistant message of a caller's own agent loop carries its
+    ``tool_calls`` as ``{"id", "name", "arguments"}`` (arguments: the model's JSON
+    text) and its thinking as ``reasoning``; both become their OpenAI form.
     Request-level bounds (:func:`check_images`) apply to the result.
     """
     converted: list[dict[str, Any]] = []
     images: list[ImageInput] = []
     for message in messages:
+        if isinstance(message, dict) and message.get("role") == "assistant" and (
+                "tool_calls" in message or "reasoning" in message):
+            message = _openai_assistant(message)
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
             converted.append(message)
@@ -168,8 +175,8 @@ def openai_messages(
         parts: list[dict[str, Any]] = []
         for part in content:
             if is_image_part(part):
-                if message.get("role") != "user":
-                    raise ImageError("Images are only valid in user messages.")
+                if message.get("role") not in ("user", "tool"):
+                    raise ImageError("Images are only valid in user and tool messages.")
                 image = resolved_part(part)
                 images.append(image)
                 parts.append(image.openai_part())
@@ -181,6 +188,19 @@ def openai_messages(
         converted.append({**message, "content": parts})
     check_images(images)
     return converted, images
+
+
+def _openai_assistant(message: dict[str, Any]) -> dict[str, Any]:
+    """An agent-loop assistant message in llama-server's chat form."""
+    result: dict[str, Any] = {"role": "assistant", "content": message.get("content") or None}
+    if message.get("reasoning"):
+        result["reasoning_content"] = message["reasoning"]
+    if message.get("tool_calls"):
+        result["tool_calls"] = [
+            {"id": call["id"], "type": "function",
+             "function": {"name": call["name"], "arguments": call["arguments"]}}
+            for call in message["tool_calls"]]
+    return result
 
 
 def text_only(content: Any) -> str:

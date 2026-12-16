@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 
 from orchestrator.catalog import Catalog, Modality
 from orchestrator.admission import AdmissionError, RuntimeAdmission, Ticket
-from orchestrator.config import (ConfigurationError, OrchestratorConfig,
+from orchestrator.config import (DEFAULT_TEXT_SLOTS, ConfigurationError, OrchestratorConfig,
                                  config_path as configuration_path, load_configuration)
 from orchestrator.deployment import RuntimeAssets
 from orchestrator.hosts.base import HostError
@@ -144,6 +144,7 @@ class ModelOrchestrator:
                               if pipeline.peak_vram_gib else None),
                     placement=pipeline.placement,
                     vram_budget_gib=pipeline.adapter_options.get("vram_budget_gib"),
+                    slots=int(pipeline.adapter_options.get("slots", DEFAULT_TEXT_SLOTS)),
                 )
             if "tts" in selections:
                 hosts["tts"] = TtsHost()

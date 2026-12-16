@@ -165,14 +165,17 @@ Only these fields are accepted; `kind` is required:
 | --- | --- |
 | `kind` | `text`, `tts`, `stt`; visual protocol kinds exist but are unavailable through public startup. `dialogue` rejected. |
 | `session_id`, `turn_id` | Optional UUIDs; a turn requires a session. |
-| `messages` | `[]`; at most 64 objects with exactly `role` and `content`. Roles: `system`, `user`, `assistant`; content ≤16,384 characters. |
+| `messages` | `[]`; at most 256 objects with `role` and `content` (text ≤131,072 characters, or a list of text and image parts). Roles: `system`, `user`, `assistant`, `tool`. In a caller-run agent loop (see `tools`), an `assistant` message may add `tool_calls` (`[{id, name, arguments}]`, at most 16, `arguments` the model's JSON text as returned) and `reasoning` (the round's thinking); a `tool` message needs `tool_call_id`. Images are valid in `user` and `tool` messages. |
 | `text` | Optional nonempty string; ≤300 characters for TTS, otherwise ≤16,384. |
 | `input_artifact_id` | Optional UUID; required for STT, forbidden for other kinds. |
 | `max_tokens` | 512; integer 1..32,768 (reasoning plus answer tokens). Prompt + `max_tokens` + 256 must fit the call's context window (`CONTEXT_LIMIT`). |
 | `temperature` | `null` = the model's catalog sampling default for the reasoning mode (0.7 if none); else a finite number 0..2, which overrides it. |
 | `reasoning` | `off`; text only. `off`, `low` or `high`, identical for every model: the catalog maps it to the model's control (`reasoning_effort`, `enable_thinking`, or `none` = ignored) and sampling set. Reasoning text never appears in results or deltas. |
 | `context_window` | `null` = the model's configured `context`; text only. Integer 512..1,048,576 tokens the call needs; above the model's `max_context` fails `CONTEXT_LIMIT`. A larger window restarts `llama-server` with a bigger power-of-two n_ctx (never shrinks per call). |
-| `conversation_id` | `null` = a one-shot call; text only. 1..64 characters `[A-Za-z0-9_.:-]` naming the conversation or agent loop the call continues (an NPC ID, a UUID). The host keeps that conversation's prompt cache in its conversation slot, so the next call with the same ID only processes the new messages; one-shots run in their own slot and never evict it (unless both together exceed the context window; the call still succeeds). Other conversations are swapped through a host-RAM prompt cache. Not the socket `session_id` (a transport, renewed per tool set). See exp. 0118. |
+| `conversation_id` | `null` = a one-shot call; text only. 1..64 characters `[A-Za-z0-9_.:-]` naming the conversation or agent loop the call continues (an NPC ID, a UUID). Each conversation keeps its own llama-server slot (`resources.text_slots`, default 5: one for one-shots, four for conversations), so the next call with the same ID only processes the new messages. When all conversation slots are taken, the least recently used conversation gives up its slot and waits in the host-RAM prompt cache. All slots share one KV pool: when their histories together exceed it, idle slots lose their cache (the call still succeeds). Not the socket `session_id` (a transport, renewed per tool set). See exp. 0118. |
+| `tools` | Optional; text only. At most 16 function declarations (as in a session's tools). Makes the job ONE model round of a caller-run agent loop: the result's `tool_calls` are returned, not executed. Not combinable with `max_rounds`, `tool_timeout_ms` or `json_schema`. |
+| `parallel_tool_calls` | Optional boolean of a job with `tools`: whether the model may request several calls in one round. |
+| `reasoning_budget` | Optional; text only. Integer 0..32,768: the thinking tokens a call that thinks gets, replacing the reasoning mode's allowance (`low` 2,048). Counts toward the context window like the allowance; a call with `reasoning: off` still does not think. |
 | `max_rounds` | 4; text only. Integer ≥1: model rounds a tool turn may take. When they run out, one last round without tools forces a text answer. The caller's choice; long agent loops (exp. 0121, 22 rounds) need more than 4. |
 | `tool_timeout_ms` | 5,000; text only. Integer 1..3,600,000: how long the service waits for one remote tool result before the call fails `TOOL_TIMEOUT` (outcome unknown). Raise it for slow tools such as renders. |
 | `deadline_ms` | 30,000; integer 1,000..3,600,000 for text (120,000 for TTS/STT), measured from the job's start. |
@@ -199,12 +202,42 @@ Example accepted standalone text submission body:
 
 There are **no `input`, `output`, `seed`, `model_id` or speaker job fields**,
 and session `delivery_mode` is removed. Unknown fields are rejected, not translated.
-Text results contain `text` and `calls`; TTS results contain
+Text results contain `text` and `calls`; a job with `tools` returns `text`,
+`reasoning`, `tool_calls` (`[{id, name, arguments}]`), `finish_reason` and
+`timings` (llama-server's `prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, ...)
+instead. TTS results contain
 `artifact_id`, `sample_rate`, `sample_count`, `sha256`; STT results contain `text`.
 Each text call record contains `id` (model-call identity, possibly null),
 `dispatch_id` (nullable UUID), `name`, `arguments`, `result`, `outcome`
 (`rejected`, `completed`, `unknown`) and `result_delivered`. Result and complete
 REST/WebSocket envelope byte budgets are checked before declaring success.
+
+### Caller-run agent loops
+
+A caller that runs its own loop (its own round logic, thinking budget per round,
+tool execution, image pruning) submits one text job with `tools` per model round.
+The service returns the model's tool calls; the caller runs them and submits the
+next round with the whole history: the previous round's assistant message
+(`tool_calls` exactly as returned, plus `reasoning`) and one `tool` message per
+call. Every round names the same `conversation_id`, so its slot still holds the
+history and only the new messages are processed. Tool results may carry images
+(`{"type": "image", "artifact_id": ...}` parts in the `tool` message); a request
+holds at most 64 images, so a long loop drops or replaces old ones itself.
+Rounds of different conversations (a main agent and a sub-agent) keep separate
+slots. Jobs of the text model still run one at a time.
+
+```python
+history = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": TASK}]
+while True:
+    step = client.chat_round(history, TOOLS, conversation_id="builder.1",
+                              reasoning="low", reasoning_budget=1024, max_tokens=4096)
+    history.append(step.as_message())
+    if not step.tool_calls:
+        break
+    for call in step.tool_calls:
+        result = run_tool(call.name, json.loads(call.arguments))
+        history.append({"role": "tool", "tool_call_id": call.id, "content": result})
+```
 
 ### JSON WebSocket and remote tools
 
@@ -294,6 +327,9 @@ Declarations are validated before creating a session; arbitrary validated names
 are supported, not just `config_set`. Tool choice is automatic, never required.
 Tool turns take `max_rounds` (default 4) and `tool_timeout` in seconds (default 5);
 both are the caller's choice, bounded only by the call's `timeout`.
+`chat_round(messages, tools, ...)` runs one round of a caller-run loop (see above) and
+returns a `TextRound` (`text`, `reasoning`, `tool_calls` of `ToolCallRequest`,
+`finish_reason`, `timings`; `as_message()` gives the round's history message).
 
 `ToolOutcome` separates nullable `model_call_id` and `dispatch_id`, immutable
 `arguments`/`result`, server `outcome`, `result_delivered` and `executed_locally`.

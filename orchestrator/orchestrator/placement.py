@@ -28,6 +28,9 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+#: Slots the catalog's ``gpu_base_vram_gib`` was measured with (llama-server ``-np``).
+BASE_SLOTS = 2
+
 from .config import ConfigurationError, finite_nonnegative
 
 #: llama.cpp ``-ot`` takes ``<regex>=<buffer>`` pairs separated by commas.
@@ -121,6 +124,10 @@ class TextPlacement:
     image the server accepts (``--image-max-tokens``). It is part of the GPU base
     whenever it is non-zero, which the catalog allows exactly for models with an
     ``mmproj`` download: TextHost always loads their projector.
+    ``slot_state_vram_gib`` is the GPU state every llama-server slot holds besides
+    the shared KV pool (a hybrid model's recurrent state; 0 for plain transformers);
+    ``slots`` is the configured slot count (``resources.text_slots``), and each slot
+    above :data:`BASE_SLOTS` adds its state to the GPU base.
     """
 
     gpu_base_vram_gib: float
@@ -130,12 +137,18 @@ class TextPlacement:
     host_tensors: tuple[HostTensor, ...] = ()
     kv_gib_per_1k_tokens: float = 0.0
     vision_vram_gib: float = 0.0
+    slot_state_vram_gib: float = 0.0
+    slots: int = BASE_SLOTS
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gpu_base_vram_gib",
                            finite_nonnegative(self.gpu_base_vram_gib, "gpu_base_vram_gib"))
         object.__setattr__(self, "vision_vram_gib",
                            finite_nonnegative(self.vision_vram_gib, "vision_vram_gib"))
+        object.__setattr__(self, "slot_state_vram_gib", finite_nonnegative(
+            self.slot_state_vram_gib, "slot_state_vram_gib"))
+        if type(self.slots) is not int or self.slots < 1:
+            raise ConfigurationError("slots must be a positive integer")
         object.__setattr__(self, "host_ram_gib",
                            finite_nonnegative(self.host_ram_gib, "host_ram_gib"))
         object.__setattr__(self, "kv_gib_per_1k_tokens",
@@ -163,9 +176,14 @@ class TextPlacement:
         object.__setattr__(self, "_suffix", tuple(suffix))
 
     @property
-    def full_vram_gib(self) -> float:
+    def _base_vram_gib(self) -> float:
+        """GPU base with the projector and the state of the configured slots."""
         return (self.gpu_base_vram_gib + self.vision_vram_gib
-                + self._suffix[0])  # type: ignore[attr-defined]
+                + self.slot_state_vram_gib * (self.slots - BASE_SLOTS))
+
+    @property
+    def full_vram_gib(self) -> float:
+        return self._base_vram_gib + self._suffix[0]  # type: ignore[attr-defined]
 
     def plan(self, vram_budget_gib: float, extra_context_tokens: int = 0) -> PlacementPlan:
         """Fewest expert layers in RAM such that the GPU part fits the budget.
@@ -177,8 +195,7 @@ class TextPlacement:
         budget = finite_nonnegative(vram_budget_gib, "vram_budget_gib")
         if type(extra_context_tokens) is not int or extra_context_tokens < 0:
             raise ConfigurationError("extra_context_tokens must be a non-negative integer")
-        base = (self.gpu_base_vram_gib + self.vision_vram_gib
-                + self.kv_gib_per_1k_tokens * extra_context_tokens / 1024)
+        base = self._base_vram_gib + self.kv_gib_per_1k_tokens * extra_context_tokens / 1024
         suffix: tuple[float, ...] = self._suffix  # type: ignore[attr-defined]
         layers = next((n for n in range(self.moe_layers + 1)
                        if base + suffix[n] <= budget), self.moe_layers)
@@ -197,12 +214,16 @@ class TextPlacement:
             "host_tensors": [t.to_dict() for t in self.host_tensors],
             "kv_gib_per_1k_tokens": self.kv_gib_per_1k_tokens,
             **({"vision_vram_gib": self.vision_vram_gib} if self.vision_vram_gib else {}),
+            **({"slot_state_vram_gib": self.slot_state_vram_gib}
+               if self.slot_state_vram_gib else {}),
+            **({"slots": self.slots} if self.slots != BASE_SLOTS else {}),
         }
 
     @classmethod
     def from_dict(cls, data: Any) -> TextPlacement:
         allowed = {"gpu_base_vram_gib", "moe_layers", "expert_gib_per_layer", "host_ram_gib",
-                   "host_tensors", "kv_gib_per_1k_tokens", "vision_vram_gib"}
+                   "host_tensors", "kv_gib_per_1k_tokens", "vision_vram_gib",
+                   "slot_state_vram_gib", "slots"}
         if not isinstance(data, dict) or set(data) - allowed:
             raise ConfigurationError(f"placement must be an object with keys {sorted(allowed)}")
         tensors = data.get("host_tensors", [])
@@ -218,6 +239,8 @@ class TextPlacement:
                 host_tensors=tuple(HostTensor(**t) for t in tensors),
                 kv_gib_per_1k_tokens=data.get("kv_gib_per_1k_tokens", 0.0),
                 vision_vram_gib=data.get("vision_vram_gib", 0.0),
+                slot_state_vram_gib=data.get("slot_state_vram_gib", 0.0),
+                slots=data.get("slots", BASE_SLOTS),
             )
         except KeyError as exc:
             raise ConfigurationError(f"placement is missing {exc.args[0]}") from exc

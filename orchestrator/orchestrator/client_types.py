@@ -136,6 +136,40 @@ class TextResult:
     def __post_init__(self) -> None:
         object.__setattr__(self, "calls", tuple(self.calls))
 
+
+@dataclass(frozen=True)
+class ToolCallRequest:
+    """A tool call the model asked for in one round; the caller runs it.
+
+    ``arguments`` is the model's JSON text: parse it to run the call, and send it
+    back unchanged in the round's assistant message (``as_message``)."""
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class TextRound:
+    """One model round of a caller-run agent loop (``ServiceClient.chat_round``)."""
+    job_id: str
+    text: str
+    reasoning: str
+    tool_calls: tuple[ToolCallRequest, ...]
+    finish_reason: str | None
+    #: llama-server timings (prompt_n, prompt_ms, predicted_n, predicted_ms, ...).
+    timings: Mapping[str, Any] | None = None
+
+    def as_message(self) -> dict[str, Any]:
+        """The round's assistant message for the next round's history."""
+        message: dict[str, Any] = {"role": "assistant", "content": self.text}
+        if self.reasoning:
+            message["reasoning"] = self.reasoning
+        if self.tool_calls:
+            message["tool_calls"] = [{"id": c.id, "name": c.name, "arguments": c.arguments}
+                                     for c in self.tool_calls]
+        return message
+
+
 Priority = Literal["interactive", "blocking", "background"]
 
 

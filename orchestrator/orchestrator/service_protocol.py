@@ -59,6 +59,10 @@ INPUT_KINDS = {"image_to_3d": "image", "animate_3d": "image_to_3d"}
 _REF = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 #: A caller-chosen conversation key (e.g. ``npc.ilse`` or a UUID).
 _CONVERSATION = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+#: Messages of one text job: a caller's agent loop resends its whole history.
+MESSAGES_LIMIT = 256
+#: Characters of one message's text, a tool call's arguments or a round's reasoning.
+MESSAGE_TEXT_LIMIT = 131_072
 
 
 class ServiceError(Exception):
@@ -161,7 +165,11 @@ def integer(value: Any, minimum: int, maximum: int) -> int:
 def session_spec(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Tool declarations cross the wire; implementations stay client-side."""
     fields(data, {"tools"})
-    tools = data.get("tools", [])
+    return tool_declarations(data.get("tools", []))
+
+
+def tool_declarations(tools: Any) -> list[dict[str, Any]]:
+    """Validate OpenAI-style function declarations (at most sixteen)."""
     if not isinstance(tools, list) or len(tools) > 16:
         raise ServiceError("INVALID_SPEC", "At most sixteen tools are permitted.")
     encode({"tools": tools}, TOOL_LIMIT)
@@ -226,7 +234,18 @@ class JobSpec:
     conversation: clients open a new one per call or tool set.) ``max_rounds`` is
     how many model rounds a tool turn may take (default 4) and ``tool_timeout_ms`` how
     long the service waits for one remote tool result (default 5000); both are the
-    caller's choice, bounded only by the job's ``deadline_ms``."""
+    caller's choice, bounded only by the job's ``deadline_ms``.
+
+    Caller-run agent loops: a text job with ``tools`` (function declarations) is ONE
+    model round. The service returns the model's tool calls without executing them
+    (result ``{"text", "reasoning", "tool_calls", "finish_reason", "timings"}``);
+    the caller runs them and submits the next round with the whole history: the
+    round's assistant message (``tool_calls`` as returned, ``reasoning``) and one
+    ``tool`` message per call (``tool_call_id``; text, or text and image parts).
+    Keep the same ``conversation_id`` so its slot's cache serves the history.
+    ``parallel_tool_calls`` lets the model request several calls per round.
+    ``reasoning_budget`` (tokens, any text job) replaces the reasoning mode's
+    thinking allowance for a call that thinks."""
 
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
     priority: str = "interactive"
@@ -246,6 +265,9 @@ class JobSpec:
     idempotency_key: str | None = None
     streaming: bool = False
     json_schema: dict[str, Any] | None = None
+    tools: list[dict[str, Any]] | None = None
+    parallel_tool_calls: bool | None = None
+    reasoning_budget: int | None = None
     seed: int | None = None
     negative_prompt: str = ""
     depends_on: tuple[str, ...] = ()
@@ -308,19 +330,10 @@ class JobSpec:
         if kind not in ("text", "tts", "stt"):
             raise ServiceError("UNSUPPORTED_KIND", "Unsupported job kind.")
         messages = data.get("messages", [])
-        if not isinstance(messages, list) or len(messages) > 64:
-            raise ServiceError("INVALID_SPEC", "At most 64 messages are permitted.")
-        images = 0
-        for message in messages:
-            if not isinstance(message, dict):
-                raise ServiceError("INVALID_SPEC", "Expected a message object.")
-            fields(message, {"role", "content"}, {"role", "content"})
-            if message["role"] not in ("system", "user", "assistant"):
-                raise ServiceError("INVALID_SPEC", "Invalid message role.")
-            if isinstance(message["content"], list):
-                images += _content_parts(message["content"], message["role"], batch)
-            else:
-                string(message["content"], 16_384)
+        if not isinstance(messages, list) or len(messages) > MESSAGES_LIMIT:
+            raise ServiceError("INVALID_SPEC", f"At most {MESSAGES_LIMIT} messages are "
+                                               f"permitted.")
+        images = sum(_message(message, batch) for message in messages)
         if images > IMAGES_LIMIT:
             raise ServiceError("INVALID_SPEC", f"At most {IMAGES_LIMIT} images per request.")
         if images and kind != "text":
@@ -343,11 +356,28 @@ class JobSpec:
                                                "[A-Za-z0-9_.:-] characters.")
         rounds = data.get("max_rounds")
         tool_timeout = data.get("tool_timeout_ms")
+        tools = data.get("tools")
+        parallel = data.get("parallel_tool_calls")
+        budget = data.get("reasoning_budget")
         if kind != "text" and (reasoning is not None or window is not None
                                or conversation is not None or rounds is not None
-                               or tool_timeout is not None):
+                               or tool_timeout is not None or tools is not None
+                               or parallel is not None or budget is not None):
             raise ServiceError("INVALID_SPEC", "Reasoning, context window, conversation, "
-                                               "rounds and tool timeout require a text job.")
+                                               "rounds, tools and tool timeout require a "
+                                               "text job.")
+        if tools is not None:
+            tools = tool_declarations(tools)
+            if rounds is not None or tool_timeout is not None:
+                raise ServiceError("INVALID_SPEC", "A job with tools is one round: the caller "
+                                                   "runs the tools and the loop.")
+            if data.get("json_schema") is not None:
+                raise ServiceError("INVALID_SPEC", "A job with tools has no json_schema.")
+        if parallel is not None and (type(parallel) is not bool or tools is None):
+            raise ServiceError("INVALID_SPEC", "parallel_tool_calls is a boolean of a job "
+                                               "with tools.")
+        if budget is not None:
+            budget = integer(budget, 0, MAX_TOKENS_LIMIT)
         rounds = DEFAULT_MAX_ROUNDS if rounds is None else integer(rounds, 1, 1_000_000)
         tool_timeout = (DEFAULT_TOOL_TIMEOUT_MS if tool_timeout is None
                         else integer(tool_timeout, 1, TEXT_DEADLINE_LIMIT_MS))
@@ -403,7 +433,8 @@ class JobSpec:
                                 else SPEECH_DEADLINE_LIMIT_MS),
             idempotency_key=(string(data["idempotency_key"], 128, empty=False)
                              if data.get("idempotency_key") is not None else None),
-            streaming=streaming, json_schema=schema,
+            streaming=streaming, json_schema=schema, tools=tools,
+            parallel_tool_calls=parallel, reasoning_budget=budget,
         )
 
     def image_parts(self) -> list[dict[str, str]]:
@@ -417,10 +448,48 @@ class JobSpec:
         return tuple(dict.fromkeys(part["job"] for part in self.image_parts() if "job" in part))
 
 
+def _message(message: Any, batch: bool) -> int:
+    """Validate one message; returns its image count.
+
+    ``system``/``user``: ``{role, content}``. ``assistant``: ``{role, content}``
+    plus, in a caller's agent loop, ``tool_calls`` (``[{id, name, arguments}]``,
+    arguments the model's JSON text) and ``reasoning``. ``tool``: ``{role,
+    tool_call_id, content}``. Content is text or a list of parts.
+    """
+    if not isinstance(message, dict):
+        raise ServiceError("INVALID_SPEC", "Expected a message object.")
+    role = message.get("role")
+    if role in ("system", "user"):
+        fields(message, {"role", "content"}, {"role", "content"})
+    elif role == "assistant":
+        fields(message, {"role", "content", "tool_calls", "reasoning"}, {"role", "content"})
+        string(message.get("reasoning", ""), MESSAGE_TEXT_LIMIT)
+        calls = message.get("tool_calls", [])
+        if not isinstance(calls, list) or len(calls) > 16:
+            raise ServiceError("INVALID_SPEC", "At most sixteen tool calls per message.")
+        for call in calls:
+            if not isinstance(call, dict):
+                raise ServiceError("INVALID_SPEC", "Expected a tool call object.")
+            fields(call, {"id", "name", "arguments"}, {"id", "name", "arguments"})
+            string(call["id"], 128)
+            string(call["name"], 64, empty=False)
+            string(call["arguments"], MESSAGE_TEXT_LIMIT)
+    elif role == "tool":
+        fields(message, {"role", "tool_call_id", "content"},
+               {"role", "tool_call_id", "content"})
+        string(message["tool_call_id"], 128)
+    else:
+        raise ServiceError("INVALID_SPEC", "Invalid message role.")
+    if isinstance(message["content"], list):
+        return _content_parts(message["content"], role, batch)
+    string(message["content"], MESSAGE_TEXT_LIMIT)
+    return 0
+
+
 def _content_parts(parts: Any, role: str, batch: bool) -> int:
     """Validate a message's content parts; returns its image count.
 
-    ``{"type": "text", "text": str}`` and, in user messages only,
+    ``{"type": "text", "text": str}`` and, in user and tool messages only,
     ``{"type": "image", "artifact_id": <uploaded PNG/JPEG artifact>}`` or
     ``{"type": "image", "job": <image job ID, or an earlier batch ref>}``.
     No URLs or inline data: images are uploaded artifacts or job outputs.
@@ -433,10 +502,11 @@ def _content_parts(parts: Any, role: str, batch: bool) -> int:
             raise ServiceError("INVALID_SPEC", "Content parts are text or image parts.")
         if part["type"] == "text":
             fields(part, {"type", "text"}, {"type", "text"})
-            string(part["text"], 16_384)
+            string(part["text"], MESSAGE_TEXT_LIMIT)
             continue
-        if role != "user":
-            raise ServiceError("INVALID_SPEC", "Images are only valid in user messages.")
+        if role not in ("user", "tool"):
+            raise ServiceError("INVALID_SPEC", "Images are only valid in user and tool "
+                                               "messages.")
         if set(part) == {"type", "artifact_id"}:
             if uuid_string(part["artifact_id"]) != part["artifact_id"]:
                 raise ServiceError("INVALID_SPEC", "Expected a canonical UUID string.")

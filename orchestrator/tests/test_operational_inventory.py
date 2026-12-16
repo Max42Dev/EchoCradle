@@ -128,7 +128,8 @@ def test_missing_evidence_and_unknown_residency_warn_without_blocking() -> None:
                     audit_warnings=("Unreviewed local deployment",))
     assert entry.eligible and not entry.distribution_eligible
     result = resolve_configuration(config(), hardware(), PipelineCatalog([entry]))
-    assert result.selections["agentic"] == entry
+    # Resolution adds the configured slot count (resources.text_slots) for the host.
+    assert result.selections["agentic"] == replace(entry, adapter_options={"slots": 5})
     assert "local: Unreviewed local deployment" in result.warnings
     assert "local: Complete transitive stack has not been audited" in result.warnings
     assert "local: Missing exact EU/commercial/anonymous evidence: local" in result.warnings

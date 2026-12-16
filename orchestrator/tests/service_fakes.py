@@ -24,7 +24,7 @@ def context_window(requested: int | None) -> int:
     return 4096 if requested is None else requested
 
 
-def reasoning_allowance(reasoning: str | None) -> int:
+def reasoning_allowance(reasoning: str | None, budget: int | None = None) -> int:
     """TextHost.reasoning_allowance stand-in: a model that does not reason."""
     return 0
 

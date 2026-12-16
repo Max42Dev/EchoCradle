@@ -23,6 +23,8 @@ from orchestrator.client_types import (
         PcmCapability,
         Reasoning,
         TextResult,
+        TextRound,
+        ToolCallRequest,
         ToolOutcome,
         VisualResult,
 )
@@ -74,6 +76,8 @@ __all__ = [
     "Reasoning",
     "TaskFailedError",
     "TextResult",
+    "TextRound",
+    "ToolCallRequest",
     "ToolCall",
     "ToolOutcome",
     "ToolRegistry",

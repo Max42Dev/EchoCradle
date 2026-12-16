@@ -39,7 +39,8 @@ from orchestrator.service_protocol import (
 )
 from orchestrator.client_types import (
     BatchJob, BatchOutcome, BatchProgress, Capabilities, JobProgress, Message, Reasoning,
-    TextResult, ToolOutcome, ToolRegistry, VisualResult, freeze_json,
+    TextResult, TextRound, ToolCallRequest, ToolOutcome, ToolRegistry, VisualResult,
+    freeze_json,
 )
 
 #: Text calls may run longer than other operations (long reasoning).
@@ -740,6 +741,52 @@ class ServiceClient:
             exc.job_id = exc.job_id or job["job_id"]
             exc.partial_result = exc.partial_result or self._text_result(job, allow_active=True)
             raise
+
+    def chat_round(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *,
+        max_tokens: int = 512, temperature: float | None = None,
+        reasoning: Reasoning | None = None, reasoning_budget: int | None = None,
+        parallel_tool_calls: bool | None = None, context_window: int | None = None,
+        conversation_id: str | None = None, cancellation: threading.Event | None = None,
+        timeout: float = 600, priority: str = "interactive",
+    ) -> TextRound:
+        """One model round of the caller's own agent loop (see ``JobSpec``).
+
+        ``tools`` are OpenAI function declarations. The model's tool calls come back
+        unexecuted: run them, then call again with the history extended by
+        ``round.as_message()`` and one ``{"role": "tool", "tool_call_id", "content"}``
+        message per call (content: text, or text and image parts; in-process image
+        parts ``{"type": "image", "data": bytes}`` are uploaded). Keep the same
+        ``conversation_id`` for every round so its slot's cache serves the history.
+        ``reasoning_budget`` replaces the reasoning mode's thinking allowance;
+        ``parallel_tool_calls`` lets the model request several calls per round."""
+        _cancellation(cancellation)
+        deadline = _deadline(timeout, TEXT_TIMEOUT_LIMIT)
+        spec: dict[str, Any] = {
+            "kind": "text", "priority": priority, "messages": messages, "tools": tools,
+            "max_tokens": max_tokens, "temperature": temperature,
+            **_text_job(timeout, reasoning, context_window, conversation_id),
+        }
+        if reasoning_budget is not None:
+            spec["reasoning_budget"] = reasoning_budget
+        if parallel_tool_calls is not None:
+            spec["parallel_tool_calls"] = parallel_tool_calls
+        job = self._submit(spec, deadline=deadline)
+        final = self._poll(job, deadline=deadline, cancellation=cancellation, snapshot=True)
+        identifier = _identifier(final.get("job_id"))
+        result = self._result(final)
+        try:
+            calls = tuple(ToolCallRequest(str(c["id"]), str(c["name"]), str(c["arguments"]))
+                          for c in result["tool_calls"])
+            text, thought = result["text"], result["reasoning"]
+            if not isinstance(text, str) or not isinstance(thought, str):
+                raise TypeError
+            finish, timings = result.get("finish_reason"), result.get("timings")
+        except (KeyError, TypeError):
+            raise _failure("PROTOCOL_ERROR", "Invalid text round result.") from None
+        return TextRound(identifier, text, thought, calls,
+                         finish if isinstance(finish, str) else None,
+                         timings if isinstance(timings, dict) else None)
 
     @staticmethod
     def _text_result(

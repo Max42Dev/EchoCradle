@@ -22,7 +22,7 @@ import pytest
 from orchestrator.catalog import Catalog
 from orchestrator.client import ServiceClient
 from orchestrator.conversation import Conversation
-from orchestrator.hosts.text import (CONTEXT_CHECKPOINTS, CONVERSATION_SLOT, ONE_SHOT_SLOT,
+from orchestrator.hosts.text import (CONTEXT_CHECKPOINTS, DEFAULT_SLOTS, ONE_SHOT_SLOT,
                                      PROMPT_CACHE_MIB, TextHost)
 from orchestrator.service import _Runtime
 from orchestrator.service_protocol import BatchSpec, JobSpec, ServiceError
@@ -152,19 +152,32 @@ def _flag(cmd: list[str], name: str) -> str:
 
 
 def test_slots_route_conversations_and_one_shots(qwen4) -> None:
+    """Each conversation keeps its own slot; the least recently used gives its slot up."""
     host, _ = qwen4
-    assert host.slot("npc.ilse") == host.slot("npc.brann") == CONVERSATION_SLOT
-    assert host.slot(None) == ONE_SHOT_SLOT
-    assert CONVERSATION_SLOT != ONE_SHOT_SLOT
+    assert host.slots == DEFAULT_SLOTS == 5 and host.slot(None) == ONE_SHOT_SLOT == 0
+    names = ["npc.a", "npc.b", "npc.c", "npc.d"]
+    assert [host.slot(name) for name in names] == [1, 2, 3, 4]
+    assert host.slot("npc.a") == 1  # Cached: a is now the most recently used.
+    assert host.slot("npc.e") == 2  # b was the least recently used.
+    assert host.slot("npc.b") == 3  # b returns and displaces c.
+    assert [host.slot(name) for name in ("npc.a", "npc.d", "npc.e")] == [1, 4, 2]
+    assert host.slot(None) == 0
 
 
-def test_two_slots_share_one_kv_pool_with_the_admitted_split(qwen4) -> None:
-    """The one-shot slot adds no KV: -c stays the window, the split is admission's."""
+def test_slot_count_is_the_hosts_choice() -> None:
+    host = TextHost(context=4096, slots=2)
+    assert host.slot("a") == host.slot("b") == 1 and host.slot(None) == 0
+    with pytest.raises(ValueError):
+        TextHost(slots=1)
+
+
+def test_slots_share_one_kv_pool_with_the_admitted_split(qwen4) -> None:
+    """Extra slots add no KV: -c stays the window, the split is admission's."""
     host, spawn = qwen4
     host.ensure_context(40000)
     for call, n_ctx, extra in zip(spawn.call_args_list, ("32768", "65536"), (0, 32768)):
         cmd = call.args[0]
-        assert (_flag(cmd, "-c"), _flag(cmd, "-np")) == (n_ctx, "2")
+        assert (_flag(cmd, "-c"), _flag(cmd, "-np")) == (n_ctx, str(DEFAULT_SLOTS))
         assert {"--kv-unified", "--no-cache-idle-slots"} <= set(cmd)
         assert _flag(cmd, "--ctx-checkpoints") == str(CONTEXT_CHECKPOINTS)
         assert _flag(cmd, "--cache-ram") == str(PROMPT_CACHE_MIB)
@@ -208,8 +221,7 @@ def _delta(**delta: Any) -> dict:
     return {"choices": [{"delta": delta}]}
 
 
-@pytest.mark.parametrize("conversation, slot", [("npc.ilse", CONVERSATION_SLOT),
-                                                (None, ONE_SHOT_SLOT)])
+@pytest.mark.parametrize("conversation, slot", [("npc.ilse", 1), (None, ONE_SHOT_SLOT)])
 def test_every_call_shape_runs_in_its_slot(qwen4, conversation, slot) -> None:
     """Plain, JSON-schema, image, tool and streaming calls, every tool round included."""
     host, _ = qwen4
@@ -248,7 +260,7 @@ def test_run_entry_point_forwards_the_conversation(qwen4) -> None:
     host._post = lambda path, payload: sent.append(payload) or _answer("x")  # type: ignore
     host.run({"messages": [], "conversation_id": "npc.ilse"})
     host.run({"messages": []})
-    assert [p["id_slot"] for p in sent] == [CONVERSATION_SLOT, ONE_SHOT_SLOT]
+    assert [p["id_slot"] for p in sent] == [1, ONE_SHOT_SLOT]
 
 
 def test_llama_server_log_is_opt_in(qwen4, tmp_path: Path,

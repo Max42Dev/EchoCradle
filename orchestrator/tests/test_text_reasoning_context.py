@@ -334,7 +334,7 @@ def test_budget_uses_the_default_window() -> None:
 def test_budget_counts_the_reasoning_allowance(tokens: int, fits: bool) -> None:
     seen: list[dict] = []
     host = _budget_host(tokens, seen)
-    host.reasoning_allowance = lambda reasoning: 2048 if reasoning != "off" else 0
+    host.reasoning_allowance = lambda reasoning, budget=None: 2048 if reasoning != "off" else 0
     if fits:
         assert _schema_runtime(host)._infer(_job())["text"] == '"ok"'
         assert seen[0]["reasoning"] is None and seen[0]["max_tokens"] == 512
@@ -352,7 +352,7 @@ def test_budget_uses_the_requested_window_and_forwards_options() -> None:
     job = _job(context_window=32768, max_tokens=8192, reasoning="high")
     assert runtime._infer(job)["text"] == '"ok"'
     assert seen[0] == {"max_tokens": 8192, "temperature": None, "reasoning": "high",
-                       "context_window": 32768, "conversation_id": None,
+                       "context_window": 32768, "conversation_id": None, "reasoning_budget": None,
                        "json_schema": {"type": "string"}, "should_stop": job.should_stop}
 
 
@@ -529,7 +529,7 @@ def test_server_runs_two_pooled_slots_with_extracted_reasoning(tmp_path: Path,
     first, second = (call.args[0] for call in spawn.call_args_list)
     for cmd, n_ctx in ((first, "8192"), (second, "16384")):
         assert cmd[cmd.index("-c") + 1] == n_ctx
-        assert cmd[cmd.index("-np") + 1] == "2" and "--kv-unified" in cmd
+        assert cmd[cmd.index("-np") + 1] == "5" and "--kv-unified" in cmd
         assert cmd[cmd.index("--reasoning-format") + 1] == "deepseek"
     host.unload()
 

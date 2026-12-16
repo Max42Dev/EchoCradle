@@ -1341,7 +1341,7 @@ class _Runtime:
             if isinstance(content, list):
                 content = [{"type": "image", "data": next(pending)} if part["type"] == "image"
                            else dict(part) for part in content]
-            messages.append({"role": message["role"], "content": content})
+            messages.append({**message, "content": content})
         return messages, images
 
     def _emit_from_worker(self, job: _Job, text: str) -> None:
@@ -1437,6 +1437,7 @@ class _Runtime:
             return self._infer_visual(job)
         if spec.kind == "text":
             registry = _RemoteRegistry(self, job)
+            tools = spec.tools if spec.tools is not None else registry.specs()
             messages, images = self._host_messages(job)
             if spec.text:
                 messages.append({"role": "user", "content": spec.text})
@@ -1454,7 +1455,7 @@ class _Runtime:
             serialized = encode({
                 "messages": [{**message, "content": text_only(message["content"])}
                              for message in messages],
-                "tools": registry.specs(), "json_schema": spec.json_schema,
+                "tools": tools, "json_schema": spec.json_schema,
             }).decode()
             try:
                 image_tokens = host.image_tokens(images) if images else 0
@@ -1463,7 +1464,7 @@ class _Runtime:
                                    "images.") from exc
             # A reasoning call's thinking allowance comes on top of max_tokens (the
             # answer's budget), so prompt, thinking and answer must all fit.
-            allowance = host.reasoning_allowance(spec.reasoning)
+            allowance = host.reasoning_allowance(spec.reasoning, spec.reasoning_budget)
             tokens = host._post("/tokenize", {"content": serialized}).get("tokens")
             if (not isinstance(tokens, list) or len(tokens) + image_tokens + allowance
                     + spec.max_tokens + 256 > window):
@@ -1472,7 +1473,32 @@ class _Runtime:
                                    f"context window.")
             options = {"max_tokens": spec.max_tokens, "temperature": spec.temperature,
                        "reasoning": spec.reasoning, "context_window": window,
-                       "conversation_id": spec.conversation_id}
+                       "conversation_id": spec.conversation_id,
+                       "reasoning_budget": spec.reasoning_budget}
+            output_bytes = 0
+
+            def on_text(chunk: str) -> None:
+                nonlocal output_bytes
+                output_bytes += len(chunk.encode("utf-8"))
+                if output_bytes > TEXT_OUTPUT_LIMIT:
+                    raise ServiceError("OUTPUT_LIMIT", "Generated text exceeds its byte limit.")
+                if spec.streaming:
+                    self._emit_from_worker(job, chunk)
+
+            if spec.tools is not None:
+                # One round of the caller's own agent loop: tool calls go back to the
+                # caller unexecuted; it sends the next round with the whole history.
+                result = host.chat_round(
+                    messages, spec.tools, **options,
+                    parallel_tool_calls=spec.parallel_tool_calls,
+                    on_text=on_text, should_stop=job.should_stop,
+                )
+                if job.should_stop():
+                    return None
+                encode(result, JSON_LIMIT - 2048)
+                self.validate_success(job, result)
+                job.result = result
+                return result
             if spec.json_schema is not None:
                 from jsonschema import Draft202012Validator
 
@@ -1495,16 +1521,6 @@ class _Runtime:
                 if not Draft202012Validator(spec.json_schema).is_valid(data):
                     raise ServiceError("INVALID_OUTPUT", "Model response failed its schema.")
                 return {"text": text, "calls": []}
-            output_bytes = 0
-
-            def on_text(chunk: str) -> None:
-                nonlocal output_bytes
-                output_bytes += len(chunk.encode("utf-8"))
-                if output_bytes > TEXT_OUTPUT_LIMIT:
-                    raise ServiceError("OUTPUT_LIMIT", "Generated text exceeds its byte limit.")
-                if spec.streaming:
-                    self._emit_from_worker(job, chunk)
-
             try:
                 text, calls = host.stream_chat_with_tools(
                     messages, registry, **options, max_rounds=spec.max_rounds,
