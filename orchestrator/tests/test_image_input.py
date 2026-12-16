@@ -371,6 +371,19 @@ def test_capabilities_expose_vision_on_the_text_kind() -> None:
         dispose(service)
 
 
+def test_capabilities_report_a_loaded_visual_worker() -> None:
+    """A resident image worker the facade reports loaded is loaded (and warm) on the wire."""
+    service = runtime(vision=True)
+    states = service.facade.capabilities()["capabilities"]
+    states["image"] = {"state": "ready", "loaded": True}  # As the facade reports it.
+    try:
+        kinds = service.capabilities()["kinds"]
+        assert (kinds["image"]["loaded"], kinds["image"]["warm"]) == (True, True)
+        assert kinds["image_to_3d"]["loaded"] is False
+    finally:
+        dispose(service)
+
+
 def test_images_for_a_model_without_vision_fail_early() -> None:
     service = runtime(vision=False)
     try:

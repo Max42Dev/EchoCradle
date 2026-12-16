@@ -423,7 +423,9 @@ class ModelOrchestrator:
                                and self.catalog.get(p.model_ids[0]).vision}
                               if role == "agentic" else {}),
                            **({"cached_only": True,
-                               **self._visual_hosts[role].availability()}
+                               **self._visual_hosts[role].availability(),
+                               # A resident worker is loaded while its process lives.
+                               "loaded": self._visual_hosts[role].loaded_model_id is not None}
                               if role in self._visual_hosts else {})}
                     for role, p in self.resolved.selections.items()}}
 

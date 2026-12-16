@@ -1,6 +1,7 @@
 """Cached visual startup/admission regressions; no native imports or downloads."""
 from dataclasses import replace
 import threading
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -288,6 +289,17 @@ def test_service_visual_snapshot_never_probes_backend(visual_factory):
     finally:
         for executor in runtime.executors.values():
             executor.shutdown()
+
+
+def test_facade_reports_whether_each_visual_host_is_loaded(visual_factory):
+    mo, _ = visual_factory()
+    roles = [role for role in mo.capabilities()["capabilities"] if role in mo._visual_hosts]
+    assert roles and not any(mo.capabilities()["capabilities"][role]["loaded"] for role in roles)
+    host = mo._visual_hosts[roles[0]]
+    host._selected = True
+    if host.resident:
+        host.backend.workers = {host.pipeline_id: SimpleNamespace(alive=True)}
+    assert mo.capabilities()["capabilities"][roles[0]]["loaded"] is True
 
 
 def test_disabled_visual_has_no_backend_or_host(visual_factory, tmp_path):

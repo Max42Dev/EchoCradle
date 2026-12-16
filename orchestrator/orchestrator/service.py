@@ -759,9 +759,10 @@ class _Runtime:
             host = getattr(self.facade, kind, None) if self.state == "ready" else None
             loaded = bool(host is not None and getattr(host, "loaded_model_id", None))
             if kind in VISUAL_KINDS:
-                # Cached subprocess workers have no warm in-process model. Their
-                # availability is checked by provisioning, never on this event loop.
-                loaded = False
+                # The facade reports whether the visual host is loaded (a resident
+                # worker whose process lives); availability is checked by
+                # provisioning, never on this event loop.
+                loaded = diagnostic.get("loaded") is True
                 if diagnostic.get("reasons"):
                     diagnostic = {**diagnostic, "reasons": [
                         "Cached visual deployment is missing or invalid; check local deployment metadata."
