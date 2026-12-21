@@ -1,6 +1,7 @@
 """Offline visual client contracts: mock HTTP only, no models or listeners."""
 
 import asyncio
+import functools
 import hashlib
 import io
 import json
@@ -126,11 +127,16 @@ def make_client():
         client._http.close()
 
 
+def mesh_method(client: ServiceClient):
+    """``generate_3d`` for an object, with the same call shape as ``animate_3d``."""
+    return functools.partial(client.generate_3d, subject="object")
+
+
 def invoke(client: ServiceClient, kind: str, **kwargs) -> VisualResult:
     if kind == "image":
         return asyncio.run(client.generate_image("a knight", seed=42, **kwargs))
     if kind == "image_to_3d":
-        return asyncio.run(client.generate_3d(png(), seed=42, **kwargs))
+        return asyncio.run(client.generate_3d(png(), seed=42, subject="object", **kwargs))
     return asyncio.run(client.animate_3d(glb(), seed=42, **kwargs))
 
 
@@ -241,7 +247,7 @@ def test_hash_matching_malformed_output_is_rejected(make_client, kind: str) -> N
 def test_invalid_input_never_uploads(make_client, value, kind: str) -> None:
     service = VisualService(kind)
     client = make_client(service)
-    method = client.generate_3d if kind == "image_to_3d" else client.animate_3d
+    method = mesh_method(client) if kind == "image_to_3d" else client.animate_3d
     with pytest.raises(ServiceClientError, match="ARTIFACT_INVALID"):
         asyncio.run(method(value, seed=42))
     assert service.requests == []
@@ -353,7 +359,7 @@ def test_cancellation_during_admission_still_cancels_accepted_job(make_client, m
     monkeypatch.setattr(client, "_visual_job", worker)
 
     async def run() -> None:
-        task = asyncio.create_task(client.generate_3d(png(), seed=42))
+        task = asyncio.create_task(client.generate_3d(png(), seed=42, subject="object"))
         try:
             assert await asyncio.to_thread(entered.wait, 2)
             task.cancel()
@@ -382,14 +388,15 @@ def test_retained_input_reuses_id_without_upload_or_delete(make_client, kind: st
     service = VisualService(kind)
     client = make_client(service)
     source = retained(kind)
-    method = client.generate_3d if kind == "image_to_3d" else client.animate_3d
+    method = mesh_method(client) if kind == "image_to_3d" else client.animate_3d
     assert asyncio.run(method(source, seed=42)).payload == service.payload
     assert source.seed != service.spec["seed"]
     assert service.spec["input_artifact_id"] == source.artifact_id
     assert not any(r.url.path == "/v1/artifacts" or r.method == "DELETE"
                    for r in service.requests)
     assert set(service.spec) == {"kind", "priority", "seed", "deadline_ms", "input_artifact_id",
-                                 "idempotency_key"}
+                                 "idempotency_key"} | (
+                                     {"subject"} if kind == "image_to_3d" else set())
 
 
 @pytest.mark.parametrize("kind", ["image_to_3d", "animate_3d"])
@@ -403,7 +410,7 @@ def test_retained_input_reuses_id_without_upload_or_delete(make_client, kind: st
 def test_invalid_retained_input_never_requests(make_client, kind: str, changes: dict) -> None:
     service = VisualService(kind)
     client = make_client(service)
-    method = client.generate_3d if kind == "image_to_3d" else client.animate_3d
+    method = mesh_method(client) if kind == "image_to_3d" else client.animate_3d
     with pytest.raises(ServiceClientError):
         asyncio.run(method(replace(retained(kind), **changes), seed=42))
     assert not service.requests
@@ -415,7 +422,7 @@ def test_retained_input_rejection_never_deletes_source(make_client, kind: str) -
     service.admission_error = (404, {"error": {"code": "ARTIFACT_NOT_FOUND",
                                               "retryable": False}})
     client = make_client(service)
-    method = client.generate_3d if kind == "image_to_3d" else client.animate_3d
+    method = mesh_method(client) if kind == "image_to_3d" else client.animate_3d
     with pytest.raises(ServiceClientError, match="ARTIFACT_NOT_FOUND"):
         asyncio.run(method(retained(kind), seed=42))
     assert not any(r.method == "DELETE" for r in service.requests)
@@ -498,5 +505,7 @@ def test_visual_jobs_reject_arbitrary_paths(make_client, tmp_path, method: str) 
     client = make_client(service)
     with pytest.raises(TypeError):
         asyncio.run(getattr(client, method)(b"data", seed=42,
-                                           visual_config=tmp_path / "visual.json"))
+                                           visual_config=tmp_path / "visual.json",
+                                           **({"subject": "object"} if method == "generate_3d"
+                                              else {})))
     assert not service.requests

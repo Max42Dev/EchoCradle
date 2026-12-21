@@ -45,7 +45,8 @@ namespace EchoCradle.Rpg
             float boot = Time.realtimeSinceStartup + 300f;
             while (!_game.CompanionReady && Time.realtimeSinceStartup < boot) yield return new WaitForSeconds(0.5f);
             report["companionReady"] = _game.CompanionReady;
-            report["meshPipeline"] = _game.SceneAssets.MeshPipelineId;
+            report["objectMeshPipeline"] = _game.SceneAssets.ObjectMeshPipelineId;
+            report["livingMeshPipeline"] = _game.SceneAssets.LivingMeshPipelineId;
             report["imagePipeline"] = _game.SceneAssets.ImagePipelineId;
 
             float started = Time.realtimeSinceStartup;

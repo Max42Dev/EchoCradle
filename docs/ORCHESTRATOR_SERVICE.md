@@ -200,8 +200,8 @@ Health distinctions:
 
 Background preload (`provisioning.preload`, default on): once the service is
 `ready`, each selected model is downloaded if needed and then loaded into memory in
-`provisioning.priority` order (default `stt, tts, agentic, image, image_to_3d,
-animation`). Loading runs no inference and never evicts; a model that does not fit
+`provisioning.priority` order (default `stt, tts, agentic, image, object_3d,
+image_to_3d, animation`). Loading runs no inference and never evicts; a model that does not fit
 free memory is skipped (`preloads.<kind>.state = "skipped"`) and loads on demand.
 `GET /v1/capabilities` returns `startup.timeline` (milestones, seconds since the
 service started) and `startup.preload` (per-model state and stage times); Unity logs
@@ -256,9 +256,11 @@ dependencies or memory is unbounded server-side (callers cancel).
 
 * Ready jobs (dependencies succeeded) are considered by priority, then
   submission order. Running jobs are never interrupted; no job is skipped or
-  dropped. One model instance runs one job at a time (`model_busy` waits do not
-  hold back other roles); each role has its own executor, so different stages
-  overlap whenever runtime admission says they fit.
+  dropped. One model instance runs one job at a time, or its pipeline's
+  `parallel_jobs` at once (Dust objects: 5 model slots); `model_busy` waits do not
+  hold back other roles. Each role has its own executor, so different stages
+  overlap whenever runtime admission says they fit. An `image_to_3d` job's
+  `subject` picks its role: `object` -> `object_3d`, `living` -> `image_to_3d`.
 * A job that does not fit in memory holds back every later job (`queued_behind`),
   so smaller jobs cannot starve it.
 * Interactive models (LLM, TTS, STT) stay loaded during play: while resident,

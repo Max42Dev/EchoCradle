@@ -56,6 +56,10 @@ DEFAULT_TOOL_TIMEOUT_MS = 5000
 SPEECH_DEADLINE_LIMIT_MS = 120_000
 #: Visual input kinds: the job kind whose output a job may consume via ``input_job``.
 INPUT_KINDS = {"image_to_3d": "image", "animate_3d": "image_to_3d"}
+#: What an ``image_to_3d`` job models: ``object`` (props, items, structures: Dust, several
+#: jobs at once) or ``living`` (characters, creatures: the reconstruction the animation
+#: chain rigs). Required on every ``image_to_3d`` job.
+SUBJECTS = ("object", "living")
 _REF = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 #: A caller-chosen conversation key (e.g. ``npc.ilse`` or a UUID).
 _CONVERSATION = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
@@ -245,7 +249,10 @@ class JobSpec:
     Keep the same ``conversation_id`` so its slot's cache serves the history.
     ``parallel_tool_calls`` lets the model request several calls per round.
     ``reasoning_budget`` (tokens, any text job) replaces the reasoning mode's
-    thinking allowance for a call that thinks."""
+    thinking allowance for a call that thinks.
+
+    ``image_to_3d`` jobs name their ``subject`` (``object`` or ``living``, see
+    ``SUBJECTS``); only a ``living`` model can be the input of an ``animate_3d`` job."""
 
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
     priority: str = "interactive"
@@ -270,6 +277,7 @@ class JobSpec:
     reasoning_budget: int | None = None
     seed: int | None = None
     negative_prompt: str = ""
+    subject: str | None = None
     depends_on: tuple[str, ...] = ()
     input_job: str | None = None
     ref: str | None = None
@@ -301,6 +309,11 @@ class JobSpec:
                 allowed.update({"text", "negative_prompt"})
                 required.add("text")
             else:
+                if kind == "image_to_3d":
+                    allowed.add("subject")
+                    required.add("subject")
+                    if "subject" in data and data["subject"] not in SUBJECTS:
+                        raise ServiceError("INVALID_SPEC", "subject must be object or living.")
                 allowed.update({"input_artifact_id", "input_job"})
                 if ("input_artifact_id" in data) == ("input_job" in data):
                     raise ServiceError("INVALID_SPEC", "Give exactly one of input_artifact_id "
@@ -313,6 +326,7 @@ class JobSpec:
                 text=string(data["text"], 16_384, empty=False) if kind == "image" else None,
                 negative_prompt=string(data.get("negative_prompt", ""), 16_384),
                 seed=integer(data["seed"], 0, 2**32 - 1),
+                subject=data.get("subject"),
                 input_artifact_id=(uuid_string(data["input_artifact_id"])
                                    if "input_artifact_id" in data else None),
                 input_job=input_job,
@@ -322,7 +336,7 @@ class JobSpec:
             )
         # New visual fields must not relax the existing text/audio parser.
         allowed = (set(cls.__dataclass_fields__) - {"seed", "negative_prompt", "input_job",
-                                                     "ref"}) | common
+                                                     "ref", "subject"}) | common
         if batch:
             allowed -= {"session_id", "turn_id", "streaming", "idempotency_key"}
         fields(data, allowed, {"kind", "priority"} | ({"ref"} if batch else set()))

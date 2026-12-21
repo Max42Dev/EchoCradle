@@ -107,13 +107,14 @@ public sealed class VisualTransportTests
         {
             byte[] input = animate ? Glb() : (byte[])Png.Clone();
             byte[] expected = (byte[])input.Clone();
-            Task<OrchestratorVisualResult> pending = animate ? client.Animate3DAsync(input, 73) : client.Generate3DAsync(input, 73);
+            Task<OrchestratorVisualResult> pending = animate ? client.Animate3DAsync(input, 73) : client.Generate3DAsync(input, 73, OrchestratorSubject.Living);
             input[0] = 0;
             OrchestratorVisualResult result = await pending;
             Assert.That(server.Upload, Is.EqualTo(expected));
             Assert.That(server.UploadMedia, Is.EqualTo(animate ? "model/gltf-binary" : "image/png"));
             Assert.That(server.UploadSampleRate, Is.Null);
             Assert.That(server.Spec["kind"].ToString(), Is.EqualTo(animate ? "animate_3d" : "image_to_3d"));
+            Assert.That(server.Spec["subject"]?.ToString(), Is.EqualTo(animate ? null : "living"));
             Assert.That(server.Events.IndexOf("admit"), Is.LessThan(server.Events.IndexOf("delete-input")));
             Assert.That(server.Deletes, Is.EqualTo(new[] { server.InputId }));
             Assert.That(result.Payload, Is.EqualTo(Glb()));
@@ -147,7 +148,7 @@ public sealed class VisualTransportTests
         using (var server = new VisualServer { RejectStatus = status })
         using (OrchestratorClient client = await OrchestratorClient.ConnectAsync(server.Url, "test-token"))
         {
-            try { await client.Generate3DAsync(Png, 8); Assert.Fail("Expected rejection."); }
+            try { await client.Generate3DAsync(Png, 8, OrchestratorSubject.Object); Assert.Fail("Expected rejection."); }
             catch (OrchestratorException) { }
             Assert.That(server.Deletes.Count, Is.EqualTo(deletes));
         }
@@ -160,7 +161,7 @@ public sealed class VisualTransportTests
         using (OrchestratorClient client = await OrchestratorClient.ConnectAsync(server.Url, "test-token"))
         using (var stop = new CancellationTokenSource())
         {
-            Task<OrchestratorVisualResult> task = client.Generate3DAsync(Png, 8, token: stop.Token);
+            Task<OrchestratorVisualResult> task = client.Generate3DAsync(Png, 8, OrchestratorSubject.Object, token: stop.Token);
             // Polling starts only after client admission and the awaited input release.
             Task admitted = server.JobPolled.Task;
             Assert.That(await Task.WhenAny(admitted, task, Task.Delay(5000)), Is.SameAs(admitted));
@@ -182,7 +183,7 @@ public sealed class VisualTransportTests
         using (var server = new VisualServer())
         using (OrchestratorClient client = await OrchestratorClient.ConnectAsync(server.Url, "test-token"))
         {
-            try { await client.Generate3DAsync(new byte[10], 1); Assert.Fail("Expected invalid input."); }
+            try { await client.Generate3DAsync(new byte[10], 1, OrchestratorSubject.Object); Assert.Fail("Expected invalid input."); }
             catch (OrchestratorException) { }
             try { await client.GenerateImageAsync("x", 1, deadlineMs: 3600001); Assert.Fail("Expected invalid deadline."); }
             catch (OrchestratorException) { }

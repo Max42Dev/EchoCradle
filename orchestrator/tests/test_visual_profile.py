@@ -119,7 +119,7 @@ def test_resolved_disabled_visual_routes_do_not_consume_inputs(monkeypatch, tmp_
         runtime = app.state.service
         instance = facade(stop=lambda: None, capabilities=lambda: {"capabilities": {
             name: {"state": "disabled"} for name in
-            ("agentic", "tts", "stt", "image", "image_to_3d", "animation")}})
+            ("agentic", "tts", "stt", "image", "object_3d", "image_to_3d", "animation")}})
 
         def load():
             runtime.facade = instance
@@ -136,6 +136,8 @@ def test_resolved_disabled_visual_routes_do_not_consume_inputs(monkeypatch, tmp_
                     spec = {"kind": kind, "priority": "blocking", "seed": 0}
                     spec.update({"text": "portrait"} if kind == "image" else {
                         "input_artifact_id": str(uuid4())})
+                    if kind == "image_to_3d":
+                        spec["subject"] = "object"
                     response = await client.post("/v1/jobs", json=spec)
                     assert response.json()["error"]["code"] == "UNSUPPORTED_KIND"
                 assert not runtime.jobs and not runtime.artifacts

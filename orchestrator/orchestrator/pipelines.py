@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .catalog import Catalog, ModelDescriptor
-from .config import CAPABILITIES, ConfigurationError, finite_nonnegative
+from .config import CAPABILITIES, PARALLEL_JOBS_LIMIT, ConfigurationError, finite_nonnegative
 from .placement import TextPlacement
 from .runtimes import RuntimeCatalog
 
@@ -211,6 +211,15 @@ class PipelineDescriptor:
                             finite_nonnegative(item, key) < 0)):
                     raise ConfigurationError(f"Invalid {name} entry: {key}")
             object.__setattr__(self, name, MappingProxyType(dict(value)))
+        parallel = self.workload_limits.get("parallel_jobs", 1)
+        if type(parallel) is not int or not 1 <= parallel <= PARALLEL_JOBS_LIMIT:
+            raise ConfigurationError(f"parallel_jobs must be an integer in 1..{PARALLEL_JOBS_LIMIT}")
+
+    @property
+    def parallel_jobs(self) -> int:
+        """Jobs one loaded instance runs at once (``workload_limits.parallel_jobs``,
+        default 1): admission and the scheduler start that many jobs of the role."""
+        return int(self.workload_limits.get("parallel_jobs", 1))
 
     @property
     def eligibility_reasons(self) -> tuple[str, ...]:
@@ -412,7 +421,7 @@ class PipelineCatalog:
         # these cached-only stacks can be automatically installed. image_to_3d/animation rows
         # get key/file/snapshot checks (no git) so an incomplete backend is excluded
         # and can never outrank the placeholder; pins are re-verified per job.
-        from .visual import DREAMSHAPER, DREAMSHAPER_PROFILE, RECONSTRUCTIONS
+        from .visual import DREAMSHAPER, DREAMSHAPER_PROFILE, DUST, DUST_PROFILE, RECONSTRUCTIONS
         from .visual_deployment import (VISUAL_PIPELINES, deployment_reasons, visual_backend,
                                         visual_config_path)
         from .visual_placeholder import PLACEHOLDER_PIPELINES
@@ -420,7 +429,7 @@ class PipelineCatalog:
         deployment = visual_config_path()
         deployed = visual_backend(deployment)  # Reads JSON only; one per catalog.
         legacy = {"image_to_3d": (6.0, 4.0), "animation": (10.0, 6.0)}
-        for capability in ("image", "image_to_3d", "animation"):
+        for capability in ("image", "object_3d", "image_to_3d", "animation"):
             for pipeline_id in VISUAL_PIPELINES[capability]:
                 spec = RECONSTRUCTIONS.get(pipeline_id)
                 warnings = [
@@ -428,7 +437,17 @@ class PipelineCatalog:
                     "Cached-only visual workers; automatic visual provisioning is unavailable",
                 ]
                 resident_vram, resident_ram = 0.0, None
-                if pipeline_id == DREAMSHAPER:
+                limits: dict[str, Any] = {}
+                if pipeline_id == DUST:
+                    peak_vram, peak_ram = DUST_PROFILE["peak_vram_gib"], DUST_PROFILE["peak_ram_gib"]
+                    resident_vram = DUST_PROFILE["resident_vram_gib"]
+                    resident_ram = DUST_PROFILE["resident_ram_gib"]
+                    quality, profile = 1.0, "measured at load (2026-12-21)"
+                    limits["parallel_jobs"] = DUST_PROFILE["parallel_jobs"]
+                    warnings.insert(1, "Dust weights are CC BY-NC 4.0 (non-commercial); "
+                                       "local free-game use only")
+                    label = f"{pipeline_id} (Dust 4B sand3d programs, built in Blender)"
+                elif pipeline_id == DREAMSHAPER:
                     peak_vram = DREAMSHAPER_PROFILE["peak_vram_gib"]
                     peak_ram = DREAMSHAPER_PROFILE["peak_ram_gib"]
                     resident_vram = DREAMSHAPER_PROFILE["resident_vram_gib"]
@@ -452,7 +471,7 @@ class PipelineCatalog:
                 if not deployment.is_file():
                     warnings.append("Cached visual deployment configuration is missing")
                 exclusions: tuple[str, ...] = ()
-                if capability in ("image_to_3d", "animation"):
+                if capability in ("object_3d", "image_to_3d", "animation"):
                     exclusions = tuple(f"Cached deployment incomplete: {reason}"
                                        for reason in deployment_reasons(
                                            deployed, capability, pipeline_id))
@@ -463,7 +482,7 @@ class PipelineCatalog:
                     peak_ram_gib=peak_ram, resident_ram_gib=resident_ram,
                     quality=quality, adapter="visual-worker", audit_warnings=tuple(warnings),
                     exclusion_reasons=exclusions,
-                    workload_limits={"resource_profile": profile},
+                    workload_limits={"resource_profile": profile, **limits},
                     adapter_options={"deployment_config": str(deployment)},
                     label=label,
                 ))

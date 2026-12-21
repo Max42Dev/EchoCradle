@@ -33,5 +33,13 @@
     "dinov2_hub": "C:/Users/Administrator/AppData/Local/EchoCradle/models/torch-hub",
     "dinov2_revision": "7764ea0f912e53c92e82eb78a2a1631e92725fc8",
     "nvdiffrast_plugin": "C:/Users/Administrator/AppData/Local/EchoCradle/cache/3d-workers/nvdiffrast-plugin/nvdiffrast_plugin.pyd",
-    "nvdiffrast_plugin_sha256": "f336810bbd6c90111044d70f58586e0f490a212ee9f8411483b308a51536a3fa"
+    "nvdiffrast_plugin_sha256": "f336810bbd6c90111044d70f58586e0f490a212ee9f8411483b308a51536a3fa",
+    "llama_server": "C:/Users/Administrator/AppData/Local/EchoCradle/models/runtime-llama.cpp-b13007-win-cuda-12.4-x64/llama-server.exe",
+    "dust_model": "C:/Users/Administrator/AppData/Local/EchoCradle/models/dust-research-v1-4b-gguf/dust-research-v1-4b-Q4_K_M.gguf",
+    "dust_model_sha256": "2e2557451ca15257be3fb84312dcee3708723d8e24bea1b0e233f1951e42f871",
+    "dust_mmproj": "C:/Users/Administrator/AppData/Local/EchoCradle/models/dust-research-v1-4b-gguf/mmproj-dust-research-v1-4b-BF16.gguf",
+    "dust_mmproj_sha256": "4a7efa63f9089735797da12bdaf470374e466152456be936e32f9c656a3f3bcc",
+    "dust_model_revision": "541abe62bf08d967b433f651cdfa80d581245bdf",
+    "sand3d_lib": "C:/Users/Administrator/AppData/Local/EchoCradle/tools/sand3d-lib",
+    "sand3d_revision": "9b1e7c579788c2c41445a830764e47549ee5115f"
 }

@@ -36,11 +36,14 @@ class Rig:
     """Admission + scheduler; ``finish(key)`` completes a running job."""
 
     def __init__(self, tmp_path, peaks: dict[str, float], *, total: float = 16,
-                 resident: dict[str, float] | None = None) -> None:
+                 resident: dict[str, float] | None = None,
+                 parallel: dict[str, int] | None = None) -> None:
         resident = resident or {}
+        parallel = parallel or {}
         selections = {
             role: replace(pipeline(f"{role}-fixture", role, vram=peak),
-                          resident_vram_gib=resident.get(role, 0.0))
+                          resident_vram_gib=resident.get(role, 0.0),
+                          workload_limits={"parallel_jobs": parallel.get(role, 1)})
             for role, peak in peaks.items()}
         self.hosts = {role: Host(role, resident.get(role, 0.0)) for role in peaks}
         self.total = total
@@ -61,7 +64,8 @@ class Rig:
             roles=peaks, admit=lambda role, reserve, protected, keep: self.admission.admit(
                 role, reserve=reserve, protected=protected, keep=keep),
             prepare=self.prepare, start=self.start, fail=self.fail, warm=self.warm,
-            preempt=self.preempt, clock=lambda: self.clock[0])
+            preempt=self.preempt, parallel=self.admission.parallel,
+            clock=lambda: self.clock[0])
         self.provisioning: dict[str, Future] = {}
 
     def snapshot(self):

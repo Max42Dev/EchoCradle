@@ -9,8 +9,9 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
 * A job is *ready* when all its dependencies succeeded. Ready jobs are considered
   highest priority first (interactive > blocking > background), then in submission
   order. A running job is never interrupted and no job is ever dropped or skipped.
-* One model instance runs one job at a time: a ready job whose role is busy waits
-  (``model_busy``) without holding back other roles.
+* One model instance runs one job at a time, or ``parallel(role)`` jobs for a role whose
+  pipeline serves several at once (Dust's model slots): a ready job whose role is full
+  waits (``model_busy``) without holding back other roles.
 * A job whose provisioning is unfinished waits (``provisioning``) without holding
   back others: it does not consume memory yet.
 * A job that does not fit in memory (``resources``) holds back every job after it
@@ -105,8 +106,10 @@ class Scheduler:
                  preempt: Callable[[Entry], bool] | None = None,
                  interactive_roles: Iterable[str] = INTERACTIVE_ROLES,
                  restore_delay: float = 5.0,
+                 parallel: Callable[[str], int] = lambda role: 1,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.roles = frozenset(roles)
+        self._parallel = parallel
         self.interactive = frozenset(interactive_roles) & self.roles
         self._admit, self._prepare, self._start = admit, prepare, start
         self._fail, self._changed, self._warm = fail, changed, warm
@@ -117,7 +120,8 @@ class Scheduler:
         self._lock = threading.Condition(threading.RLock())
         self._entries: dict[str, Entry] = {}
         self._running: dict[str, Entry] = {}
-        self._busy: dict[str, str] = {}  # role -> key of its running job (or "warm:<role>")
+        #: role -> keys of its running jobs (or {"warm:<role>"} while it is restored).
+        self._busy: dict[str, set[str]] = {}
         self._seq = 0
         self._restore: list[str] = []
         self._waiting_futures: set[int] = set()
@@ -165,8 +169,7 @@ class Scheduler:
         """A started job returned; on failure every transitive dependent is withdrawn."""
         with self._lock:
             entry = self._running.pop(key, None)
-            if entry is not None and self._busy.get(entry.role) == key:
-                del self._busy[entry.role]
+            if entry is not None and self._vacate(entry.role, key):
                 if entry.priority != "interactive":
                     self._last_preparation_end = self._clock()
             dependents: list[str] = []
@@ -189,8 +192,7 @@ class Scheduler:
             if entry is None or entry.cancelled:
                 return False
             del self._running[key]
-            if self._busy.get(entry.role) == key:
-                del self._busy[entry.role]
+            self._vacate(entry.role, key)
             entry.phase, entry.wait = "queued", None
             entry.started_at, entry.preempted = None, False
             self._entries[key] = entry
@@ -212,8 +214,7 @@ class Scheduler:
 
     def warm_done(self, role: str) -> None:
         with self._lock:
-            if self._busy.get(role) == f"warm:{role}":
-                del self._busy[role]
+            self._vacate(role, f"warm:{role}")
             self._wake()
 
     def wake(self) -> None:
@@ -224,7 +225,7 @@ class Scheduler:
         with self._lock:
             return {"queued": [(e.key, e.role, e.priority, e.phase)
                                for e in sorted(self._entries.values(), key=lambda e: e.order)],
-                    "running": {role: key for role, key in self._busy.items()},
+                    "running": {role: sorted(keys) for role, keys in self._busy.items()},
                     "restore": list(self._restore), "requeued": list(self.requeued)}
 
     def start(self) -> None:
@@ -248,6 +249,21 @@ class Scheduler:
     def _wake(self) -> None:
         self._dirty = True
         self._lock.notify_all()
+
+    def _full(self, role: str) -> bool:
+        """(Lock held) The role runs as many jobs as it may (or is being restored)."""
+        keys = self._busy.get(role, ())
+        return f"warm:{role}" in keys or len(keys) >= max(1, self._parallel(role))
+
+    def _vacate(self, role: str, key: str) -> bool:
+        """(Lock held) Drop one running key of ``role``; whether it was running."""
+        keys = self._busy.get(role)
+        if keys is None or key not in keys:
+            return False
+        keys.discard(key)
+        if not keys:
+            del self._busy[role]
+        return True
 
     def _drop_dependents(self, key: str) -> list[str]:
         dropped: list[str] = []
@@ -337,7 +353,7 @@ class Scheduler:
                     self._set(entry, "waiting_resources",
                               {"reason": "queued_behind", "job": blocked.key}, notes)
                     continue
-                if entry.role in self._busy:
+                if self._full(entry.role):
                     self._set(entry, "waiting_resources", {"reason": "model_busy"}, notes)
                     continue
                 if (self._restore and entry.priority != "interactive"
@@ -385,7 +401,7 @@ class Scheduler:
                     continue
                 del self._entries[entry.key]
                 self._running[entry.key] = entry
-                self._busy[entry.role] = entry.key
+                self._busy.setdefault(entry.role, set()).add(entry.key)
                 entry.started_at = self._clock()
                 self._restore = [r for r in self._restore if r != entry.role]
                 for role in ticket.evicted:
@@ -399,8 +415,7 @@ class Scheduler:
                 ticket.release()
                 with self._lock:
                     self._running.pop(entry.key, None)
-                    if self._busy.get(entry.role) == entry.key:
-                        del self._busy[entry.role]
+                    self._vacate(entry.role, entry.key)
                 self._fail(entry, error)
         for entry in notes:
             self._changed(entry)
@@ -470,7 +485,7 @@ class Scheduler:
                 if role in self._busy:
                     ticket.release()
                     continue
-                self._busy[role] = f"warm:{role}"
+                self._busy[role] = {f"warm:{role}"}
                 self._restore = [r for r in self._restore if r != role]
             try:
                 self._warm(role, ticket)

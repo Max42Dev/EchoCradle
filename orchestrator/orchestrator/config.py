@@ -14,10 +14,15 @@ from typing import Any
 
 from .paths import app_dir
 
-CAPABILITIES = ("agentic", "tts", "stt", "image", "image_to_3d", "animation")
+#: ``object_3d`` makes objects (Dust), ``image_to_3d`` living subjects (characters,
+#: creatures: the mesh the animation chain can rig); one ``image_to_3d`` job kind picks
+#: between them with its ``subject``.
+CAPABILITIES = ("agentic", "tts", "stt", "image", "object_3d", "image_to_3d", "animation")
 # Download and background-load order: speech and reaction models first, then the
 # reasoning LLM, then 3D/visual generation (needed only for newly entering entities).
-DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "image_to_3d", "animation")
+DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "object_3d", "image_to_3d", "animation")
+#: Most jobs of one role that may run at once (a pipeline's ``parallel_jobs``).
+PARALLEL_JOBS_LIMIT = 8
 #: Parallel sequences (llama-server slots) of the text model: one for one-shot calls,
 #: the rest each hold one conversation's prompt cache. Bounds of ``text_slots``.
 DEFAULT_TEXT_SLOTS = 5

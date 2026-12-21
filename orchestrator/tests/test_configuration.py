@@ -23,7 +23,7 @@ def test_defaults_roundtrip_and_deep_immutability() -> None:
     assert config.provisioning.startup_prefetch
     assert config.provisioning.preload
     assert config.provisioning.priority == (
-        "stt", "tts", "agentic", "image", "image_to_3d", "animation"
+        "stt", "tts", "agentic", "image", "object_3d", "image_to_3d", "animation"
     )
     assert config.pipelines == {}
     assert OrchestratorConfig.from_dict(config.to_dict()) == config
@@ -75,7 +75,7 @@ def test_nonfinite_values(section, name, value) -> None:
 
 def test_priority_partial_append_and_nested_constructor_validation() -> None:
     assert ProvisioningConfig(priority=("stt",)).priority == (
-        "stt", "agentic", "tts", "image", "image_to_3d", "animation"
+        "stt", "agentic", "tts", "image", "object_3d", "image_to_3d", "animation"
     )
     with pytest.raises(ConfigurationError):
         OrchestratorConfig(resources={})

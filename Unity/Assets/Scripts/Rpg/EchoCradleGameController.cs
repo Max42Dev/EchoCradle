@@ -353,7 +353,7 @@ namespace EchoCradle.Rpg
                 _companionReady = false;
                 _companionStatus = "Offline deterministic mode (--offline-fallback); only already-generated 3D models can be shown.";
                 RebuildAgentServices(null);
-                _sceneAssets.Configure(null, null, null);
+                _sceneAssets.Configure(null, null, null, null);
                 return;
             }
 
@@ -404,13 +404,15 @@ namespace EchoCradle.Rpg
                 _companionStatus = "Local Model Orchestrator ready (" + (_voiceEnabled ? "Voice + Text" : "Text Mode") + ").";
                 RebuildAgentServices(_owner.Client);
                 string imagePipeline = (string)caps.SelectToken("kinds.image.pipeline_id");
-                string meshPipeline = (string)caps.SelectToken("kinds.image_to_3d.pipeline_id");
+                string objectPipeline = (string)caps.SelectToken("kinds.image_to_3d.subjects.object.pipeline_id");
+                string livingPipeline = (string)caps.SelectToken("kinds.image_to_3d.subjects.living.pipeline_id");
                 string animationPipeline = (string)caps.SelectToken("kinds.animate_3d.pipeline_id");
                 string animationState = (string)caps.SelectToken("kinds.animate_3d.state");
                 if (animationState == "unsupported" || animationState == "disabled" || animationState == "unavailable")
                     animationPipeline = null;
-                _sceneAssets.Configure(_owner.Client, imagePipeline, meshPipeline, animationPipeline);
-                Debug.Log("SCENE_ASSETS pipelines image=" + imagePipeline + " image_to_3d=" + meshPipeline +
+                _sceneAssets.Configure(_owner.Client, imagePipeline, objectPipeline, livingPipeline, animationPipeline);
+                Debug.Log("SCENE_ASSETS pipelines image=" + imagePipeline + " object=" + objectPipeline +
+                          " living=" + livingPipeline +
                           " animate_3d=" + animationPipeline + " (" + animationState + ")");            }
             catch (Exception ex)
             {
@@ -422,7 +424,7 @@ namespace EchoCradle.Rpg
                 _companionReady = false;
                 _companionStatus = "AI service unavailable (" + (ex is OrchestratorException oe ? oe.Code : ex.GetType().Name) + ") — deterministic fallback; only already-generated 3D models can be shown.";
                 RebuildAgentServices(null);
-                _sceneAssets.Configure(null, null, null);
+                _sceneAssets.Configure(null, null, null, null);
             }
         }
 
@@ -3017,7 +3019,7 @@ namespace EchoCradle.Rpg
                 ["tts"] = "kokoro-en-v0_19:cpu",
                 ["stt"] = "sensevoice-small:cpu",
                 ["image"] = "dreamshaper-8:cuda"
-                // image_to_3d and animation omitted = automatic: best eligible pipeline that fits the budget.
+                // object_3d, image_to_3d and animation omitted = automatic: best eligible pipeline that fits the budget.
             },
             ["storage"] = new JObject
             {
@@ -3027,7 +3029,7 @@ namespace EchoCradle.Rpg
             ["provisioning"] = new JObject
             {
                 ["startup_prefetch"] = true,
-                ["priority"] = new JArray("stt", "tts", "agentic", "image", "image_to_3d", "animation")
+                ["priority"] = new JArray("stt", "tts", "agentic", "image", "object_3d", "image_to_3d", "animation")
             }
         }.ToString();
 

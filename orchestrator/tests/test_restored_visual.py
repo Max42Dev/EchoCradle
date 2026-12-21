@@ -123,10 +123,12 @@ def test_cached_adapter_never_fakes_installation(tmp_path):
     assert not adapter.is_ready()
 
 
-@pytest.mark.parametrize("role,method", [
-    ("image", "generate_image"), ("image_to_3d", "generate_3d"), ("animation", "animate_3d"),
+@pytest.mark.parametrize("role,method,extra", [
+    ("image", "generate_image", {}), ("object_3d", "generate_3d", {"subject": "object"}),
+    ("image_to_3d", "generate_3d", {"subject": "living"}), ("animation", "animate_3d", {}),
 ])
-def test_all_visual_calls_own_admission_and_job_leases(visual_factory, tmp_path, role, method):
+def test_all_visual_calls_own_admission_and_job_leases(visual_factory, tmp_path, role, method,
+                                                       extra):
     mo, backend = visual_factory()
     output = tmp_path / "output"
 
@@ -140,7 +142,7 @@ def test_all_visual_calls_own_admission_and_job_leases(visual_factory, tmp_path,
         return output
 
     getattr(backend, method).side_effect = infer
-    assert getattr(mo, method)("input", output, seed=123) == output
+    assert getattr(mo, method)("input", output, seed=123, **extra) == output
     assert not mo._admission._active
     assert mo.capabilities()["capabilities"][role]["model_id"] is None
     mo.store.ensure.assert_not_called()
@@ -150,7 +152,7 @@ def test_all_visual_calls_own_admission_and_job_leases(visual_factory, tmp_path,
 def test_image_to_3d_dispatches_the_resolved_pipeline(visual_factory, tmp_path, pipeline_id):
     mo, backend = visual_factory(roles=("image_to_3d",),
                                  pipelines={"image_to_3d": pipeline_id})
-    mo.generate_3d(tmp_path / "input.png", tmp_path / "mesh.glb", seed=5)
+    mo.generate_3d(tmp_path / "input.png", tmp_path / "mesh.glb", seed=5, subject="living")
     backend.pipeline_availability.assert_called_with("image_to_3d", pipeline_id)
     _, kwargs = backend.generate_3d.call_args
     assert kwargs == {"seed": 5, "should_stop": None, "pipeline_id": pipeline_id}
@@ -243,7 +245,8 @@ def test_visual_stages_overlap_only_when_memory_fits(visual_factory, tmp_path, v
     try:
         assert entered.wait(3)
         try:
-            mo.generate_3d(tmp_path / "input.png", tmp_path / "mesh.glb", seed=1)
+            mo.generate_3d(tmp_path / "input.png", tmp_path / "mesh.glb", seed=1,
+                           subject="living")
             outcome.append("ran")
         except AdmissionError as error:
             outcome.append(error.code)
@@ -283,7 +286,7 @@ def test_service_visual_snapshot_never_probes_backend(visual_factory):
     runtime.state = "ready"
     try:
         states = runtime.visual_availability()
-        assert set(states) == {"image", "image_to_3d", "animate_3d"}
+        assert set(states) == {"image", "object_3d", "image_to_3d", "animate_3d"}
         assert all(state["cached_only"] and not state["warm"] for state in states.values())
         backend.pipeline_availability.assert_not_called()
     finally:

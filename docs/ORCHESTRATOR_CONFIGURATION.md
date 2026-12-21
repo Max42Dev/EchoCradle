@@ -55,7 +55,7 @@ text/speech eligibility gate.**
   "pipelines": {},
   "provisioning": {
     "startup_prefetch": true,
-    "priority": ["agentic", "tts", "stt", "image", "image_to_3d", "animation"]
+    "priority": ["agentic", "tts", "stt", "image", "object_3d", "image_to_3d", "animation"]
   },
   "storage": {"min_free_gib": 2.0, "evict_unselected": true}
 }
@@ -189,8 +189,14 @@ reclaimable bytes, without deleting selected assets or choosing smaller models.
 
 ## Limits
 
-Visual `image`, `image_to_3d`, `animation` resolve to cached visual workers (weights
-on disk), with CPU `placeholder-*` pipelines as fallbacks. Worker deployment metadata comes from
+Visual `image`, `object_3d` (objects: Dust), `image_to_3d` (living subjects) and
+`animation` resolve to cached visual workers (weights on disk), with CPU
+`placeholder-*` pipelines as fallbacks. A pipeline's `workload_limits.parallel_jobs`
+(default 1; Dust 5) is how many jobs of its role run at once on the one loaded
+instance; its peak VRAM covers all of them. The Dust deployment keys are
+`llama_server`, `dust_model` + `dust_model_sha256`, `dust_mmproj` +
+`dust_mmproj_sha256`, `dust_model_revision`, `sand3d_lib` and `sand3d_revision`
+(GGUF hashes are checked once per file version when the worker loads). Worker deployment metadata comes from
 `ECHOCRADLE_VISUAL_CONFIG`, the application's `visual.json`, or (development
 checkouts only) existing experiment `automatic.local.json` files; a missing file
 only warns. Protocol helpers/research workers do not provide automatic complete

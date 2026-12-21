@@ -5,7 +5,10 @@
         "game_vram_reserve_gib": 4.0,
         "game_ram_reserve_gib": 0.0,
         "vram_safety_margin_fraction": 0.1,
-        "residency": "staged"
+        "residency": "staged",
+        "vram_caps": {
+            "agentic": 10.0
+        }
     },
     "pipelines": {
         "agentic": "qwen4-35b-a3b-ud-q4kxl:cuda",
@@ -24,6 +27,7 @@
             "tts",
             "agentic",
             "image",
+            "object_3d",
             "image_to_3d",
             "animation"
         ]

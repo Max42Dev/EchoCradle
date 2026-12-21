@@ -84,6 +84,7 @@ def test_placeholder_pipelines_are_zero_vram_and_do_not_unload_text_host(
     sub_inventory = PipelineCatalog([
         inventory.get("granite-4.2-8b-q4km:cuda"),
         inventory.get(PLACEHOLDER_PIPELINES["image"]),
+        inventory.get(PLACEHOLDER_PIPELINES["object_3d"]),
         inventory.get(PLACEHOLDER_PIPELINES["image_to_3d"]),
         inventory.get(PLACEHOLDER_PIPELINES["animation"]),
     ])
@@ -129,7 +130,9 @@ def test_placeholder_pipelines_are_zero_vram_and_do_not_unload_text_host(
         mo.ensure_model("agentic")
         assert text_host.loaded_model_id == "granite-4.2-8b-q4km"
         out_img = mo.generate_image("Plasma Relic", tmp_path / "relic.png", seed=7)
-        out_glb = mo.generate_3d(out_img, tmp_path / "relic.glb", seed=7)
+        prop = mo.generate_3d(out_img, tmp_path / "prop.glb", seed=7, subject="object")
+        assert prop.is_file()
+        out_glb = mo.generate_3d(out_img, tmp_path / "relic.glb", seed=7, subject="living")
         out_anim = mo.animate_3d(out_glb, tmp_path / "relic_anim.glb", seed=7)
         assert out_anim.is_file()
         # Crucially, placeholder CPU visual generation must NEVER unload llama-server!

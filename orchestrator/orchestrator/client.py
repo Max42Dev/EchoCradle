@@ -527,7 +527,16 @@ class ServiceClient:
             for gpu in gpus
         )):
             raise _failure("PROTOCOL_ERROR", "Invalid GPU capabilities.")
+        entries = [kind for kind in kinds.values()
+                   if not (isinstance(kind, dict) and "subjects" in kind)]
         for kind in kinds.values():
+            # image_to_3d reports one entry per subject (object, living).
+            if isinstance(kind, dict) and "subjects" in kind:
+                subjects = kind["subjects"]
+                if not isinstance(subjects, dict) or set(subjects) != {"object", "living"}:
+                    raise _failure("PROTOCOL_ERROR", "Invalid modality capabilities.")
+                entries.extend(subjects.values())
+        for kind in entries:
             if not isinstance(kind, dict) or kind.get("state") not in (
                 "ready", "queued", "downloading", "installing", "failed", "disabled",
                 "unsupported", "unavailable",
@@ -980,12 +989,15 @@ class ServiceClient:
         )
 
     async def generate_3d(
-        self, image: bytes | VisualResult, *, seed: int, deadline_ms: int = 600_000,
-        priority: str = "blocking",
+        self, image: bytes | VisualResult, *, seed: int, subject: str,
+        deadline_ms: int = 600_000, priority: str = "blocking",
     ) -> VisualResult:
-        """Generate a static GLB from PNG bytes or a retained PNG artifact."""
+        """Generate a static GLB from PNG bytes or a retained PNG artifact.
+
+        ``subject`` is ``"object"`` (props, items, structures) or ``"living"``
+        (characters, creatures; only these can be animated)."""
         return await self._visual_async(
-            {"kind": "image_to_3d", "priority": priority, "seed": seed,
+            {"kind": "image_to_3d", "priority": priority, "seed": seed, "subject": subject,
              "deadline_ms": deadline_ms},
             image, "image/png",
         )

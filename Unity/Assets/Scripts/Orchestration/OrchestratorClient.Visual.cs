@@ -19,11 +19,15 @@ namespace EchoCradle.Orchestration
                 ["deadline_ms"] = deadlineMs }, null, null, token);
         }
 
-        public Task<OrchestratorVisualResult> Generate3DAsync(byte[] png, uint seed,
+        /// <summary>
+        /// A static GLB of the picture: an object, or a living subject (only these can be animated).
+        /// </summary>
+        public Task<OrchestratorVisualResult> Generate3DAsync(byte[] png, uint seed, OrchestratorSubject subject,
             int deadlineMs = 600000, CancellationToken token = default,
             OrchestratorPriority priority = OrchestratorPriority.Blocking) =>
             VisualAsync(new JObject { ["kind"] = "image_to_3d", ["priority"] = OrchestratorPriorities.Wire(priority),
-                ["seed"] = seed, ["deadline_ms"] = deadlineMs }, png, "image/png", token);
+                ["seed"] = seed, ["subject"] = OrchestratorSubjects.Wire(subject), ["deadline_ms"] = deadlineMs },
+                png, "image/png", token);
 
         public Task<OrchestratorVisualResult> Animate3DAsync(byte[] glb, uint seed,
             int deadlineMs = 600000, CancellationToken token = default,

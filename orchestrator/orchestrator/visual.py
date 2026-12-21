@@ -4,6 +4,8 @@ Stages ``image`` and ``animate_3d`` and the ``triposr:cuda`` reconstruction run
 the experiment 0110 workers. Further ``image_to_3d`` pipelines (TripoSG, TRELLIS)
 are packaged workers under ``visual_workers/`` described by ``RECONSTRUCTIONS``;
 adding a backend means adding a worker, a registry entry and its deployment keys.
+Stage ``object_3d`` (``image_to_3d`` jobs whose subject is an object) runs Dust 4B
+(``visual_dust``): a picture becomes a checked sand3d program, built in Blender.
 ``availability()`` returns per-pipeline ``{available: bool, reasons: list[str]}``.
 Configuration is trusted, server-owned automatic.local.json, not request data.
 """
@@ -19,6 +21,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -178,14 +181,18 @@ RECONSTRUCTIONS: dict[str, Reconstruction] = {spec.pipeline_id: spec for spec in
 )}
 TRIPOSR = "triposr:cuda"
 DREAMSHAPER = "dreamshaper-8:cuda"
+#: Dust 4B (Sandflow, CC BY-NC 4.0) as a locally made 4-bit GGUF, plus sand3d in Blender.
+DUST = "dust-research-v1-4b-q4km:cuda"
 VISUAL_PIPELINES: dict[str, tuple[str, ...]] = {
     "image": (DREAMSHAPER,),
+    "object_3d": (DUST,),
     "image_to_3d": (TRIPOSR, *RECONSTRUCTIONS),
     "animate_3d": ("unirig-retarget:cuda",),
 }
-#: Pipelines whose weights stay loaded in a long-lived worker (``resident.py``) between
-#: jobs. TripoSR (experiment 0110 worker) and the Blender animation chain stay per-job.
-RESIDENT_PIPELINES = frozenset({DREAMSHAPER, *RECONSTRUCTIONS})
+#: Pipelines whose weights stay loaded in a long-lived worker (``resident.py``; Dust:
+#: ``visual_dust.DustWorker``) between jobs. TripoSR (experiment 0110 worker) and the
+#: Blender animation chain stay per-job.
+RESIDENT_PIPELINES = frozenset({DREAMSHAPER, DUST, *RECONSTRUCTIONS})
 #: DreamShaper resident worker on the L4, 2026-11-29: 2.2 GiB VRAM resident (fp16
 #: UNet/VAE/CLIP + context), job peak 3.4 GiB (512 px, 35 steps); 1.6 GiB working set
 #: between jobs, load peak 2.3 GiB. VRAM figures are the measured values without extra
@@ -193,6 +200,14 @@ RESIDENT_PIPELINES = frozenset({DREAMSHAPER, *RECONSTRUCTIONS})
 #: margin here kept a picture from ever running beside a TripoSG mesh on a 23 GB card.
 DREAMSHAPER_PROFILE = {"peak_vram_gib": 3.4, "resident_vram_gib": 2.2,
                        "peak_ram_gib": 3.0, "resident_ram_gib": 1.8}
+#: Dust worker on the L4, 2026-12-21: llama-server with 5 slots x 8192 tokens, no mmap,
+#: no prompt cache: 5.18 GiB VRAM and 0.85 GB working set after load (llama.cpp
+#: allocates weights, KV and compute buffers at start); the Blender builder adds
+#: ~0.25 GB working set. Jobs of the role run ``parallel_jobs`` at once.
+DUST_PROFILE = {"peak_vram_gib": 5.2, "resident_vram_gib": 5.2,
+                "peak_ram_gib": 2.0, "resident_ram_gib": 1.2, "parallel_jobs": 5}
+#: Deployment keys of the Dust pipeline that name files (resolved like other paths).
+DUST_PATHS = ("llama_server", "dust_model", "dust_mmproj", "sand3d_lib")
 
 
 class VisualError(RuntimeError):
@@ -794,6 +809,8 @@ class VisualBackend:
         self._workers_lock = threading.Lock()
         self._config: dict[str, Any] = {}
         self._config_error = ""
+        #: (path, size, mtime) of GGUF files whose pinned SHA-256 matched (hashed once).
+        self._hashed: set[tuple[str, int, int]] = set()
         try:
             config_data = _json(self.config_path.read_bytes())
             if not isinstance(config_data, dict):
@@ -807,7 +824,7 @@ class VisualBackend:
             for key in ("python", "blender", "image_model", "tripo_model", "tripo_checkout",
                         "rig_checkout", "rig_checkpoint", "hf_home", "foreground_model",
                         "motion_checkout", "motion_models", "bvh_addon", "animation_spec",
-                        "three_d_python", *packaged):
+                        "three_d_python", *DUST_PATHS, *packaged):
                 value = self._config.get(key)
                 if isinstance(value, str) and value:
                     path = Path(value)
@@ -934,6 +951,77 @@ class VisualBackend:
             elif not _SHA.fullmatch(str(self._config.get(f"{key}_revision", ""))):
                 raise ValueError(f"Missing pinned revision: {key}")
 
+    def _dust(self, *, hashes: bool) -> None:
+        """Dust files, pins and sizes; ``hashes`` also checks the GGUF SHA-256 pins (once
+        per file version: 3.8 GB take seconds to hash, and each load would repeat it)."""
+        files = [self._path("blender"), self._path("llama_server"),
+                 *(WORKERS / name for name in ("launch.py", "sitecustomize.py", "resident.py",
+                                               "mesh_contract.py", "dust_program.py",
+                                               "dust_build.py")),
+                 self._path("sand3d_lib") / "sand3d" / "__init__.py"]
+        for path in files:
+            if not path.is_file() or path.stat().st_size == 0:
+                raise ValueError(f"Missing provisioned file: {path}")
+        for key in ("dust_model_revision", "sand3d_revision"):
+            if not _SHA.fullmatch(str(self._config.get(key, ""))):
+                raise ValueError(f"Missing pinned revision: {key}")
+        for key in ("dust_model", "dust_mmproj"):
+            path = self._path(key)
+            digest = self._config.get(f"{key}_sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError(f"Missing pinned hash: {key}_sha256")
+            if not path.is_file() or path.stat().st_size == 0:
+                raise ValueError(f"Missing provisioned file: {path}")
+            stat = path.stat()
+            version = (str(path), stat.st_size, stat.st_mtime_ns)
+            if hashes and version not in self._hashed:
+                sha = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(16 * 1024 * 1024), b""):
+                        sha.update(block)
+                if sha.hexdigest() != digest:
+                    raise ValueError(f"Model file differs from its pinned hash: {path.name}")
+                self._hashed.add(version)
+
+    def _open_dust(self, should_stop: Stop) -> Any:
+        """Start the Dust worker (model server + Blender builder) after the hash check."""
+        from .visual_dust import SLOT_CONTEXT, SLOTS, start_dust
+
+        try:
+            self._dust(hashes=True)
+        except (OSError, ValueError) as exc:
+            raise VisualError(f"Visual stage unavailable: {exc}") from exc
+        scratch = Path(tempfile.mkdtemp(prefix="echocradle-dust-")).resolve()
+        try:
+            # The stdlib-only process gate runs on this interpreter: Dust needs no
+            # worker virtual environment (model server and Blender are native).
+            env = self._environment(scratch, 0, python=Path(sys.executable), hf_home=scratch)
+            server = self._path("llama_server")
+            log_dir = None
+            debug_root = os.environ.get("ECHOCRADLE_VISUAL_DEBUG_DIR")
+            if debug_root:
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+                log_dir = Path(debug_root).resolve() / f"{stamp}-object_3d-dust"
+                log_dir.mkdir(parents=True, exist_ok=True)
+                env["PYTHONUNBUFFERED"] = "1"
+            return start_dust(
+                server=[str(server), "-m", str(self._path("dust_model")),
+                        "--mmproj", str(self._path("dust_mmproj")), "-ngl", "99",
+                        "-np", str(SLOTS), "-c", str(SLOTS * SLOT_CONTEXT),
+                        # Weights are copied to VRAM: no mmap pages, no prompt cache (each
+                        # picture is new), so RAM stays at the measured 0.85 GB.
+                        "--load-mode", "none", "--cache-ram", "0",
+                        "--jinja", "--no-webui", "--host", "127.0.0.1"],
+                builder=[str(self._path("blender")), "--background", "--factory-startup",
+                         "--python-exit-code", "1", "--python", str(WORKERS / "dust_build.py"),
+                         "--", "--workers", str(WORKERS),
+                         "--sand3d", str(self._path("sand3d_lib"))],
+                cwd=server.parent, env=env, scratch=scratch, log_dir=log_dir,
+                timeout=self._config.get("timeout_seconds", 600), should_stop=should_stop)
+        except BaseException:
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
+
     def _hub_weight(self, hub: TorchHub) -> Path:
         return self._path(f"{hub.key}_hub") / "hub" / "checkpoints" / hub.weight
 
@@ -954,6 +1042,9 @@ class VisualBackend:
             raise ValueError("timeout_seconds must be 1..1800 (whole stage budget)")
         if pipeline_id in RECONSTRUCTIONS:
             self._packaged(RECONSTRUCTIONS[pipeline_id], pins)
+            return
+        if stage == "object_3d":
+            self._dust(hashes=False)
             return
         files = [self._path("python"), WORKERS / "launch.py", WORKERS / "sitecustomize.py"]
         directories = [self._path("hf_home"), self._path("foreground_model")]
@@ -1105,6 +1196,18 @@ class VisualBackend:
         if pipeline_id not in RESIDENT_PIPELINES:
             raise VisualError(f"{pipeline_id} has no resident worker")
         self.close_worker(pipeline_id)
+        if pipeline_id == DUST:
+            try:
+                self._deployment(stage, pipeline_id)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise VisualError(f"Visual stage unavailable: {exc}") from exc
+            dust = self._open_dust(should_stop)
+            with self._workers_lock:
+                previous = self.workers.get(pipeline_id)
+                self.workers[pipeline_id] = dust
+            if previous is not None:
+                previous.kill()
+            return dust
         try:
             self._deployment(stage, pipeline_id)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -1271,13 +1374,37 @@ class VisualBackend:
 
     def generate_3d(self, image: Path, output: Path, *, seed: int, pipeline_id: str,
                     should_stop: Stop = None) -> Path:
-        """Reconstruct one object PNG with the pipeline selected for this host."""
+        """Reconstruct one PNG with the pipeline selected for this host (living subjects:
+        an image_to_3d reconstruction; objects: Dust, stage ``object_3d``)."""
         spec = RECONSTRUCTIONS.get(pipeline_id)
+        stage = "object_3d" if pipeline_id in VISUAL_PIPELINES["object_3d"] else "image_to_3d"
 
         def build(scratch: Path, run: Callable[..., None], call: Callable[..., Any]) -> Path:
             source = scratch / "input.png"
             source.write_bytes(_read_visual(Path(image), "image/png"))
             result = scratch / "mesh.glb"
+            if stage == "object_3d":
+                worker = self.workers.get(pipeline_id)
+                if worker is None or not worker.alive:
+                    raise VisualError("Dust worker is not loaded")
+                provenance = dict(
+                    backend="dust-sand3d", pipeline_id=pipeline_id,
+                    model_revision=self._config["dust_model_revision"],
+                    source_revision=self._config["sand3d_revision"], seed=seed,
+                    settings={"weights": "Q4_K_M", "slots": worker.slots, "decoding": "greedy",
+                              "texture": "material palette"})
+                report = worker.generate(
+                    source.read_bytes(), result, seed=seed, tmp=scratch, provenance=provenance,
+                    deadline=time.monotonic() + self._config.get("timeout_seconds", 600),
+                    should_stop=should_stop)
+                # Numbers only (tokens, timings, parts); kept with the debug scratch copy.
+                (scratch / "report.json").write_text(json.dumps(report), encoding="utf-8")
+                data = _read_visual(result, "model/gltf-binary")
+                try:
+                    mesh_contract.check_glb(data, pipeline_id=pipeline_id)
+                except mesh_contract.ContractError as exc:
+                    raise VisualError(f"Dust build broke the mesh contract: {exc}") from exc
+                return result
             if spec is None:
                 seeded = WORKERS / "seed_worker.py"
                 run([str(self._path("python")), str(seeded), str(seed),
@@ -1294,7 +1421,7 @@ class VisualBackend:
                 raise VisualError(f"Reconstruction broke the mesh contract: {exc}") from exc
             return result
 
-        return self._execute("image_to_3d", pipeline_id, output, seed, should_stop, build)
+        return self._execute(stage, pipeline_id, output, seed, should_stop, build)
 
     def animate_3d(self, mesh: Path, output: Path, *, seed: int, pipeline_id: str,
                    should_stop: Stop = None) -> Path:

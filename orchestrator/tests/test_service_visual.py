@@ -49,10 +49,11 @@ class FakeFacade:
         self.__dict__.update(vars(snapshot))
         self.visual = SimpleNamespace(availability=lambda: {
             kind: {"available": True, "reasons": []}
-            for kind in ("image", "image_to_3d", "animate_3d")
+            for kind in ("image", "object_3d", "image_to_3d", "animate_3d")
         })
         self.text = SimpleNamespace(loaded_model_id="offline")
         self.calls: list[tuple] = []
+        self.subjects: list[str] = []
         self.paths: list[Path] = []
         self.bad_output = False
         self.entered = threading.Event()
@@ -71,9 +72,10 @@ class FakeFacade:
         output.write_bytes(b"invalid" if self.bad_output else png())
 
     def generate_3d(
-        self, source: Path, output: Path, *, seed: int, should_stop: object,
+        self, source: Path, output: Path, *, seed: int, subject: str, should_stop: object,
         ticket: object = None,
     ) -> None:
+        self.subjects.append(subject)
         self.calls.append(("image_to_3d", source.read_bytes(), seed))
         self.paths.extend([source, output])
         output.write_bytes(glb())
@@ -125,6 +127,8 @@ def test_visual_required_fields_and_limits(kind: str) -> None:
     data = {"kind": kind, "priority": "blocking", "seed": 2**32 - 1}
     data.update({"text": "portrait"} if kind == "image" else
                 {"input_artifact_id": str(uuid4())})
+    if kind == "image_to_3d":
+        data["subject"] = "object"
     assert JobSpec.parse(data).deadline_ms == 600_000
     assert JobSpec.parse({**data, "deadline_ms": 3_600_000}).seed == 2**32 - 1
     for key in ("seed", "text" if kind == "image" else "input_artifact_id"):
@@ -163,7 +167,8 @@ def test_chaining_reuse_idempotency_integrity_and_deleted_input() -> None:
             assert first.result["sha256"] == hashlib.sha256(png()).hexdigest()
             image_id = first.result["artifact_id"]
             second = service.submit(JobSpec.parse({
-                "kind": "image_to_3d", "priority": "interactive", "input_artifact_id": image_id, "seed": 8,
+                "kind": "image_to_3d", "subject": "living", "priority": "interactive",
+                "input_artifact_id": image_id, "seed": 8,
             }))
             reused = service.submit(second.spec)
             assert image_id in service.artifacts
@@ -248,7 +253,8 @@ def test_bad_output_and_wrong_input_mime() -> None:
         pcm = service.publish(b"\0\0", 16000)
         try:
             with pytest.raises(ServiceError, match="media type"):
-                service.submit(JobSpec.parse({"kind": "image_to_3d", "priority": "interactive", "seed": 1,
+                service.submit(JobSpec.parse({"kind": "image_to_3d", "subject": "living",
+                                              "priority": "interactive", "seed": 1,
                                                "input_artifact_id": pcm["artifact_id"]}))
             assert pcm["artifact_id"] in service.artifacts
             job = service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
@@ -267,7 +273,8 @@ def test_input_copies_share_aggregate_quota_and_queued_cancel_releases() -> None
     service = runtime()
     try:
         artifact = service.publish_visual(png(), "image/png")
-        spec = JobSpec.parse({"kind": "image_to_3d", "priority": "interactive", "seed": 1,
+        spec = JobSpec.parse({"kind": "image_to_3d", "subject": "living",
+                              "priority": "interactive", "seed": 1,
                               "input_artifact_id": artifact["artifact_id"]})
         job = service.submit(spec)
         service.artifact_bytes = ARTIFACT_LIMIT - len(png())
@@ -469,8 +476,10 @@ def test_backend_availability_diagnostics_and_exceptions() -> None:
         }}
         kinds = service.capabilities()["kinds"]
         assert kinds["image"]["state"] == "queued"
-        assert kinds["image_to_3d"]["state"] == "failed"
-        assert kinds["image_to_3d"]["error"]["code"] == "INSUFFICIENT_DISK_SPACE"
+        living = kinds["image_to_3d"]["subjects"]["living"]
+        assert living["state"] == "failed"
+        assert living["error"]["code"] == "INSUFFICIENT_DISK_SPACE"
+        assert kinds["image_to_3d"]["subjects"]["object"]["state"] == "unsupported"
         assert kinds["animate_3d"]["state"] == "unsupported"
         assert kinds["text"]["state"] == "ready"
     finally:
@@ -514,7 +523,8 @@ def test_startup_inspection_is_off_loop_and_requests_use_cached_checks(
             for _ in range(3):
                 kinds = service.capabilities()["kinds"]
                 assert kinds["image"]["state"] == "ready"
-                assert kinds["image_to_3d"]["state"] == "ready"
+                for subject in ("object", "living"):
+                    assert kinds["image_to_3d"]["subjects"][subject]["state"] == "ready"
                 assert kinds["animate_3d"]["state"] == "ready"
                 service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
             await service.idle(2)
@@ -597,7 +607,8 @@ def test_waiting_dependent_retains_input_until_native_completion() -> None:
         facade.block = True
         image = service.submit(JobSpec.parse({"kind": "image", "priority": "interactive", "text": "x", "seed": 1}))
         artifact = service.publish_visual(png(), "image/png")
-        mesh = service.submit(JobSpec.parse({"kind": "image_to_3d", "priority": "interactive", "seed": 2,
+        mesh = service.submit(JobSpec.parse({"kind": "image_to_3d", "subject": "living",
+                                             "priority": "interactive", "seed": 2,
                                             "input_artifact_id": artifact["artifact_id"],
                                             "depends_on": [image.id]}))
         service.start_scheduler()

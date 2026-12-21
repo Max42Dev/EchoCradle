@@ -18,7 +18,8 @@ from .provisioning import AssetAdapter, ProgressReporter
 from . import visual
 from .visual import VisualBackend, VisualError
 
-VISUAL_STAGES = {"image": "image", "image_to_3d": "image_to_3d", "animation": "animate_3d"}
+VISUAL_STAGES = {"image": "image", "object_3d": "object_3d", "image_to_3d": "image_to_3d",
+                 "animation": "animate_3d"}
 # Role -> every real pipeline for that role (image_to_3d has several backends).
 VISUAL_PIPELINES: dict[str, tuple[str, ...]] = {
     role: visual.VISUAL_PIPELINES[stage] for role, stage in VISUAL_STAGES.items()
@@ -113,7 +114,7 @@ class VisualHost:
         self._lock = threading.Lock()
 
     @property
-    def worker(self) -> visual.ResidentWorker | None:
+    def worker(self) -> Any:
         return self.backend.workers.get(self.pipeline_id) if self.resident else None
 
     @property
@@ -157,7 +158,9 @@ class VisualHost:
     def resident_status(self) -> dict[str, Any]:
         """Measured figures of the loaded worker (self-reported after load and each job)."""
         worker = self.worker
-        if not isinstance(worker, visual.ResidentWorker):
+        from .visual_dust import DustWorker
+
+        if not isinstance(worker, (visual.ResidentWorker, DustWorker)):
             worker = None
         return {"resident": self.resident, "loaded": self.loaded_model_id is not None,
                 "loads": self.loads,

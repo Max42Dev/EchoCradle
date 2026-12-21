@@ -171,6 +171,11 @@ class RuntimeAdmission:
 
     # -- internals (hold the condition) ---------------------------------------
 
+    def parallel(self, role: str) -> int:
+        """Jobs ``role`` may run at once (its pipeline's ``parallel_jobs``)."""
+        pipeline = self.resolved.selections.get(role)
+        return pipeline.parallel_jobs if pipeline is not None else 1
+
     def _unload(self, role: str, *, force: bool = False) -> None:
         if role in self._active and not force:
             raise AdmissionError(role, code="CONCURRENCY_NOT_SUPPORTED")
@@ -464,7 +469,9 @@ class RuntimeAdmission:
         ``reserve``: roles whose workspace must stay free while they are resident.
         ``protected``: roles never evicted for this job. ``keep``: roles evicted only
         after all others (queued work needs them). ``exclusive`` refuses a role that
-        is already running a job (one model instance never runs two jobs at once).
+        already runs as many jobs as its pipeline's ``parallel_jobs`` (default 1: one
+        model instance never runs two jobs at once). Jobs after the first of a parallel
+        role share its workspace reservation (the pipeline's peak covers every slot).
         Raises ``AdmissionError``.
         """
         if role not in self.hosts or role not in self.resolved.selections:
@@ -473,7 +480,7 @@ class RuntimeAdmission:
         with self._condition:
             if self._stopping:
                 raise AdmissionError(role, code="ORCHESTRATOR_STOPPED")
-            if exclusive and role in self._active:
+            if exclusive and self._active.get(role, 0) >= self.parallel(role):
                 raise AdmissionError(role, code="MODEL_BUSY", resource="instance")
             self._forget_dead(role)
             if preload:
@@ -492,11 +499,20 @@ class RuntimeAdmission:
 
     @contextmanager
     def use(self, ticket: Ticket) -> Iterator[Any]:
-        """Run one admitted job: load if needed, hold the lane and the job lease."""
+        """Run one admitted job: load if needed, hold the lane and the job lease.
+
+        A parallel role (``parallel_jobs`` > 1) holds its lane only while loading, so
+        its admitted jobs run side by side on the one loaded host."""
         if ticket.admission is not self or ticket.released:
             raise AdmissionError(ticket.role, code="INVALID_TICKET")
         role = ticket.role
         try:
+            if self.parallel(role) > 1:
+                with self._lanes[role]:
+                    self._ensure_loaded(ticket)
+                with self.storage.lease(self.resolved.selections[role].asset_ids, kind="job"):
+                    yield self.hosts[role]
+                return
             with self._lanes[role]:
                 self._ensure_loaded(ticket)
                 with self.storage.lease(self.resolved.selections[role].asset_ids, kind="job"):

@@ -18,9 +18,10 @@ def image(ref: str, seed: int = 1, priority: str = "blocking", **extra) -> dict:
             "seed": seed, **extra}
 
 
-def mesh(ref: str, source: str, seed: int = 1, priority: str = "blocking", **extra) -> dict:
+def mesh(ref: str, source: str, seed: int = 1, priority: str = "blocking",
+         subject: str = "living", **extra) -> dict:
     return {"ref": ref, "kind": "image_to_3d", "priority": priority, "seed": seed,
-            "input_job": source, **extra}
+            "subject": subject, "input_job": source, **extra}
 
 
 @pytest.mark.parametrize("jobs,message", [
@@ -51,7 +52,7 @@ def test_single_jobs_need_priority_and_take_only_job_ids():
     with pytest.raises(ServiceError):
         JobSpec.parse({"kind": "text", "priority": "interactive", "text": "x", "ref": "a"})
     identifier = str(uuid4())
-    spec = JobSpec.parse({"kind": "image_to_3d", "priority": "background", "seed": 1,
+    spec = JobSpec.parse({"kind": "image_to_3d", "subject": "living", "priority": "background", "seed": 1,
                           "input_job": identifier})
     assert spec.input_job == identifier and spec.priority == "background"
 
@@ -154,7 +155,7 @@ def test_dependencies_on_existing_jobs_and_already_failed_dependencies():
                                                   "text": "x", "seed": 3}))
             await service.idle(2)
             # A finished image can feed a later job by ID; its output is copied now.
-            later = service.submit(JobSpec.parse({"kind": "image_to_3d",
+            later = service.submit(JobSpec.parse({"kind": "image_to_3d", "subject": "living",
                                                   "priority": "background", "seed": 3,
                                                   "input_job": first.id}))
             assert later.input_visual == png()
@@ -165,8 +166,9 @@ def test_dependencies_on_existing_jobs_and_already_failed_dependencies():
                                                    "text": "y", "seed": 4}))
             service.cancel_job(failed)
             with pytest.raises(ServiceError) as caught:
-                service.submit(JobSpec.parse({"kind": "image_to_3d", "priority": "blocking",
-                                              "seed": 4, "input_job": failed.id}))
+                service.submit(JobSpec.parse({"kind": "image_to_3d", "subject": "living",
+                                              "priority": "blocking", "seed": 4,
+                                              "input_job": failed.id}))
             assert caught.value.code == "DEPENDENCY_FAILED"
             with pytest.raises(ServiceError) as caught:
                 service.submit(JobSpec.parse({"kind": "animate_3d", "priority": "blocking",

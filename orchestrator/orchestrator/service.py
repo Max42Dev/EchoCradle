@@ -43,7 +43,7 @@ from uuid import uuid4
 
 from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
-from orchestrator.config import ConfigurationError, OrchestratorConfig
+from orchestrator.config import PARALLEL_JOBS_LIMIT, ConfigurationError, OrchestratorConfig
 from orchestrator.hosts.text import ContextLimitError, ImageInputError
 from orchestrator.images import (IMAGE_MEDIA_TYPES, IMAGES_BYTES_LIMIT, ImageError,
                                  inspect_image, text_only, tool_images)
@@ -63,7 +63,11 @@ log = logging.getLogger(__name__)
 #: Wire job kind -> admission role (one executor and one model instance per role).
 KIND_ROLES = {"text": "agentic", "tts": "tts", "stt": "stt", "image": "image",
               "image_to_3d": "image_to_3d", "animate_3d": "animation"}
-ROLES = tuple(KIND_ROLES.values())
+#: ``image_to_3d`` subject -> admission role (objects: Dust; living: the reconstruction).
+SUBJECT_ROLES = {"object": "object_3d", "living": "image_to_3d"}
+ROLES = (*KIND_ROLES.values(), "object_3d")
+#: Role -> the key of its capabilities/diagnostics entry (text jobs use the kind name).
+ROLE_KEYS = {"agentic": "text", "animation": "animate_3d"}
 QUEUED_PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources"})
 ACTIVE_LIMIT = 64
 RETAINED_LIMIT = 256
@@ -322,7 +326,14 @@ class _Job:
 
     @property
     def role(self) -> str:
+        if self.spec.kind == "image_to_3d":
+            return SUBJECT_ROLES[self.spec.subject or "living"]
         return KIND_ROLES[self.spec.kind]
+
+    @property
+    def key(self) -> str:
+        """Its capabilities/diagnostics key (``object_3d`` for object models)."""
+        return ROLE_KEYS.get(self.role, self.role)
 
     def should_stop(self) -> bool:
         return self.cancel.is_set() or time.monotonic() >= self.deadline
@@ -511,10 +522,13 @@ class _Runtime:
         self.facade: Any = None
         self.model_store: ModelStore | None = None
         self.store_lock = store_lock
-        # One executor per role: one model instance never runs two jobs at once,
+        # One executor per role: one model instance never runs two jobs at once
+        # (object_3d: up to its pipeline's parallel_jobs, which the scheduler enforces),
         # different roles may overlap whenever admission says they fit.
         self.executors = {
-            name: concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
+            name: concurrent.futures.ThreadPoolExecutor(
+                max_workers=PARALLEL_JOBS_LIMIT if name == "object_3d" else 1,
+                thread_name_prefix=name)
             for name in (*ROLES, "control")
         }
         self.scheduler: Scheduler | None = None
@@ -635,8 +649,14 @@ class _Runtime:
                                            dict(entry.wait) if entry.wait else None),
                 warm=self._warm,
                 preempt=self._preempt,
+                parallel=self._parallel,
             )
         return self.scheduler
+
+    def _parallel(self, role: str) -> int:
+        """Jobs of ``role`` that run at once (its selected pipeline's ``parallel_jobs``)."""
+        pipeline = self.facade.resolved.selections.get(role) if self.facade else None
+        return pipeline.parallel_jobs if pipeline is not None else 1
 
     def start_scheduler(self) -> Scheduler:
         """Start admitting queued jobs (after startup; requires the event loop)."""
@@ -665,8 +685,8 @@ class _Runtime:
             self._request_provisioning_stop()
         diagnostics = {"probe": self.facade.report.to_dict(), "planned": {}, "actual": {}}
         for capability, pipeline in self.facade.resolved.selections.items():
-            kind = {"agentic": "text", "animation": "animate_3d"}.get(capability, capability)
-            diagnostics["planned"][kind] = {"pipeline_id": pipeline.id}
+            diagnostics["planned"][ROLE_KEYS.get(capability, capability)] = {
+                "pipeline_id": pipeline.id}
         return diagnostics
 
     def _set_diagnostics(self, diagnostics: dict[str, Any]) -> None:
@@ -753,12 +773,13 @@ class _Runtime:
         snapshot = public_snapshot(snapshot)
         states = snapshot.get("capabilities", {})
         kinds: dict[str, Any] = {}
-        for kind in ("text", "tts", "stt", *VISUAL_KINDS):
-            capability = {"text": "agentic", "animate_3d": "animation"}.get(kind, kind)
+        for kind, capability in (("text", "agentic"), ("tts", "tts"), ("stt", "stt"),
+                                 ("image", "image"), ("object_3d", "object_3d"),
+                                 ("image_to_3d", "image_to_3d"), ("animate_3d", "animation")):
             diagnostic = states.get(capability, {})
             host = getattr(self.facade, kind, None) if self.state == "ready" else None
             loaded = bool(host is not None and getattr(host, "loaded_model_id", None))
-            if kind in VISUAL_KINDS:
+            if kind in (*VISUAL_KINDS, "object_3d"):
                 # The facade reports whether the visual host is loaded (a resident
                 # worker whose process lives); availability is checked by
                 # provisioning, never on this event loop.
@@ -774,6 +795,9 @@ class _Runtime:
                 **self.diagnostics["planned"].get(kind, {}),
                 **diagnostic, **self.diagnostics["actual"].get(kind, {}),
             }
+        # One job kind, two subjects: each reports the pipeline that makes it.
+        kinds["image_to_3d"] = {"subjects": {"living": kinds["image_to_3d"],
+                                             "object": kinds.pop("object_3d")}}
         return {
             "service_instance_id": self.instance_id, "protocol_version": PROTOCOL_VERSION,
             "state": self.state, "cached_only": False, "portfolio_revision": 1,
@@ -808,7 +832,11 @@ class _Runtime:
         }
 
     def visual_availability(self) -> dict[str, dict[str, Any]]:
-        return {kind: self.capabilities()["kinds"][kind] for kind in VISUAL_KINDS}
+        """Visual capability entries by role key (objects: ``object_3d``)."""
+        kinds = self.capabilities()["kinds"]
+        subjects = kinds["image_to_3d"]["subjects"]
+        return {"image": kinds["image"], "object_3d": subjects["object"],
+                "image_to_3d": subjects["living"], "animate_3d": kinds["animate_3d"]}
 
     def require_ready(self) -> None:
         if self.state != "ready":
@@ -831,8 +859,8 @@ class _Runtime:
         snapshot = {
             "v": PROTOCOL_VERSION, "protocol_version": PROTOCOL_VERSION,
             "service_instance_id": self.instance_id, **job.snapshot(),
-            "selected_model": self.diagnostics["actual"].get(job.spec.kind)
-            or self.diagnostics["planned"].get(job.spec.kind),
+            "selected_model": self.diagnostics["actual"].get(job.key)
+            or self.diagnostics["planned"].get(job.key),
         }
         snapshot.update(changes)
         encode(snapshot)
@@ -1003,6 +1031,8 @@ class _Runtime:
         """Validate one job against current state; nothing is registered or queued."""
         visual = spec.kind in VISUAL_KINDS
         capability = self.capabilities()["kinds"][spec.kind]
+        if spec.kind == "image_to_3d":
+            capability = capability["subjects"][spec.subject]
         if capability["state"] in ("unsupported", "disabled", "unavailable"):
             raise ServiceError("UNSUPPORTED_KIND", "Capability is not enabled.")
         if spec.image_parts() and capability.get("vision") is not True:
@@ -1028,6 +1058,8 @@ class _Runtime:
             source = self._reference(spec.input_job, refs)
             if source.spec.kind != INPUT_KINDS.get(spec.kind):
                 raise ServiceError("INVALID_SPEC", "input_job has the wrong kind for this job.")
+            if spec.kind == "animate_3d" and source.spec.subject != "living":
+                raise ServiceError("INVALID_SPEC", "Only a living subject's model can be animated.")
             input_job = source.id
             if input_job in depends_on:
                 raise ServiceError("INVALID_SPEC", "input_job is already a dependency.")
@@ -1415,10 +1447,13 @@ class _Runtime:
             else:
                 source = root / ("input.png" if spec.kind == "image_to_3d" else "input.glb")
                 source.write_bytes(job.input_visual or b"")
-                generate = (self.facade.generate_3d if spec.kind == "image_to_3d"
-                            else self.facade.animate_3d)
-                generate(source, output, seed=spec.seed, should_stop=job.should_stop,
-                         ticket=ticket)
+                if spec.kind == "image_to_3d":
+                    self.facade.generate_3d(source, output, seed=spec.seed,
+                                            subject=spec.subject, should_stop=job.should_stop,
+                                            ticket=ticket)
+                else:
+                    self.facade.animate_3d(source, output, seed=spec.seed,
+                                           should_stop=job.should_stop, ticket=ticket)
             if job.should_stop():
                 return b"", media_type
             # Bound the read, even if a native worker produced an oversized file.

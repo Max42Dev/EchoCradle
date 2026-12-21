@@ -379,7 +379,8 @@ def test_capabilities_report_a_loaded_visual_worker() -> None:
     try:
         kinds = service.capabilities()["kinds"]
         assert (kinds["image"]["loaded"], kinds["image"]["warm"]) == (True, True)
-        assert kinds["image_to_3d"]["loaded"] is False
+        assert kinds["image_to_3d"]["subjects"]["living"]["loaded"] is False
+        assert kinds["image_to_3d"]["subjects"]["object"]["loaded"] is False
     finally:
         dispose(service)
 

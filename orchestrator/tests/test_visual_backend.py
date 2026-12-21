@@ -1,6 +1,7 @@
 """Visual contracts with synthetic containers, fake workers and no model inference."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import runpy
@@ -99,6 +100,10 @@ class ForwardingResident:
         shutil.rmtree(self.scratch, ignore_errors=True)
 
 
+#: SHA-256 of the b"fixture" stand-in files.
+FIXTURE_DIGEST = hashlib.sha256(b"fixture").hexdigest()
+
+
 @pytest.fixture
 def resident(monkeypatch):
     """Patch resident worker start-up; returns every started stand-in in order."""
@@ -127,6 +132,11 @@ def backend(tmp_path, monkeypatch, resident):
         config[name] = name
     config.update({f"{key}_revision": revision for key in ("tripo", "rig", "motion")})
     config.update(timeout_seconds=60, texture_resolution=512)
+    # Dust (objects): model server, GGUF weights pinned by hash, sand3d in Blender.
+    config.update(llama_server="llama/llama-server.exe", dust_model="dust/model.gguf",
+                  dust_mmproj="dust/mmproj.gguf", sand3d_lib="sand3d_lib",
+                  dust_model_revision=revision, sand3d_revision=revision,
+                  dust_model_sha256=FIXTURE_DIGEST, dust_mmproj_sha256=FIXTURE_DIGEST)
     config_path = tmp_path / "automatic.local.json"
     config_path.write_text(json.dumps(config))
 
@@ -143,7 +153,9 @@ def backend(tmp_path, monkeypatch, resident):
                  "rig_checkout/models/Qwen3-0.6B/config.json", "bvh_addon/io_anim_bvh/__init__.py",
                  "foreground_model/u2netp.onnx", "tripo_model/config.yaml",
                  "tripo_model/model.ckpt", "motion_models/ViT-B-32.pt",
-                 "hf_home/hub/models--facebook--dino-vitb16/snapshots/rev/config.json"):
+                 "hf_home/hub/models--facebook--dino-vitb16/snapshots/rev/config.json",
+                 "llama/llama-server.exe", "dust/model.gguf", "dust/mmproj.gguf",
+                 "sand3d_lib/sand3d/__init__.py"):
         file(name)
     for name in ("model_index.json", "scheduler/scheduler_config.json", "tokenizer/vocab.json",
                  "tokenizer/merges.txt", "tokenizer/tokenizer_config.json", "unet/config.json",

@@ -9,7 +9,9 @@ namespace EchoCradle.Rpg
 {
     /// <summary>
     /// Submits a region's appearances as one orchestrator job graph: per appearance a
-    /// picture job (DreamShaper) and a 3D job that consumes it (<c>input_job</c>), at the
+    /// picture job (DreamShaper) and a 3D job that consumes it (<c>input_job</c>; objects
+    /// with subject <c>object</c>, characters and creatures with <c>living</c>, the only
+    /// models an <c>animate_3d</c> job accepts), at the
     /// generator's priority (blocking for a loading screen, background for nearby areas;
     /// <see cref="RaisePriorityAsync"/> raises unfinished graphs when the player starts waiting).
     /// The orchestrator keeps its models resident and decides what runs side by side; the game's chat/speech stay at interactive priority and go first.
@@ -43,6 +45,10 @@ namespace EchoCradle.Rpg
             _imagePipelineId = imagePipelineId ?? "";
             _priority = priority;
         }
+
+        /// <summary>Objects are static props; characters and creatures are living subjects.</summary>
+        public static OrchestratorSubject SubjectOf(AppearanceKind kind) =>
+            kind == AppearanceKind.Object ? OrchestratorSubject.Object : OrchestratorSubject.Living;
 
         private sealed class Pending
         {
@@ -109,7 +115,8 @@ namespace EchoCradle.Rpg
                     }));
                     graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", priority, new JObject
                     {
-                        ["seed"] = job.Seed, ["deadline_ms"] = MeshDeadlineMs
+                        ["seed"] = job.Seed, ["deadline_ms"] = MeshDeadlineMs,
+                        ["subject"] = OrchestratorSubjects.Wire(SubjectOf(job.Request.Kind))
                     }, inputJob: item.ImageRef));
                     if (!job.Animate) continue;
                     item.AnimationRef = "asset" + i + "-animation";

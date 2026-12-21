@@ -38,6 +38,16 @@ namespace EchoCradle.Tests
         // ---------------- keys, seeds, prompts ----------------
 
         [Test]
+        public void Subjects_SendObjectsToTheObjectPipeline_AndCharactersAndCreaturesAsLiving()
+        {
+            Assert.That(OrchestratorSceneAssetGenerator.SubjectOf(AppearanceKind.Object), Is.EqualTo(OrchestratorSubject.Object));
+            Assert.That(OrchestratorSceneAssetGenerator.SubjectOf(AppearanceKind.Character), Is.EqualTo(OrchestratorSubject.Living));
+            Assert.That(OrchestratorSceneAssetGenerator.SubjectOf(AppearanceKind.Creature), Is.EqualTo(OrchestratorSubject.Living));
+            Assert.That(SceneAssetLibrary.ObjectMeshPipelines, Does.Contain("dust-research-v1-4b-q4km:cuda"));
+            Assert.That(SceneAssetLibrary.LivingMeshPipelines, Does.Not.Contain("dust-research-v1-4b-q4km:cuda"));
+        }
+
+        [Test]
         public void Keys_And_Seeds_AreDeterministic_AndIgnoreUnstableFields()
         {
             var npc = new CharacterRecord { Id = "npc.1", Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith", Mood = "calm" };

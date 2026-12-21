@@ -121,7 +121,8 @@ def client_for(service: BatchService) -> ServiceClient:
 GRAPH = [
     BatchJob("chest", "image", "blocking", {"text": "wooden chest, white background",
                                              "seed": 5}),
-    BatchJob("chest-mesh", "image_to_3d", "blocking", {"seed": 5}, input_job="chest"),
+    BatchJob("chest-mesh", "image_to_3d", "blocking", {"seed": 5, "subject": "object"},
+             input_job="chest"),
 ]
 
 
@@ -134,7 +135,7 @@ def test_run_batch_reports_progress_and_verified_results_in_order():
                                poll_interval=0.01, timeout=30)
     assert service.body["jobs"][1] == {"ref": "chest-mesh", "kind": "image_to_3d",
                                        "priority": "blocking", "seed": 5,
-                                       "input_job": "chest"}
+                                       "subject": "object", "input_job": "chest"}
     assert [p.revision for p in progress] == [1, 2, 3]
     assert progress[0].jobs[1].phase == "waiting_dependency"
     assert progress[1].jobs[1].wait == {"reason": "model_busy"}

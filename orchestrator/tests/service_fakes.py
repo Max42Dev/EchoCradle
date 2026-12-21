@@ -45,10 +45,11 @@ def admitted(ticket: FakeTicket):
 
 def facade(**overrides: object) -> SimpleNamespace:
     states = {name: {"state": "ready", "loaded": False, "warm": False}
-              for name in ("agentic", "tts", "stt", "image", "image_to_3d", "animation")}
+              for name in ("agentic", "tts", "stt", "image", "object_3d", "image_to_3d",
+                           "animation")}
     return SimpleNamespace(
         **{ "config": OrchestratorConfig(),
-            "resolved": SimpleNamespace(to_dict=lambda: {"selections": {}}),
+            "resolved": SimpleNamespace(to_dict=lambda: {"selections": {}}, selections={}),
             "capabilities": lambda: {"capabilities": states, "provisioning": {}},
             "ensure_model": lambda modality: None,
             "request": lambda capability: nullcontext(),

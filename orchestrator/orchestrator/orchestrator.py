@@ -61,6 +61,10 @@ def _write_report(path: Path, payload: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+#: ``image_to_3d`` subject -> the role that makes it.
+SUBJECT_ROLES = {"object": "object_3d", "living": "image_to_3d"}
+
+
 class ModelOrchestrator:
     """Resolve once; background-provision assets, then admit fixed native hosts.
 
@@ -454,11 +458,13 @@ class ModelOrchestrator:
                                  negative_prompt=negative_prompt, should_stop=should_stop,
                                  ticket=ticket)
 
-    def generate_3d(self, image: Path, output: Path, *, seed: int,
+    def generate_3d(self, image: Path, output: Path, *, seed: int, subject: str,
                     should_stop: Callable[[], bool] | None = None,
                     ticket: Ticket | None = None) -> Path:
-        return self._visual_call("image_to_3d", "generate_3d", image, output, seed=seed,
-                                 should_stop=should_stop, ticket=ticket)
+        """A 3D model of the picture: ``subject`` ``"object"`` (role ``object_3d``, Dust)
+        or ``"living"`` (role ``image_to_3d``: a reconstruction the animation chain rigs)."""
+        return self._visual_call(SUBJECT_ROLES[subject], "generate_3d", image, output,
+                                 seed=seed, should_stop=should_stop, ticket=ticket)
 
     def animate_3d(self, mesh: Path, output: Path, *, seed: int,
                    should_stop: Callable[[], bool] | None = None,

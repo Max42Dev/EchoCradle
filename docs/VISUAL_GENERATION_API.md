@@ -28,8 +28,31 @@ no default stack currently passes. Its feature flag does not enable visual stage
 | Job kind | Input | Output |
 | --- | --- | --- |
 | `image` | `text`, required `seed`, optional `negative_prompt` | PNG |
-| `image_to_3d` | `input_artifact_id` (PNG), required `seed` | static GLB |
+| `image_to_3d` | `input_artifact_id` (PNG), required `seed`, required `subject` (`object` or `living`) | static GLB |
 | `animate_3d` | `input_artifact_id` (static GLB), required `seed` | rigged, textured GLB with the experiment's five animation clips |
+
+`subject` picks the 3D pipeline (role) and is required on every `image_to_3d` job:
+
+* `object` (props, items, furniture, structures): role `object_3d`, Dust 4B
+  (`dust-research-v1-4b-q4km:cuda`, a locally quantised Q4_K_M GGUF of Sandflow's
+  CC BY-NC 4.0 model). Dust writes a sand3d program from the picture; the program is
+  checked against a small whitelisted language (`visual_workers/dust_program.py`:
+  module-level `import` of `sand3d`, `math`, `random`, `numpy` only; no underscore
+  names, no attribute assignment, no classes, `with`, `while`, lambdas or
+  decorators; pure builtins only) and built in one background Blender
+  (`--factory-startup`, network guard) into the scene-mesh contract: parts joined
+  into one mesh, collapse-decimated to at most 30,000 triangles, material base
+  colours in one embedded palette PNG. The model server runs 5 parallel slots, so
+  the service runs up to 5 object jobs at once; more queue (`model_busy`) and start
+  as slots free up. Callers see ordinary jobs. Decoding is greedy (the model card's
+  setting): the same picture gives the same program, so a retry needs a new picture.
+* `living` (characters, creatures): role `image_to_3d`, the reconstruction
+  pipelines (TripoSG, TRELLIS, TripoSR). Only a `living` model may be the input of
+  an `animate_3d` job (`INVALID_SPEC` otherwise).
+
+`GET /v1/capabilities` reports `kinds.image_to_3d.subjects.object` and
+`kinds.image_to_3d.subjects.living`, each with its own `pipeline_id`, `state` and
+`loaded`.
 
 Visual jobs accept `deadline_ms` (1,000–3,600,000; default 600,000) and
 `idempotency_key`. They reject text-chat fields, sessions and socket streaming.
@@ -141,9 +164,9 @@ image request body is:
 {"kind":"image","text":"A full-body fantasy courier, plain background","seed":42,"deadline_ms":600000}
 ```
 
-Poll the returned job ID until terminal. Submit `image_to_3d` with its successful
-result's `artifact_id` as `input_artifact_id`; then submit `animate_3d` with the mesh
-artifact ID. GET the final artifact using the existing bearer-authenticated route.
+Poll the returned job ID until terminal. Submit `image_to_3d` (with its `subject`)
+with its successful result's `artifact_id` as `input_artifact_id`; then submit
+`animate_3d` with the (living) mesh artifact ID. GET the final artifact using the existing bearer-authenticated route.
 No paths, arbitrary scripts or model selections are accepted in these jobs.
 
 The server worker budget is `timeout_seconds` in the experiment config (default

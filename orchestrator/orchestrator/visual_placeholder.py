@@ -24,6 +24,7 @@ Stop = Callable[[], bool] | None
 
 PLACEHOLDER_PIPELINES = {
     "image": "placeholder-image:cpu",
+    "object_3d": "placeholder-object-box:cpu",
     "image_to_3d": "placeholder-box:cpu",
     "animation": "placeholder-motion:cpu",
 }

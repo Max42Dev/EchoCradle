@@ -54,7 +54,8 @@ namespace EchoCradle.Rpg
         private WorldRepository _repo;
         private OrchestratorClient _client;
         private string _imagePipelineId = "";
-        private string _meshPipelineId = "";
+        private string _objectMeshPipelineId = "";
+        private string _livingMeshPipelineId = "";
         private string _unavailableReason = "The local AI orchestrator is not running, so 3D models cannot be generated.";
         private string _animationPipelineId = "";
         private int _epoch;
@@ -78,7 +79,10 @@ namespace EchoCradle.Rpg
         public int ForegroundGenerationsStarted => GenerationsStarted - BackgroundGenerationsStarted;
         public int ImportsCompleted { get; private set; }
         public int DecodedTemplateCount => _templates.Count;
-        public string MeshPipelineId => _meshPipelineId;
+        /// <summary>The orchestrator's pipeline for object models (subject <c>object</c>).</summary>
+        public string ObjectMeshPipelineId => _objectMeshPipelineId;
+        /// <summary>The pipeline for characters and creatures (subject <c>living</c>).</summary>
+        public string LivingMeshPipelineId => _livingMeshPipelineId;
         public string AnimationPipelineId => _animationPipelineId;
 
         /// <summary>
@@ -100,31 +104,41 @@ namespace EchoCradle.Rpg
             _holder = holder.transform;
         }
 
-        /// <summary>Generation needs both visual stages on real (non-placeholder) pipelines.</summary>
+        /// <summary>
+        /// Generation needs the image stage and both 3D stages (objects; characters and
+        /// creatures) on real pipelines that emit scene meshes.
+        /// </summary>
         /// <param name="animationPipelineId">Rig + motion pipeline for characters; placeholder or empty = static characters.</param>
-        public void Configure(OrchestratorClient client, string imagePipelineId, string meshPipelineId,
-            string animationPipelineId = null)
+        public void Configure(OrchestratorClient client, string imagePipelineId, string objectMeshPipelineId,
+            string livingMeshPipelineId, string animationPipelineId = null)
         {
             _client = client;
             _imagePipelineId = imagePipelineId ?? "";
-            _meshPipelineId = meshPipelineId ?? "";
+            _objectMeshPipelineId = objectMeshPipelineId ?? "";
+            _livingMeshPipelineId = livingMeshPipelineId ?? "";
             _animationPipelineId = animationPipelineId ?? "";
             if (client == null)
                 _unavailableReason = "The local AI orchestrator is not running, so 3D models cannot be generated.";
-            else if (_imagePipelineId.Length == 0 || _meshPipelineId.Length == 0)
+            else if (_imagePipelineId.Length == 0 || _objectMeshPipelineId.Length == 0 || _livingMeshPipelineId.Length == 0)
                 _unavailableReason = "The orchestrator did not report image and 3D pipelines.";
-            else if (IsPlaceholder(_imagePipelineId) || IsPlaceholder(_meshPipelineId))
+            else if (IsPlaceholder(_imagePipelineId) || IsPlaceholder(_objectMeshPipelineId) || IsPlaceholder(_livingMeshPipelineId))
                 _unavailableReason = "The configured visual pipelines are placeholders (" + _imagePipelineId + ", " +
-                                     _meshPipelineId + "); real 3D models cannot be generated.";
-            else if (Array.IndexOf(ContractMeshPipelines, _meshPipelineId) < 0)
-                _unavailableReason = "The selected 3D pipeline " + _meshPipelineId +
-                                     " does not produce normalised scene meshes (needs " + string.Join(" or ", ContractMeshPipelines) + ").";
+                                     _objectMeshPipelineId + ", " + _livingMeshPipelineId + "); real 3D models cannot be generated.";
+            else if (Array.IndexOf(ObjectMeshPipelines, _objectMeshPipelineId) < 0)
+                _unavailableReason = "The selected object 3D pipeline " + _objectMeshPipelineId +
+                                     " does not produce scene meshes (needs " + string.Join(" or ", ObjectMeshPipelines) + ").";
+            else if (Array.IndexOf(LivingMeshPipelines, _livingMeshPipelineId) < 0)
+                _unavailableReason = "The selected character 3D pipeline " + _livingMeshPipelineId +
+                                     " does not produce normalised scene meshes (needs " + string.Join(" or ", LivingMeshPipelines) + ").";
             else _unavailableReason = "";
             if (_repo != null) CreatePreparer();
         }
 
-        /// <summary>Reconstruction pipelines that emit the echocradle-scene-mesh/1 contract (TripoSR does not).</summary>
-        public static readonly string[] ContractMeshPipelines = { "trellis-image-large:cuda", "triposg:cuda" };
+        /// <summary>Object pipelines that emit the echocradle-scene-mesh/1 contract.</summary>
+        public static readonly string[] ObjectMeshPipelines = { "dust-research-v1-4b-q4km:cuda" };
+
+        /// <summary>Reconstruction pipelines for living subjects that emit the contract (TripoSR does not).</summary>
+        public static readonly string[] LivingMeshPipelines = { "trellis-image-large:cuda", "triposg:cuda" };
 
         public static bool IsPlaceholder(string pipelineId) =>
             pipelineId != null && pipelineId.StartsWith("placeholder", StringComparison.OrdinalIgnoreCase);
