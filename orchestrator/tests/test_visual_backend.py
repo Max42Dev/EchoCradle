@@ -548,14 +548,57 @@ def test_independent_handoff_full_animation(backend, runner, tmp_path):
     mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9, pipeline_id=TRIPOSR)
     asset = backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
     validate_visual(asset.read_bytes(), "model/gltf-binary")
-    assert len(runner) == 11  # image, reconstruction, rig, prep, 5 motions, retarget, playback
+    assert len(runner) == 11  # image, reconstruction, 5 motions, rig, prep, retarget, playback
     commands = [args for args, _ in runner]
     assert any("seed_worker.py" in arg for arg in commands[1])
-    rig = commands[2]
+    # The clips come first: they do not depend on the rig, which may be sampled again.
+    assert all(any(a.endswith("motion_worker.py") for a in c) for c in commands[2:7])
+    rig = commands[7]
     assert rig[-2:] == ["--seed", "9"]
-    assert runner[2][1]["cwd"] == tmp_path / "rig_checkout"
+    assert runner[7][1]["cwd"] == tmp_path / "rig_checkout"
     assert image.is_file() and mesh.is_file()  # Reusable, never consumed/deleted.
     assert not list(tmp_path.glob(".visual-*"))
+
+
+def test_unmappable_skeleton_is_rigged_again_with_the_next_seed(backend, runner, monkeypatch,
+                                                                 tmp_path):
+    record = visual._run_process
+    retargets = []
+
+    def run(command, **kwargs):
+        if any(name.endswith("retarget_motion.py") for name in command):
+            retargets.append(command)
+            if len(retargets) == 1:
+                raise visual.WorkerExit(visual.SKELETON_EXIT)
+        record(command, **kwargs)
+
+    monkeypatch.setattr(visual, "_run_process", run)
+    image = backend.generate_image("human", tmp_path / "image.png", seed=9, pipeline_id=IMAGE)
+    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9, pipeline_id=TRIPOSR)
+    backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
+    seeds = [c[c.index("--seed") + 1] for c, _ in runner
+             if any(a.endswith("rig_worker.py") for a in c)]
+    assert seeds == ["9", "1009"] and len(retargets) == 2
+    assert (tmp_path / "animated.glb").is_file()
+
+
+@pytest.mark.parametrize("code", [1, visual.SKELETON_EXIT])
+def test_rig_retries_stop_at_other_failures_and_the_last_sample(backend, runner, monkeypatch,
+                                                                tmp_path, code):
+    record = visual._run_process
+
+    def run(command, **kwargs):
+        if any(name.endswith("retarget_motion.py") for name in command):
+            raise visual.WorkerExit(code)
+        record(command, **kwargs)
+
+    monkeypatch.setattr(visual, "_run_process", run)
+    image = backend.generate_image("human", tmp_path / "image.png", seed=9, pipeline_id=IMAGE)
+    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9, pipeline_id=TRIPOSR)
+    with pytest.raises(VisualError, match=f"exit code {code}"):
+        backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
+    rigs = [c for c, _ in runner if any(a.endswith("rig_worker.py") for a in c)]
+    assert len(rigs) == (visual.RIG_ATTEMPTS if code == visual.SKELETON_EXIT else 1)
 
 
 def test_inputs_validated_before_native_import(backend, runner, tmp_path):

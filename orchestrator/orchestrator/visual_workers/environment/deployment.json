@@ -5,7 +5,7 @@
     "hf_home": "{models}/hf-dependencies",
     "foreground_model": "{models}/u2netp-character",
     "reference_attempts": 2,
-    "timeout_seconds": 600,
+    "timeout_seconds": 1500,
     "texture_resolution": 1024,
     "debug_capture": true,
     "image_model": "{models}/dreamshaper-character",

@@ -249,20 +249,25 @@ player triggered now) > `blocking` (work a loading screen waits for) >
 earlier `ref`s inside a batch) and may take `input_job` instead of
 `input_artifact_id`: the output artifact of that job becomes its input
 (`image` -> `image_to_3d` -> `animate_3d`), which is an implicit dependency.
-`deadline_ms` bounds the run time from the moment a job starts; waiting for
-dependencies or memory is unbounded server-side (callers cancel).
+`deadline_ms` bounds the run time from the moment the job's model is loaded; waiting for
+dependencies, memory or a model load is unbounded server-side (callers cancel).
 
 `orchestrator/scheduler.py` starts jobs, never knowing which models exist:
 
-* Ready jobs (dependencies succeeded) are considered by priority, then
-  submission order. Running jobs are never interrupted; no job is skipped or
-  dropped. One model instance runs one job at a time, or its pipeline's
+* Ready jobs (dependencies succeeded) are considered by priority, then longest
+  remaining chain first (critical path: the job's expected run time plus the longest
+  chain of queued jobs waiting on it; run times are learned per role from finished
+  jobs), then submission order. Long chains (picture, living 3D model, animation)
+  start early and short ones (picture, object) fill the gaps, so a batch finishes
+  sooner. Running jobs are never interrupted; no job is skipped or dropped. One model instance runs one job at a time, or its pipeline's
   `parallel_jobs` at once (Dust objects: 5 model slots); `model_busy` waits do not
   hold back other roles. Each role has its own executor, so different stages
   overlap whenever runtime admission says they fit. An `image_to_3d` job's
   `subject` picks its role: `object` -> `object_3d`, `living` -> `image_to_3d`.
-* A job that does not fit in memory holds back every later job (`queued_behind`),
-  so smaller jobs cannot starve it.
+* A job that does not fit in memory waits while later jobs of its priority that
+  fit run meanwhile. It holds back lower-priority jobs (`queued_behind`), and after
+  waiting `hold_after` (300 s) also later jobs of its own priority, so it cannot
+  starve. A model with a running job is never evicted.
 * Interactive models (LLM, TTS, STT) stay loaded during play: while resident,
   a `background` job must fit beside their workspace and never evicts them
   (exp. 0120: a Qwen4 reload after a 3D job cost 88-114 s plus a cold first

@@ -204,25 +204,65 @@ def test_running_job_is_never_preempted_and_interactive_waits_its_turn(rig):
     assert r.started() == ["mesh", "chat"]
 
 
-def test_blocked_job_holds_back_later_jobs_so_it_cannot_starve(rig):
+def test_a_job_short_of_memory_lets_later_jobs_that_fit_fill_the_gap(rig):
     r = rig({"image": 2, "image_to_3d": 12, "tts": 1}, total=13)
     r.submit("mesh-1", "image_to_3d")
-    r.submit("mesh-2-input", "image")       # fits beside mesh-1
+    r.submit("mesh-2-input", "image")       # 12 + 2 > 13: short of memory
     r.submit("other-mesh", "image_to_3d")    # same model: busy
-    r.submit("speech", "tts")                # would fit, but nothing passes a memory wait
-    assert r.started() == ["mesh-1"]
+    r.submit("speech", "tts")                # 12 + 1 fits: fills the gap
+    assert r.started() == ["mesh-1", "speech"]
     assert r.phase("mesh-2-input")[1]["reason"] == "resources"
-    assert r.phase("other-mesh") == ("waiting_resources",
-                                     {"reason": "queued_behind", "job": "mesh-2-input"})
+    assert r.phase("other-mesh") == ("waiting_resources", {"reason": "model_busy"})
+
+
+def test_a_job_short_of_memory_holds_back_lower_priorities(rig):
+    r = rig({"image": 2, "image_to_3d": 12, "tts": 1}, total=13)
+    r.submit("mesh", "image_to_3d")
+    r.scheduler.submit("picture", "image", "blocking")     # 12 + 2 > 13: short
+    r.scheduler.submit("speech", "tts", "background")      # would fit, but ranks lower
+    r.scheduler.pump()
+    assert r.started() == ["mesh"]
+    assert r.phase("picture")[1]["reason"] == "resources"
     assert r.phase("speech") == ("waiting_resources",
-                                 {"reason": "queued_behind", "job": "mesh-2-input"})
+                                 {"reason": "queued_behind", "job": "picture"})
+    r.finish("mesh")
+    assert r.started() == ["mesh", "picture", "speech"]
+
+
+def test_a_long_waiting_job_holds_back_its_own_priority_so_it_cannot_starve(rig):
+    r = rig({"image": 2, "image_to_3d": 12, "tts": 1}, total=13)
+    r.submit("mesh-1", "image_to_3d")
+    r.submit("picture", "image")
+    assert r.started() == ["mesh-1"]
+    r.clock[0] += r.scheduler.hold_after
+    r.submit("speech", "tts")                # would fit, but the picture waited too long
+    assert r.phase("speech") == ("waiting_resources",
+                                 {"reason": "queued_behind", "job": "picture"})
     r.finish("mesh-1")
-    assert r.started() == ["mesh-1", "mesh-2-input"]
-    assert r.phase("other-mesh")[1]["reason"] == "resources"
-    assert r.phase("speech") == ("waiting_resources",
-                                 {"reason": "queued_behind", "job": "other-mesh"})
-    r.finish("mesh-2-input")
-    assert r.started() == ["mesh-1", "mesh-2-input", "other-mesh", "speech"]
+    assert r.started() == ["mesh-1", "picture", "speech"]
+
+
+def test_longest_remaining_chain_runs_first(rig):
+    r = rig({"image": 1, "image_to_3d": 1, "animation": 1}, total=20)
+    # Learn run times: pictures 5 s, meshes 100 s, animations 300 s.
+    for role, seconds in (("image", 5), ("image_to_3d", 100), ("animation", 300)):
+        r.submit(f"learn-{role}", role)
+        r.clock[0] += seconds
+        r.finish(f"learn-{role}")
+    r.scheduler.submit("block", "image", "interactive")  # holds the picture model
+    r.scheduler.pump()
+    r.submit("object-picture", "image")
+    r.submit("object-mesh", "image_to_3d", deps=("object-picture",))
+    r.submit("living-picture", "image")
+    r.submit("living-mesh", "image_to_3d", deps=("living-picture",))
+    r.submit("living-motion", "animation", deps=("living-mesh",))
+    assert [k for k, _, _, _ in r.scheduler.snapshot()["queued"]] == [
+        "living-picture", "living-mesh", "living-motion", "object-picture", "object-mesh"]
+    r.finish("block")
+    assert r.started()[-1] == "living-picture"
+    r.finish("living-picture")
+    # The living mesh (100 + 300 s chain) starts before the object's picture (5 + 100 s).
+    assert r.started()[-2:] == ["living-mesh", "object-picture"]
 
 
 def test_interactive_models_are_reserved_against_background_work(rig):

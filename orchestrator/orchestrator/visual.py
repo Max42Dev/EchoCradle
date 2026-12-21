@@ -156,7 +156,10 @@ RECONSTRUCTIONS: dict[str, Reconstruction] = {spec.pipeline_id: spec for spec in
         # Resident worker, 2026-11-29: 4.8 GiB VRAM and 2.1 GiB working set between
         # jobs (TripoSG fp16 + BiRefNet + context); job peak 9.9 GiB VRAM sampled,
         # load peak working set 6.1 GiB.
-        support=(BIREFNET,), quality=2.0, peak_vram_gib=12.0, resident_vram_gib=4.8,
+        # Worker interpreter with scikit-image surface extraction (CPU; DISO ran on the
+        # GPU), 2026-12-21: whole-card peak 8.97 GiB over idle (nvidia-smi every 0.1 s,
+        # full job incl. CUDA context and BiRefNet); torch reserved 8.75 GiB.
+        support=(BIREFNET,), quality=2.0, peak_vram_gib=9.0, resident_vram_gib=4.8,
         peak_ram_gib=8.5, resident_ram_gib=2.2,
         label="TripoSG + BiRefNet, projected albedo",
     ),
@@ -208,12 +211,32 @@ DREAMSHAPER_PROFILE = {"peak_vram_gib": 3.4, "resident_vram_gib": 2.2,
 #: ~0.25 GB working set. Jobs of the role run ``parallel_jobs`` at once.
 DUST_PROFILE = {"peak_vram_gib": 5.2, "resident_vram_gib": 5.2,
                 "peak_ram_gib": 2.0, "resident_ram_gib": 1.2, "parallel_jobs": 5}
+#: Animation chain (bridge, SkinTokens rig, Blender prepare, MoMask clips, retarget),
+#: 2026-12-21: whole-card peak 4.35 GiB over idle during the rig step (nvidia-smi every
+#: 0.1 s); MoMask 1.1 GiB, Blender steps less. Per-job processes, nothing resident.
+#: RAM is the earlier provisional figure (unmeasured).
+ANIMATION_PROFILE = {"peak_vram_gib": 4.4, "peak_ram_gib": 6.0}
 #: Deployment keys of the Dust pipeline that name files (resolved like other paths).
 DUST_PATHS = ("llama_server", "dust_model", "dust_mmproj", "sand3d_lib")
 
 
 class VisualError(RuntimeError):
     """Deployment or worker failure (never a successful artifact)."""
+
+
+class WorkerExit(VisualError):
+    """A worker process that exited with a non-zero ``code``."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"Visual worker failed with exit code {code}")
+        self.code = code
+
+
+#: ``retarget_motion.py``'s exit code for a learned skeleton that is not a mappable
+#: humanoid; the animation step then rigs again with another seed.
+SKELETON_EXIT = 3
+#: Rig samples per animation job (each is a fresh SkinTokens run, ~2 min).
+RIG_ATTEMPTS = 3
 
 
 class VisualCancelled(VisualError):
@@ -570,7 +593,7 @@ def _run_worker(command: list[str], *, cwd: Path, env: dict[str, str],
                 pass
         _stop(should_stop)
         if process.returncode:
-            raise VisualError(f"Visual worker failed with exit code {process.returncode}")
+            raise WorkerExit(process.returncode)
     finally:
         try:
             if process.stdin is not None and not process.stdin.closed:
@@ -1438,21 +1461,8 @@ class VisualBackend:
             else:
                 source.write_bytes(data)
             py = str(self._path("python"))
-            rigged = scratch / "rigged.glb"
-            run([py, str(WORKERS / "rig_worker.py"), "--checkout",
-                 str(self._path("rig_checkout")), "--checkpoint", str(self._path("rig_checkpoint")),
-                 "--input", str(source), "--output", str(rigged), "--seed", str(seed)],
-                self._path("rig_checkout"))
-            _read_visual(rigged, "model/gltf-binary")
-            prepared = scratch / "prepared"
-            prepared.mkdir()
             spec = scratch / "spec.json"
             spec.write_text(json.dumps({"id": "visual", "height_m": 1.7}), encoding="utf-8")
-            run([*blender, str(WORKERS / "inspect_render.py"), "--", "--input", str(rigged),
-                 "--output", str(prepared), "--spec", str(spec), "--source-up", "triposr-z",
-                 "--texture-resolution", str(self._config.get("texture_resolution", 1024))])
-            character = prepared / "SK_visual.glb"
-            _read_visual(character, "model/gltf-binary")
             clips = self._clips()
             motions = []
             for index, clip in enumerate(clips):
@@ -1471,10 +1481,35 @@ class VisualBackend:
                 motions.append(dict(clip, bvh=str(bvh)))
             motion_set = scratch / "motion_set.json"
             motion_set.write_text(json.dumps(motions), encoding="utf-8")
-            run([*blender, str(WORKERS / "retarget_motion.py"), "--", "--character",
-                 str(character), "--motion-set", str(motion_set), "--asset-id", "visual",
-                 "--bvh-addon", str(self._path("bvh_addon")), "--output", str(scratch)])
-            result = scratch / "SK_visual.glb"
+            # SkinTokens samples its skeleton: a sample that is not a mappable humanoid
+            # (hips on the floor, a missing leg) is rigged again with the next seed.
+            for attempt in range(RIG_ATTEMPTS):
+                rig_seed = (seed + 1000 * attempt) % (2 ** 32)
+                directory = scratch / f"rig-{attempt}"
+                prepared = directory / "prepared"
+                prepared.mkdir(parents=True)
+                rigged = directory / "rigged.glb"
+                run([py, str(WORKERS / "rig_worker.py"), "--checkout",
+                     str(self._path("rig_checkout")),
+                     "--checkpoint", str(self._path("rig_checkpoint")),
+                     "--input", str(source), "--output", str(rigged), "--seed", str(rig_seed)],
+                    self._path("rig_checkout"))
+                _read_visual(rigged, "model/gltf-binary")
+                run([*blender, str(WORKERS / "inspect_render.py"), "--", "--input", str(rigged),
+                     "--output", str(prepared), "--spec", str(spec), "--source-up", "triposr-z",
+                     "--texture-resolution", str(self._config.get("texture_resolution", 1024))])
+                character = prepared / "SK_visual.glb"
+                _read_visual(character, "model/gltf-binary")
+                try:
+                    run([*blender, str(WORKERS / "retarget_motion.py"), "--", "--character",
+                         str(character), "--motion-set", str(motion_set), "--asset-id", "visual",
+                         "--bvh-addon", str(self._path("bvh_addon")), "--output", str(directory)])
+                except WorkerExit as error:
+                    if error.code != SKELETON_EXIT or attempt == RIG_ATTEMPTS - 1:
+                        raise
+                    continue
+                break
+            result = directory / "SK_visual.glb"
             data = _read_visual(result, "model/gltf-binary")
             self._validate_animation(_glb(data), [clip["id"] for clip in clips])
             report = scratch / "playback.json"

@@ -1,6 +1,8 @@
 """Conservative topology-based humanoid mapping and world-rest-delta BVH retarget.
 
-Reject unexpected topology rather than silently assign arbitrary bone names.
+Reject unexpected topology rather than silently assign arbitrary bone names. A
+skeleton that cannot be mapped (``SkeletonError``) exits with ``SKELETON_EXIT``, so the
+orchestrator can rig the character again with another seed; other failures exit 1.
 """
 from __future__ import annotations
 
@@ -8,6 +10,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
+
+#: Exit code for a learned skeleton that is not a mappable humanoid.
+SKELETON_EXIT = 3
+
+
+class SkeletonError(RuntimeError):
+    """The rig is not a humanoid this mapping accepts (another rig sample may be)."""
 
 
 def main() -> None:
@@ -34,7 +43,7 @@ def main() -> None:
     target.animation_data_clear()
     roots = [b for b in target.data.bones if b.parent is None]
     if len(roots) != 1:
-        raise RuntimeError("Expected one pelvis root bone")
+        raise SkeletonError("Expected one pelvis root bone")
     pelvis = roots[0]
     world = lambda b: target.matrix_world @ b.head_local
     upper, lower = body_branches(target, pelvis, world)
@@ -44,14 +53,22 @@ def main() -> None:
         result = [bone]
         for _ in range(count - 1):
             if len(result[-1].children) != 1:
-                raise RuntimeError("Ambiguous anatomical limb chain")
+                raise SkeletonError("Ambiguous anatomical limb chain")
             result.append(result[-1].children[0])
         return result
 
-    # Use body-local X after export, not source generic bone numbering.
+    def limb(bone: object, most: int) -> list:
+        """The unbranched chain from ``bone``, at most ``most`` bones."""
+        result = [bone]
+        while len(result) < most and len(result[-1].children) == 1:
+            result.append(result[-1].children[0])
+        return result
+
+    # Use body-local X after export, not source generic bone numbering. A leg without a
+    # toe bone maps thigh, shin and foot only.
     for leg in lower:
         side = "Left" if world(leg).x > world(pelvis).x else "Right"
-        for role, bone in zip(("UpLeg", "Leg", "Foot", "Toe"), chain(leg, 4)):
+        for role, bone in zip(("UpLeg", "Leg", "Foot", "Toe"), limb(leg, 4)):
             mapping[side + role] = bone.name
     # The fork (neck and shoulders) is Spine2; a short spine leaves Spine1 (or Spine) out.
     spine = upper
@@ -67,10 +84,13 @@ def main() -> None:
         mapping[role] = bone.name
     for shoulder in shoulders:
         side = "Left" if world(shoulder).x > world(fork).x else "Right"
-        for role, bone in zip(("Shoulder", "Arm", "ForeArm", "Hand"), chain(shoulder, 4)):
+        # Three bones are arm, forearm and hand (no shoulder bone); four add the shoulder.
+        bones = limb(shoulder, 4)
+        roles = ("Shoulder", "Arm", "ForeArm", "Hand")[4 - len(bones):]
+        for role, bone in zip(roles, bones):
             mapping[side + role] = bone.name
     if len(set(mapping.values())) != len(mapping):
-        raise RuntimeError("Anatomical mapping is not one-to-one")
+        raise SkeletonError("Anatomical mapping is not one-to-one")
     if (args.motion is None) == (args.motion_set is None):
         raise ValueError("Supply exactly one of --motion and --motion-set")
     for action in list(bpy.data.actions):
@@ -112,14 +132,14 @@ def body_branches(target: object, pelvis: object, world) -> tuple[list, list]:
     short unbranched chain, the spine may have two or more bones before the neck and
     shoulder fork, and extra branches grow (tails, coat tails, clothing). Returns the
     spine bones from the pelvis up to the fork (the fork last) and the first bone
-    (thigh) of the left and right leg. A leg is an unbranched chain of at least four
-    bones (thigh, shin, foot, toe) outside the spine that reaches the ground; per side
-    the lowest one is used. Everything else stays unmapped and follows its parent.
+    (thigh) of the left and right leg. A leg is an unbranched chain of at least three
+    bones (thigh, shin, foot, and a toe when the chain has four or more) outside the
+    spine that reaches the ground; per side the lowest one is used. Everything else stays unmapped and follows its parent.
     """
     bones = list(target.data.bones)
     height = max(world(b).z for b in bones) - min(world(b).z for b in bones)
     if height <= 0:
-        raise RuntimeError("Degenerate skeleton height")
+        raise SkeletonError("Degenerate skeleton height")
     tolerance = 0.02 * height
     origin = world(pelvis)
 
@@ -136,13 +156,13 @@ def body_branches(target: object, pelvis: object, world) -> tuple[list, list]:
     while len(hub.children) == 1:
         hub = hub.children[0]
     if not hub.children:
-        raise RuntimeError("Cannot find a spine above the pelvis")
+        raise SkeletonError("Cannot find a spine above the pelvis")
     spine = max(hub.children, key=lambda b: reach(b, max))
     if reach(spine, max) <= origin.z + 0.1 * height:
-        raise RuntimeError("Cannot find a spine above the pelvis")
+        raise SkeletonError("Cannot find a spine above the pelvis")
     spine_chain = run(spine)
     if len(spine_chain[-1].children) < 3:
-        raise RuntimeError("Expected upper spine with neck and two shoulder branches")
+        raise SkeletonError("Expected upper spine with neck and two shoulder branches")
     in_spine = {spine, *spine.children_recursive}
     side = lambda b: world(b).x - origin.x
     legs = []
@@ -150,15 +170,16 @@ def body_branches(target: object, pelvis: object, world) -> tuple[list, list]:
         if bone in in_spine or (bone.parent is not hub and len(bone.parent.children) == 1):
             continue  # Only chain starts: a child of the hub or of a branching bone.
         chain = run(bone)
-        if len(chain) < 4 or reach(bone, min) >= origin.z - 0.25 * height:
+        if len(chain) < 3 or reach(bone, min) >= origin.z - 0.25 * height:
             continue
-        thigh = chain[-4]  # The last four bones are thigh, shin, foot, toe.
+        # The last four bones are thigh, shin, foot, toe; three are thigh, shin, foot.
+        thigh = chain[-4] if len(chain) >= 4 else chain[0]
         if abs(side(thigh)) > tolerance:
             legs.append(thigh)
     left = [b for b in legs if side(b) > 0]
     right = [b for b in legs if side(b) < 0]
     if not left or not right:
-        raise RuntimeError("Cannot distinguish spine and two legs from rest positions")
+        raise SkeletonError("Cannot distinguish spine and two legs from rest positions")
     lowest = lambda group: min(group, key=lambda b: reach(b, min))
     return spine_chain, [lowest(left), lowest(right)]
 
@@ -167,10 +188,10 @@ def upper_branches(fork: object, world) -> tuple:
     """Neck and the two shoulders at the upper spine.
 
     The neck is the branch reaching highest (neck and head, or a head bone alone);
-    each side's shoulder is the branch with
-    at least four bones (shoulder, arm, forearm, hand) before it first branches (learned
-    fingers may branch below the hand). Extra branches (clothing or accessory bones)
-    stay unmapped.
+    each side's shoulder is the branch with at least three bones (arm, forearm, hand,
+    plus a shoulder bone when there are four) before it first branches (learned
+    fingers may branch below the hand) that stays on its side of the spine. Extra
+    branches (clothing, a held weapon crossing the body) stay unmapped.
     """
     def length(bone) -> int:
         count = 1
@@ -183,15 +204,26 @@ def upper_branches(fork: object, world) -> tuple:
         return max(world(b).z for b in [bone, *bone.children_recursive])
 
     if not fork.children:
-        raise RuntimeError("Expected upper spine with neck and two shoulder branches")
+        raise SkeletonError("Expected upper spine with neck and two shoulder branches")
     neck = max(fork.children, key=reach)
     if reach(neck) <= world(fork).z:
-        raise RuntimeError("Expected a neck and head chain")
-    arms = [b for b in fork.children if b != neck and length(b) >= 4]
+        raise SkeletonError("Expected a neck and head chain")
+    def bones(bone) -> list:
+        result = [bone]
+        while len(result[-1].children) == 1:
+            result.append(result[-1].children[0])
+        return result
+
+    def one_side(bone) -> bool:
+        # Bones within 2 cm of the spine's plane (a shoulder bone's root) count for no side.
+        offsets = [world(b).x - world(fork).x for b in bones(bone)]
+        return len({offset > 0 for offset in offsets if abs(offset) > 0.02}) == 1
+
+    arms = [b for b in fork.children if b != neck and length(b) >= 3 and one_side(b)]
     left = [b for b in arms if world(b).x > world(fork).x]
     right = [b for b in arms if world(b).x < world(fork).x]
     if not left or not right:
-        raise RuntimeError("Expected upper spine with neck and two shoulder branches")
+        raise SkeletonError("Expected upper spine with neck and two shoulder branches")
     # The arm reaching furthest sideways from the spine on each side.
     widest = lambda group: max(group, key=lambda b: max(
         abs(world(x).x - world(fork).x) for x in [b, *b.children_recursive]))
@@ -229,7 +261,7 @@ def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:
     target_height = max(world(b).z for b in target.data.bones) - min(
         world(b).z for b in target.data.bones)
     if source_height <= 0 or target_height <= 0:
-        raise RuntimeError("Degenerate retarget skeleton height")
+        raise SkeletonError("Degenerate retarget skeleton height")
     ratio = target_height / source_height
     scene.frame_set(start)
     initial_root = (source.matrix_world @ source.pose.bones["Hips"].matrix).translation.copy()
@@ -278,4 +310,8 @@ def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SkeletonError as error:
+        print(f"Unusable skeleton: {error}", file=sys.stderr)
+        sys.exit(SKELETON_EXIT)

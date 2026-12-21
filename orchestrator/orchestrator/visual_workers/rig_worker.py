@@ -4,7 +4,8 @@ Uses the library as its demo's command-line path does, without the demo file (wh
 imports the gradio web UI): load the TokenRig checkpoint, read the mesh through
 SkinTokens' own Blender helper (``bpy_server.py``, a loopback HTTP server in the
 worker interpreter), predict skeleton and skin, and transfer the skin onto the input
-mesh before export. Sampling settings are the demo's defaults; seeds are fixed.
+mesh before export. Sampling settings are the demo's defaults; seeds are fixed, and a
+malformed sample is retried with the next seed (``SAMPLE_ATTEMPTS``).
 Model output is tokens decoded into joints and weights, never executable. The
 checkout's patch (``environment/patches/SkinTokens.patch``) makes FlashAttention
 optional, so on Windows TokenRig uses PyTorch's built-in attention.
@@ -25,6 +26,9 @@ from pathlib import Path
 GENERATE = dict(max_length=2048, top_k=5, top_p=0.95, temperature=1.0,
                 repetition_penalty=2.0, num_return_sequences=1, num_beams=10, do_sample=True)
 HELPER_START_SECONDS = 60
+#: TokenRig samples its skeleton tokens; a sample can end mid-joint or without a skin
+#: (the library then raises or returns no asset). Retry with the next seed.
+SAMPLE_ATTEMPTS = 3
 
 
 def _start_helper(checkout: Path, address: str) -> subprocess.Popen:
@@ -66,7 +70,17 @@ def _helper_call(address: str, endpoint: str, payload: dict) -> object:
         Path(name).unlink(missing_ok=True)  # The helper deletes it once read.
 
 
-def rig(checkpoint: Path, source: Path, output: Path, address: str) -> None:
+def _seed(seed: int) -> None:
+    import numpy as np
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed % 2 ** 32)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
+def rig(checkpoint: Path, source: Path, output: Path, address: str, seed: int) -> None:
     import torch
     from src.data.dataset import DatasetConfig, RigDatasetModule
     from src.data.transform import Transform
@@ -93,9 +107,21 @@ def rig(checkpoint: Path, source: Path, output: Path, address: str) -> None:
     batch.pop("skeleton_tokens", None)
     batch.pop("skeleton_mask", None)
     batch["generate_kwargs"] = dict(GENERATE)
-    asset = model.predict_step(batch, skeleton_tokens=None, make_asset=True)["results"][0].asset
+    asset, failure = None, None
+    for attempt in range(SAMPLE_ATTEMPTS):
+        _seed(seed + attempt)
+        try:
+            result = model.predict_step(batch, skeleton_tokens=None, make_asset=True)
+            asset = result["results"][0].asset
+        except (ValueError, AssertionError, IndexError) as exc:  # A malformed sample.
+            failure = exc
+            continue
+        if asset is not None:
+            break
+        failure = RuntimeError("sample without a skin")
     if asset is None:
-        raise RuntimeError("TokenRig returned no rig")
+        raise RuntimeError(f"TokenRig gave no valid rig in {SAMPLE_ATTEMPTS} samples: "
+                           f"{type(failure).__name__}")
     output.parent.mkdir(parents=True, exist_ok=True)
     result = _helper_call(address, "transfer", dict(
         source_asset=asset, target_path=asset.path, export_path=str(output),
@@ -112,13 +138,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, required=True)
     args = parser.parse_args()
-    import numpy as np
-    import torch
-
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    torch.cuda.manual_seed_all(args.seed)
+    _seed(args.seed)
     checkout = args.checkout.resolve()
     paths = args.checkpoint.resolve(), args.input.resolve(), args.output.resolve()
     sys.path.insert(0, str(checkout))
@@ -127,7 +147,7 @@ def main() -> None:
 
     helper = _start_helper(checkout, BPY_SERVER)
     try:
-        rig(*paths, BPY_SERVER)
+        rig(*paths, BPY_SERVER, args.seed)
     finally:
         helper.kill()
         helper.wait(timeout=30)

@@ -360,8 +360,7 @@ def test_animation_bridges_normalised_character_before_rigging(packaged, runner,
     bridge = commands[0]
     assert any(arg.endswith("character_bridge.py") for arg in bridge)
     bridged = Path(bridge[bridge.index("--output") + 1])
-    rig = commands[1]
-    assert any(arg.endswith("rig_worker.py") for arg in rig)
+    rig = next(c for c in commands if any(a.endswith("rig_worker.py") for a in c))
     assert rig[rig.index("--input") + 1] == str(bridged)
     # The bridged mesh is Z-up like TripoSR, so the chain keeps its proven orientation.
     inspect = next(c for c in commands if any(a.endswith("inspect_render.py") for a in c))

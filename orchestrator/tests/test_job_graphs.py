@@ -206,6 +206,38 @@ def test_run_deadline_counts_from_start_not_from_submission():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("slow", ["load", "run"])
+def test_run_deadline_starts_once_the_model_is_loaded(slow):
+    async def run() -> None:
+        service = runtime()
+        service.loop = asyncio.get_running_loop()
+        if slow == "load":
+            service.facade.load_seconds = 1.5   # Longer than the run deadline.
+        else:
+            service.facade.block = True         # The run itself is too long.
+        batch = service.submit_batch(BatchSpec.parse({"jobs": [
+            image("picture", deadline_ms=1000)]}))
+        job = service.jobs[batch.job_ids[0]]
+        service.start_scheduler()
+        service.housekeeping = asyncio.create_task(service.reaper())
+        try:
+            for _ in range(60):
+                if job.state in ("succeeded", "failed"):
+                    break
+                await asyncio.sleep(0.1)
+            if slow == "load":
+                assert job.state == "succeeded"
+            else:
+                assert job.state == "failed" and job.error["code"] == "DEADLINE_EXCEEDED"
+        finally:
+            service.facade.release.set()
+            service.housekeeping.cancel()
+            await asyncio.gather(service.housekeeping, return_exceptions=True)
+            await finish(service)
+
+    asyncio.run(run())
+
+
 def test_batch_routes_submit_poll_and_cancel():
     async def run() -> None:
         app = create_app(ServiceConfig(port=8765), token="offline")

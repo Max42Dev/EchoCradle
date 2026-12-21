@@ -59,6 +59,7 @@ class FakeFacade:
         self.entered = threading.Event()
         self.release = threading.Event()
         self.block = False
+        self.load_seconds = 0.0
 
     def generate_image(
         self, text: str, output: Path, *, seed: int, negative_prompt: str,
@@ -66,6 +67,9 @@ class FakeFacade:
     ) -> None:
         self.calls.append(("image", text, seed, negative_prompt))
         self.paths.append(output)
+        time.sleep(self.load_seconds)  # A cold model load: not run time.
+        if getattr(ticket, "on_loaded", None) is not None:
+            ticket.on_loaded()
         self.entered.set()
         if self.block:
             self.release.wait(3)

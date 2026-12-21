@@ -43,9 +43,9 @@ def test_all_prior_text_and_speech_models_are_operational_choices() -> None:
     # Resident workers carry measured residency (L4, 2026-11-29); per-job workers none.
     ("dreamshaper-8:cuda", "image", 3.4, 3, 1.0, (2.2, 1.8)),
     ("triposr:cuda", "image_to_3d", 6, 4, 1.0, (0, None)),
-    ("triposg:cuda", "image_to_3d", 12, 8.5, 2.0, (4.8, 2.2)),
+    ("triposg:cuda", "image_to_3d", 9.0, 8.5, 2.0, (4.8, 2.2)),
     ("trellis-image-large:cuda", "image_to_3d", 19, 10, 3.0, (6.3, 2.8)),
-    ("unirig-retarget:cuda", "animation", 10, 6, 1.0, (0, None)),
+    ("unirig-retarget:cuda", "animation", 4.4, 6, 1.0, (0, None)),
 ])
 def test_visual_contract_visible_without_cached_deployment(
     tmp_path, monkeypatch, pipeline_id, role, vram, ram, quality, resident,

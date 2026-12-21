@@ -7,15 +7,22 @@ runtime admission decides whether a job's model fits beside what already runs.
 Policy (one pass of ``pump``, repeated whenever anything changes):
 
 * A job is *ready* when all its dependencies succeeded. Ready jobs are considered
-  highest priority first (interactive > blocking > background), then in submission
-  order. A running job is never interrupted and no job is ever dropped or skipped.
+  highest priority first (interactive > blocking > background), then longest remaining
+  chain first (critical path: the job's expected run time plus the longest chain of
+  queued jobs that wait on it), then in submission order. Expected run times are learned
+  per role from finished jobs (``default_seconds`` until a role has finished one). So
+  long chains (picture, 3D model, animation) start early and short ones fill the gaps,
+  which keeps the total time of a batch short. A running job is never interrupted and
+  no job is ever dropped or skipped.
 * One model instance runs one job at a time, or ``parallel(role)`` jobs for a role whose
   pipeline serves several at once (Dust's model slots): a ready job whose role is full
   waits (``model_busy``) without holding back other roles.
 * A job whose provisioning is unfinished waits (``provisioning``) without holding
   back others: it does not consume memory yet.
-* A job that does not fit in memory (``resources``) holds back every job after it
-  in the order (``queued_behind``), so smaller later jobs can never starve it.
+* Gaps are filled: a job that does not fit in memory (``resources``) waits, and any
+  later job of the same priority that fits may start meanwhile. It holds back every
+  lower-priority job (``queued_behind``), and once it has waited ``hold_after`` seconds
+  also every later job of its own priority, so it can never starve.
 * Interactive models (LLM, TTS, STT) stay loaded during play: while one is resident,
   a *background* job must fit beside its workspace and may never evict it (a reload
   costs the player minutes, exp. 0120). Only a *blocking* job (the player waits behind
@@ -77,10 +84,8 @@ class Entry:
     cancelled: bool = False
     #: A preemption of this running job's model load was accepted.
     preempted: bool = False
-
-    @property
-    def order(self) -> tuple[int, int]:
-        return -RANK[self.priority], self.seq
+    #: Clock value since which this ready job has lacked memory (None: not waiting).
+    short_since: float | None = None
 
 
 class Scheduler:
@@ -107,8 +112,12 @@ class Scheduler:
                  interactive_roles: Iterable[str] = INTERACTIVE_ROLES,
                  restore_delay: float = 5.0,
                  parallel: Callable[[str], int] = lambda role: 1,
+                 default_seconds: float = 60.0, hold_after: float = 300.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.roles = frozenset(roles)
+        self.default_seconds, self.hold_after = default_seconds, hold_after
+        #: role -> learned run time in seconds (moving average of finished jobs).
+        self._seconds: dict[str, float] = {}
         self._parallel = parallel
         self.interactive = frozenset(interactive_roles) & self.roles
         self._admit, self._prepare, self._start = admit, prepare, start
@@ -169,6 +178,10 @@ class Scheduler:
         """A started job returned; on failure every transitive dependent is withdrawn."""
         with self._lock:
             entry = self._running.pop(key, None)
+            if entry is not None and ok and entry.started_at is not None:
+                took = self._clock() - entry.started_at
+                known = self._seconds.get(entry.role)
+                self._seconds[entry.role] = took if known is None else (known + took) / 2
             if entry is not None and self._vacate(entry.role, key):
                 if entry.priority != "interactive":
                     self._last_preparation_end = self._clock()
@@ -194,7 +207,7 @@ class Scheduler:
             del self._running[key]
             self._vacate(entry.role, key)
             entry.phase, entry.wait = "queued", None
-            entry.started_at, entry.preempted = None, False
+            entry.started_at, entry.preempted, entry.short_since = None, False, None
             self._entries[key] = entry
             self.requeued.append(key)
             self._wake()
@@ -224,7 +237,7 @@ class Scheduler:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {"queued": [(e.key, e.role, e.priority, e.phase)
-                               for e in sorted(self._entries.values(), key=lambda e: e.order)],
+                               for e in self._ordered()],
                     "running": {role: sorted(keys) for role, keys in self._busy.items()},
                     "restore": list(self._restore), "requeued": list(self.requeued)}
 
@@ -332,12 +345,36 @@ class Scheduler:
             future.add_done_callback(lambda _: self.wake())
         return False
 
+    def _ordered(self) -> list[Entry]:
+        """(Lock held) Queued jobs by priority, then critical path, then submission."""
+        dependents: dict[str, list[Entry]] = {}
+        for entry in self._entries.values():
+            for key in entry.pending:
+                dependents.setdefault(key, []).append(entry)
+        chain: dict[str, float] = {}
+
+        def remaining(entry: Entry) -> float:
+            if entry.key not in chain:
+                chain[entry.key] = self._seconds.get(entry.role, self.default_seconds) + max(
+                    (remaining(other) for other in dependents.get(entry.key, ())), default=0.0)
+            return chain[entry.key]
+
+        return sorted(self._entries.values(),
+                      key=lambda e: (-RANK[e.priority], -remaining(e), e.seq))
+
+    def _holds(self, waiting: Entry, entry: Entry) -> bool:
+        """(Lock held) Does ``waiting`` (short of memory) hold back ``entry`` (later)?"""
+        if RANK[entry.priority] < RANK[waiting.priority]:
+            return True
+        return (waiting.short_since is not None
+                and self._clock() - waiting.short_since >= self.hold_after)
+
     def pump(self) -> None:
         """One scheduling pass (see module docstring for the policy)."""
         notes: list[Entry] = []
         with self._lock:
-            ordered = sorted(self._entries.values(), key=lambda e: e.order)
-        blocked: Entry | None = None
+            ordered = self._ordered()
+        short: list[Entry] = []
         interactive_short = False
         for entry in ordered:
             with self._lock:
@@ -349,9 +386,10 @@ class Scheduler:
                     self._set(entry, "waiting_dependency",
                               {"reason": "dependency", "jobs": sorted(entry.pending)}, notes)
                     continue
-                if blocked is not None:
+                holder = next((w for w in short if self._holds(w, entry)), None)
+                if holder is not None:
                     self._set(entry, "waiting_resources",
-                              {"reason": "queued_behind", "job": blocked.key}, notes)
+                              {"reason": "queued_behind", "job": holder.key}, notes)
                     continue
                 if self._full(entry.role):
                     self._set(entry, "waiting_resources", {"reason": "model_busy"}, notes)
@@ -381,7 +419,9 @@ class Scheduler:
                             "required_gib": error.required_gib,
                             "available_gib": error.available_gib,
                             "reserved_gib": error.reserved_gib}, notes)
-                    blocked = entry
+                        if entry.short_since is None:
+                            entry.short_since = self._clock()
+                    short.append(entry)
                     interactive_short = interactive_short or entry.priority == "interactive"
                     continue
                 if error.code in ("MODEL_BUSY", "ASSET_NOT_READY"):
@@ -402,7 +442,7 @@ class Scheduler:
                 del self._entries[entry.key]
                 self._running[entry.key] = entry
                 self._busy.setdefault(entry.role, set()).add(entry.key)
-                entry.started_at = self._clock()
+                entry.started_at, entry.short_since = self._clock(), None
                 self._restore = [r for r in self._restore if r != entry.role]
                 for role in ticket.evicted:
                     if role in self.interactive and role not in self._restore:

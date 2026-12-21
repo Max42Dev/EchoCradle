@@ -38,6 +38,9 @@ def ready_future() -> Future:
 @contextmanager
 def admitted(ticket: FakeTicket):
     try:
+        # Like RuntimeAdmission.use: the model is "loaded", then the job's clock starts.
+        if getattr(ticket, "on_loaded", None) is not None:
+            ticket.on_loaded()
         yield None
     finally:
         ticket.release()

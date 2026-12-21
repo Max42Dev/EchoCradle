@@ -294,7 +294,8 @@ class _Artifact:
 
 @dataclass
 class _Job:
-    """``deadline`` is infinite until the job starts; it then bounds the run time."""
+    """``deadline`` is infinite until the job's model is loaded; it then bounds the run
+    time (waiting for dependencies, memory or a model load is not run time)."""
 
     id: str
     spec: JobSpec
@@ -1706,7 +1707,7 @@ class _Runtime:
             self._finished(identifier, ok=False)
             return
         name = "visual" if job.spec.kind in VISUAL_KINDS else job.spec.kind
-        job.deadline = time.monotonic() + job.spec.deadline_ms / 1000
+        job.deadline = math.inf  # Starts once the model is loaded (ticket.on_loaded).
         job.started_at = time.monotonic()
         job.host_pending = True
         job.state = "running"
@@ -1719,6 +1720,11 @@ class _Runtime:
             # A model load under this ticket stops when the job is cancelled
             # (or preempted, see ``_preempt``).
             ticket.should_stop = job.should_stop
+
+            def loaded(job: _Job = job) -> None:
+                job.deadline = time.monotonic() + job.spec.deadline_ms / 1000
+
+            ticket.on_loaded = loaded
             job.ticket = ticket
             native = self.native_call(job.role, self.infer, job, ticket)
             try:

@@ -421,14 +421,15 @@ class PipelineCatalog:
         # these cached-only stacks can be automatically installed. image_to_3d/animation rows
         # get key/file/snapshot checks (no git) so an incomplete backend is excluded
         # and can never outrank the placeholder; pins are re-verified per job.
-        from .visual import DREAMSHAPER, DREAMSHAPER_PROFILE, DUST, DUST_PROFILE, RECONSTRUCTIONS
+        from .visual import (ANIMATION_PROFILE, DREAMSHAPER, DREAMSHAPER_PROFILE, DUST,
+                             DUST_PROFILE, RECONSTRUCTIONS)
         from .visual_deployment import (VISUAL_PIPELINES, deployment_reasons, visual_backend,
                                         visual_config_path)
         from .visual_placeholder import PLACEHOLDER_PIPELINES
 
         deployment = visual_config_path()
         deployed = visual_backend(deployment)  # Reads JSON only; one per catalog.
-        legacy = {"image_to_3d": (6.0, 4.0), "animation": (10.0, 6.0)}
+        legacy = {"image_to_3d": (6.0, 4.0)}
         for capability in ("image", "object_3d", "image_to_3d", "animation"):
             for pipeline_id in VISUAL_PIPELINES[capability]:
                 spec = RECONSTRUCTIONS.get(pipeline_id)
@@ -454,6 +455,11 @@ class PipelineCatalog:
                     resident_ram = DREAMSHAPER_PROFILE["resident_ram_gib"]
                     quality, profile = 1.0, "measured resident worker + headroom (0113)"
                     label = f"{pipeline_id} (resident visual worker)"
+                elif capability == "animation":
+                    peak_vram = ANIMATION_PROFILE["peak_vram_gib"]
+                    peak_ram = ANIMATION_PROFILE["peak_ram_gib"]
+                    quality, profile = 1.0, "VRAM measured per job (2026-12-21); RAM provisional"
+                    label = f"{pipeline_id} (rig, motion and retarget workers)"
                 elif spec is None:
                     peak_vram, peak_ram = legacy[capability]
                     quality, profile = 1.0, "provisional, unmeasured"

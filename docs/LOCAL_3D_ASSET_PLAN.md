@@ -486,7 +486,8 @@ take turns on the GPU anyway. Better speed-ups:
      (image → mesh per appearance) instead of awaiting jobs one by one.
    - **Priorities (user, 2026-11-29).** Every job carries a priority set by the
      caller. Among ready jobs, the highest priority is scheduled next; within a
-     priority, submission order. No job is ever skipped, dropped or interrupted:
+     priority, longest remaining chain first (critical path, 2026-12-21), then
+     submission order. No job is ever skipped, dropped or interrupted:
      a running job always finishes, and a waiting low-priority job runs as soon
      as nothing more important is waiting. Suggested levels, highest first:
      1. Interactive: speech recognition, speech output, chat and agents

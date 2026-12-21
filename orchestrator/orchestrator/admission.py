@@ -49,6 +49,9 @@ class Ticket:
         self.evicted: tuple[str, ...] = ()
         #: Polled while this ticket's model loads; a true result aborts the load.
         self.should_stop: Callable[[], bool] | None = None
+        #: Called once the model is loaded, right before the job uses it (the job's
+        #: run-time clock starts here, so a cold model load never eats its deadline).
+        self.on_loaded: Callable[[], None] | None = None
         #: A preload loads only into free memory and never evicts another model.
         self.preloading = False
         #: VRAM the split of a placement-aware model was planned for at this admission
@@ -510,11 +513,15 @@ class RuntimeAdmission:
             if self.parallel(role) > 1:
                 with self._lanes[role]:
                     self._ensure_loaded(ticket)
+                if ticket.on_loaded is not None:
+                    ticket.on_loaded()
                 with self.storage.lease(self.resolved.selections[role].asset_ids, kind="job"):
                     yield self.hosts[role]
                 return
             with self._lanes[role]:
                 self._ensure_loaded(ticket)
+                if ticket.on_loaded is not None:
+                    ticket.on_loaded()
                 with self.storage.lease(self.resolved.selections[role].asset_ids, kind="job"):
                     yield self.hosts[role]
         finally:
