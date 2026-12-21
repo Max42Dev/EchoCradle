@@ -1,8 +1,8 @@
 """Read-only discovery and cached-only adapters for the existing visual workers.
 
-Deployment JSON is trusted local configuration, never request input. A packaged
-deployment uses ECHOCRADLE_VISUAL_CONFIG or <app home>/visual.json. Source checkouts
-can reuse an existing worker deployment without copying it into application home.
+Deployment JSON is trusted local configuration, never request input. The deployment
+is ECHOCRADLE_VISUAL_CONFIG or <app home>/visual.json, which ``orchestrator.worker_setup``
+writes after building the worker interpreter.
 """
 from __future__ import annotations
 
@@ -29,43 +29,18 @@ VISUAL_PIPELINES: dict[str, tuple[str, ...]] = {
 def visual_config_path(path: str | Path | None = None) -> Path:
     """Resolve deployment metadata without creating directories or copying assets.
 
-    Explicit descriptor path wins, then environment, then application metadata.
-    Only a development checkout may discover existing automatic.local.json files;
-    no experiment location or machine-specific model path is baked into players.
+    Explicit descriptor path wins, then ECHOCRADLE_VISUAL_CONFIG, then
+    ``<app home>/visual.json`` (written by ``orchestrator.worker_setup``).
     """
     configured = path if path is not None else os.environ.get("ECHOCRADLE_VISUAL_CONFIG")
     if configured is not None:
         return Path(configured).expanduser().resolve()
-    default = app_dir(create=False) / "visual.json"
-    if default.is_file():
-        return default.resolve()
-    root = Path(__file__).resolve().parents[2]
-    if (root / ".git").exists() and (root / "orchestrator/pyproject.toml").is_file():
-        candidates = sorted((root / "experiments").glob("**/automatic.local.json"))
-        for candidate in candidates:
-            if all((candidate.parent / "src" / worker).is_file() for worker in (
-                "triposr_worker.py", "rig_worker.py", "motion_worker.py",
-            )):
-                return candidate.resolve()
-    return default.resolve()
+    return (app_dir(create=False) / "visual.json").resolve()
 
 
 def visual_backend(path: str | Path | None = None) -> VisualBackend:
-    """Construct the cached backend; optional worker_source relocates its scripts.
-
-    Existing experiment metadata needs no changes. App-home metadata can point
-    worker_source at a deployed script directory, relative to the JSON location.
-    Missing/invalid metadata remains an availability failure, not an installation.
-    """
-    backend = VisualBackend(visual_config_path(path))
-    if not backend._config_error:
-        source = backend._config.get("worker_source")
-        if source is not None:
-            if not isinstance(source, str) or not source:
-                backend._config_error = "worker_source must be a nonempty directory path"
-            else:
-                backend.source = (backend.config_path.parent / source).resolve()
-    return backend
+    """Construct the backend; missing or invalid metadata is an availability failure."""
+    return VisualBackend(visual_config_path(path))
 
 
 _ABSOLUTE = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s;:]*[\\/]([^\s;:\\/]+)")

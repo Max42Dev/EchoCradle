@@ -39,7 +39,7 @@ def test_primary_license_approval_does_not_approve_native_stack() -> None:
         assert pipeline.resident_vram_gib == (pipeline.peak_vram_gib
                                               if device == "cuda" else None)
         assert "unmeasured" in pipeline.workload_limits["resource_profile"]
-    assert all(p.eligible for p in catalog)
+    assert all(p.eligible for p in catalog if p.adapter != "visual-worker")
     assert not any(p.distribution_eligible for p in catalog)
 
 
@@ -116,7 +116,7 @@ def test_missing_or_malformed_evidence_only_fails_distribution_closed(monkeypatc
     original = Path.read_text
     monkeypatch.setattr(Path, "read_text", read_evidence)
     catalog = PipelineCatalog.default()
-    assert all(p.eligible for p in catalog)
+    assert all(p.eligible for p in catalog if p.adapter != "visual-worker")
     assert not any(p.distribution_eligible for p in catalog)
     assert all(not p.eligibility_evidence for p in catalog)
 

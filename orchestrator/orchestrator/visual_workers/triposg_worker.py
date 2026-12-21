@@ -10,7 +10,9 @@ Pipeline, all local and offline:
    component plus non-trivial parts are kept.
 2. Conditioning image as upstream ``scripts/image_process.py``: crop to the
    object, pad 10 % to a square, composite on white.
-3. TripoSG (official pipeline from a pinned checkout, fp16, flash decoder).
+3. TripoSG (official pipeline from a pinned, patched checkout, fp16, flash
+   decoder). The patch (``environment/patches/TripoSG.patch``) extracts the surface
+   with scikit-image marching cubes when DISO (a CUDA source build) is absent.
 4. Clean-up + quadric decimation (pymeshlab) to <= ``--max-triangles``.
 5. Contract normalisation (Y-up, centred X/Z, base 0, longest side 1).
 6. xatlas UV unwrap, then ``projection_bake`` albedo from the reference view.

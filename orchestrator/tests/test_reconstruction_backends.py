@@ -100,9 +100,8 @@ def packaged(backend, tmp_path, monkeypatch, resident):
     files(tmp_path / HUB_REPO, hub.repo_files)
     files(tmp_path / "torch_hub/hub/checkpoints", (hub.weight,))
     files(tmp_path / "plugin", ("nvdiffrast_plugin.pyd",))
-    (tmp_path / "three_d_python").write_text("fixture")
     data = json.loads(backend.config_path.read_text())
-    data.update(three_d_python="three_d_python", triposg_checkout="triposg_checkout",
+    data.update(triposg_checkout="triposg_checkout",
                 triposg_revision=SOURCE, triposg_model="triposg_model",
                 triposg_model_revision=MODEL, birefnet_model="birefnet_model",
                 birefnet_revision=RMBG, trellis_checkout="trellis_checkout",
@@ -235,7 +234,7 @@ def test_triposg_dispatch_command_environment_and_publication(packaged, tmp_path
     assert summary["provenance"]["seed"] == 7
     (command, kwargs), = calls
     worker = packaged.workers[TRIPOSG]
-    assert command[0] == str(tmp_path / "three_d_python")
+    assert command[0] == str(tmp_path / "python")
     assert command[1] == str(visual.WORKERS / "resident.py")
     assert command[2] == str(visual.WORKERS / "triposg_worker.py")
     # Load arguments stay with the resident worker; a job sends paths and its seed only.
@@ -252,18 +251,18 @@ def test_triposg_dispatch_command_environment_and_publication(packaged, tmp_path
     assert (value("--model-revision"), value("--source-revision"), value("--rmbg-revision"),
             value("--pipeline-id"), value("--seed")) == (MODEL, SOURCE, RMBG, TRIPOSG, "7")
     env = kwargs["env"]
-    assert env["ECHOCRADLE_VISUAL_PYTHON"] == str(tmp_path / "three_d_python")
+    assert env["ECHOCRADLE_VISUAL_PYTHON"] == str(tmp_path / "python")
     assert env["HF_HUB_OFFLINE"] == "1" and env["PYTHONHASHSEED"] == "0"
     # Worker-lifetime HF home (pinned remote code), removed when the worker is killed.
     assert Path(env["HF_HOME"]).parent == worker.scratch
     assert not kwargs["cwd"].exists()
-    # The TripoSR path still runs the experiment worker with the 0110 interpreter.
+    # TripoSR runs its packaged per-job worker with the same interpreter.
     triposr = []
     monkeypatch.setattr(visual, "_run_process", lambda command, **kw: (
         triposr.append(command), Path(command[command.index("--output") + 1]).write_bytes(glb())))
     packaged.generate_3d(image, tmp_path / "coarse.glb", seed=7, pipeline_id="triposr:cuda")
     assert triposr[0][0] == str(tmp_path / "python")
-    assert Path(triposr[0][3]) == tmp_path / "src" / "triposr_worker.py"
+    assert Path(triposr[0][3]) == visual.WORKERS / "triposr_worker.py"
 
 
 def test_trellis_dispatch_passes_hub_plugin_and_torch_home(packaged, tmp_path, monkeypatch):
@@ -311,13 +310,12 @@ def test_trellis_dispatch_passes_hub_plugin_and_torch_home(packaged, tmp_path, m
     assert "TORCH_HOME" not in triposg[0]
 
 
-def test_missing_worker_python_disables_only_packaged_backends(packaged):
+def test_missing_worker_python_leaves_only_dust(packaged):
     data = json.loads(packaged.config_path.read_text())
-    del data["three_d_python"]  # The 0110 interpreter lacks the TripoSG/TRELLIS stack.
+    del data["python"]  # Dust runs llama-server and Blender; every other stage needs it.
     packaged.config_path.write_text(json.dumps(data))
     state = VisualBackend(packaged.config_path).availability()
-    assert not state[TRIPOSG]["available"] and not state[TRELLIS]["available"]
-    assert all(state[name]["available"] for name in state if name not in BOTH)
+    assert [name for name in state if state[name]["available"]] == [visual.DUST]
 
 
 @pytest.mark.parametrize("status", ["-815e075 trellis/representations/mesh/flexicubes",

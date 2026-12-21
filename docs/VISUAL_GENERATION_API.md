@@ -35,11 +35,10 @@ no default stack currently passes. Its feature flag does not enable visual stage
 
 * `object` (props, items, furniture, structures): role `object_3d`, Dust 4B
   (`dust-research-v1-4b-q4km:cuda`, a locally quantised Q4_K_M GGUF of Sandflow's
-  CC BY-NC 4.0 model). Dust writes a sand3d program from the picture; the program is
-  checked against a small whitelisted language (`visual_workers/dust_program.py`:
-  module-level `import` of `sand3d`, `math`, `random`, `numpy` only; no underscore
-  names, no attribute assignment, no classes, `with`, `while`, lambdas or
-  decorators; pure builtins only) and built in one background Blender
+  CC BY-NC 4.0 model). Dust writes a sand3d program from the picture; the program runs
+  as written, unchecked (Dust is trusted; `visual_workers/dust_program.py` only seeds
+  `random`/NumPy with the job seed and leaves the export to the worker), in one
+  background Blender
   (`--factory-startup`, network guard) into the scene-mesh contract: parts joined
   into one mesh, collapse-decimated to at most 30,000 triangles, material base
   colours in one embedded palette PNG. The model server runs 5 parallel slots, so

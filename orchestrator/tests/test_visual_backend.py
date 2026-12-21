@@ -145,11 +145,9 @@ def backend(tmp_path, monkeypatch, resident):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture")
 
-    for name in ("python", "blender", "rig_checkpoint", "src/image_worker.py",
-                 "src/triposr_worker.py", "src/rig_worker.py", "src/inspect_render.py",
-                 "src/texture_bake.py", "src/motion_worker.py", "src/retarget_motion.py",
-                 "src/validate_playback.py", "rig_checkout/demo.py", "rig_checkout/bpy_server.py",
-                 "src/verify_result.py", "rig_checkout/experiments/skin_vae_2_10_32768/last.ckpt",
+    for name in ("python", "blender", "rig_checkpoint",
+                 "rig_checkout/bpy_server.py",
+                 "rig_checkout/experiments/skin_vae_2_10_32768/last.ckpt",
                  "rig_checkout/models/Qwen3-0.6B/config.json", "bvh_addon/io_anim_bvh/__init__.py",
                  "foreground_model/u2netp.onnx", "tripo_model/config.yaml",
                  "tripo_model/model.ckpt", "motion_models/ViT-B-32.pt",
@@ -312,9 +310,9 @@ def test_availability_and_missing_deployment(backend, tmp_path):
     state = backend.availability()
     assert all(state[name]["available"] for name in (IMAGE, TRIPOSR, ANIMATION))
     # This fixture has no packaged-worker keys: only those backends are unavailable.
-    for packaged in ("triposg:cuda", "trellis-image-large:cuda"):
+    for packaged, key in (("triposg:cuda", "triposg"), ("trellis-image-large:cuda", "trellis")):
         assert state[packaged] == {
-            "available": False, "reasons": ["Missing configured path: three_d_python"]}
+            "available": False, "reasons": [f"Missing configured path: {key}_checkout"]}
     (tmp_path / "image_model/text_encoder/model.fp16.safetensors").unlink()
     state = backend.availability()
     assert not state[IMAGE]["available"]
@@ -335,7 +333,7 @@ def test_pinned_source_rejected(backend, monkeypatch):
 
 
 @pytest.mark.parametrize("name", [
-    "src/verify_result.py", "rig_checkout/experiments/skin_vae_2_10_32768/last.ckpt",
+    "rig_checkout/bpy_server.py", "rig_checkout/experiments/skin_vae_2_10_32768/last.ckpt",
 ])
 @pytest.mark.parametrize("empty", [False, True])
 def test_animation_transitive_dependencies_required(backend, tmp_path, name, empty):

@@ -81,18 +81,10 @@ def test_visual_path_environment_and_explicit_precedence(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
-def test_app_home_metadata_precedes_source_discovery(tmp_path, monkeypatch):
+def test_app_home_metadata_is_the_default(tmp_path, monkeypatch):
     monkeypatch.delenv("ECHOCRADLE_VISUAL_CONFIG", raising=False)
     monkeypatch.setenv("ECHOCRADLE_HOME", str(tmp_path))
-    target = tmp_path / "visual.json"
-    target.write_text("{}", encoding="utf-8")
-    assert visual_config_path() == target
-
-
-def test_metadata_can_relocate_worker_source(tmp_path):
-    target = tmp_path / "visual.json"
-    target.write_text('{"worker_source":"workers"}', encoding="utf-8")
-    assert visual_backend(target).source == tmp_path / "workers"
+    assert visual_config_path() == tmp_path / "visual.json"
 
 
 def test_missing_deployment_is_unavailable_and_never_created(tmp_path):

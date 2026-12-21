@@ -1,5 +1,5 @@
 """Objects vs living subjects: the subject routes ``image_to_3d`` jobs to their role,
-the object role runs several jobs at once, and Dust programs stay in their language."""
+the object role runs several jobs at once, and Dust programs run as written."""
 from __future__ import annotations
 
 import asyncio
@@ -148,7 +148,7 @@ def test_catalog_offers_dust_for_objects_with_five_slots():
     assert any("non-commercial" in warning for warning in candidates[DUST].audit_warnings)
 
 
-# -- the Dust program language ----------------------------------------------------
+# -- Dust programs ------------------------------------------------------------------
 
 def test_a_typical_program_runs_on_the_sand3d_verbs():
     module, made = fake_sand3d()
@@ -162,54 +162,33 @@ def test_a_typical_program_runs_on_the_sand3d_verbs():
     assert made_again == made
 
 
-@pytest.mark.parametrize("source", [
-    "import os\n",
-    "from sand3d import box\n",
-    "import sand3d.meshfile\n",
-    "def f():\n    import math\n",
-    "x = ().__class__\n",
-    "x = _secret\n",
-    "def f(_x):\n    return 1\n",
-    "@staticmethod\ndef f():\n    pass\n",
-    "def f(x: int):\n    return x\n",
-    "class Part:\n    pass\n",
-    "async def f():\n    pass\n",
-    "global x\n",
-    "lambda: (yield)\n",
-    "with open('x') as f:\n    pass\n",
-    "x = 1\nx.y = 2\n",
-    "x = 1\ndel x\n",
-    pytest.param("x = (" * 2000 + ")" * 2000 + "\n", id="nesting"),
-    pytest.param("x = 1\n" * 20000, id="size"),
-    pytest.param("x = [" + "1, " * 21000 + "]\n", id="nodes"),
-])
-def test_programs_outside_the_language_are_refused(source):
-    with pytest.raises(dust_program.ProgramError):
-        dust_program.check(source)
-        module, _ = fake_sand3d()
-        dust_program.run(source, sand3d=module, seed=0)
-
-
-@pytest.mark.parametrize("source", [
-    "x = open('C:/Windows/win.ini')\n",
-    "x = eval('1')\n",
-    "x = getattr(1, 'real')\n",
-    "x = __import__('os')\n",
-    "x = type(1)\n",
-    "import math\nx = math.__dict__\n",
-    "import numpy\nx = numpy.load('x.npy')\n",
-    "import random\nx = random.Random\n",
-    "x = '{}'.format(1)\n",
-    "import sand3d as s3d\ns3d.export('C:/out.glb')\nimport os\n",
-])
-def test_escapes_fail_at_check_or_at_run(source):
+def test_programs_run_as_ordinary_python():
+    # No language limits: context managers, classes, lambdas and any import work.
     module, made = fake_sand3d()
-    with pytest.raises((dust_program.ProgramError, NameError, AttributeError, TypeError)):
-        dust_program.run(source, sand3d=module, seed=0)
-    assert not made
+    dust_program.run(
+        "import os\nimport sand3d as s3d\n"
+        "class Scope:\n    def __enter__(self):\n        return self\n"
+        "    def __exit__(self, *error):\n        return False\n"
+        "with Scope():\n    size = (lambda: len(os.sep))()\n    s3d.box(size, 1, 1)\n",
+        sand3d=module, seed=0)
+    assert made == [("box", (1, 1, 1), {})]
 
 
-def test_random_math_and_numpy_are_the_pure_parts_only():
+def test_export_is_left_to_the_worker():
+    module, made = fake_sand3d()
+    dust_program.run("import sand3d as s3d\ns3d.box(1, 1, 1)\ns3d.export('out.glb')\n",
+                     sand3d=module, seed=0)
+    assert [kind for kind, _, _ in made] == ["box"]
+
+
+def test_a_program_of_functions_builds_with_the_first():
+    module, made = fake_sand3d()
+    dust_program.run("import sand3d as s3d\ndef lamp():\n    return s3d.box(1, 2, 3)\n",
+                     sand3d=module, seed=0)
+    assert made == [("box", (1, 2, 3), {})]
+
+
+def test_random_and_numpy_are_seeded_by_the_job():
     numpy = pytest.importorskip("numpy")
     module, made = fake_sand3d()
     dust_program.run(

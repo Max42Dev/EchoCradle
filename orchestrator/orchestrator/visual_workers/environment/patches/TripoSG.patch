@@ -1,0 +1,63 @@
+diff --git a/triposg/inference_utils.py b/triposg/inference_utils.py
+index 6ce292b..e736a3c 100755
+--- a/triposg/inference_utils.py
++++ b/triposg/inference_utils.py
+@@ -4,11 +4,37 @@ import torch.nn as nn
+ import scipy.ndimage
+ from skimage import measure
+ from einops import repeat
+-from diso import DiffDMC
++try:
++    from diso import DiffDMC
++except ImportError:  # DISO is a CUDA source build; scikit-image is the fallback.
++    DiffDMC = None
+ import torch.nn.functional as F
+ 
+ from triposg.utils.typing import *
+ 
++
++def refined_marching_cubes(sdf: np.ndarray):
++    """Marching cubes over the refined band of a hierarchical SDF grid (NaN elsewhere).
++
++    Only cubes whose eight corners are refined produce triangles, as with DiffDMC;
++    every triangle lies inside the cube that contains its centroid. Returns grid-index
++    vertices and faces wound counter-clockwise seen from outside (SDF < 0 inside).
++    """
++    valid = ~np.isnan(sdf)
++    vertices, faces, _, _ = measure.marching_cubes(np.where(valid, sdf, 1.0), 0.0,
++                                                   allow_degenerate=False)
++    corners = valid[:-1, :-1, :-1].copy()
++    for dx in (0, 1):
++        for dy in (0, 1):
++            for dz in (0, 1):
++                corners &= valid[dx:dx + sdf.shape[0] - 1, dy:dy + sdf.shape[1] - 1,
++                                 dz:dz + sdf.shape[2] - 1]
++    cube = np.floor(vertices[faces].mean(axis=1)).astype(np.int64)
++    cube = np.minimum(cube, np.array(corners.shape) - 1)
++    faces = faces[corners[cube[:, 0], cube[:, 1], cube[:, 2]]]
++    used, faces = np.unique(faces, return_inverse=True)
++    return vertices[used], faces.reshape(-1, 3)
++
+ def generate_dense_grid_points_gpu(bbox_min: torch.Tensor,
+                                    bbox_max: torch.Tensor,
+                                    octree_depth: int,
+@@ -463,12 +489,15 @@ def flash_extract_geometry(
+     grid_logits = grid_logits[0]
+     try:
+         print("final grids shape = ", grid_logits.shape)
+-        dmc = DiffDMC(dtype=torch.float32).to(grid_logits.device)
+         sdf = -grid_logits / octree_resolution
+         sdf = sdf.to(torch.float32).contiguous()
+-        vertices, faces = dmc(sdf, deform=None, return_quads=False, normalize=False)
+-        vertices = vertices.detach().cpu().numpy()
+-        faces = faces.detach().cpu().numpy()[:, ::-1]        
++        if DiffDMC is not None:
++            dmc = DiffDMC(dtype=torch.float32).to(grid_logits.device)
++            vertices, faces = dmc(sdf, deform=None, return_quads=False, normalize=False)
++            vertices = vertices.detach().cpu().numpy()
++            faces = faces.detach().cpu().numpy()[:, ::-1]
++        else:
++            vertices, faces = refined_marching_cubes(sdf.cpu().numpy())
+         vertices = vertices / (2 ** octree_depth) * bbox_size + bbox_min
+         mesh_v_f = (vertices.astype(np.float32), np.ascontiguousarray(faces))
+     except Exception as e:

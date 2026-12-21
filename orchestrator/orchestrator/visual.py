@@ -1,13 +1,15 @@
 """Cached visual workers; no inference libraries enter this interpreter.
 
-Stages ``image`` and ``animate_3d`` and the ``triposr:cuda`` reconstruction run
-the experiment 0110 workers. Further ``image_to_3d`` pipelines (TripoSG, TRELLIS)
-are packaged workers under ``visual_workers/`` described by ``RECONSTRUCTIONS``;
-adding a backend means adding a worker, a registry entry and its deployment keys.
+Every stage runs packaged workers under ``visual_workers/`` in one worker
+interpreter (deployment key ``python``) that ``orchestrator.worker_setup`` builds
+from downloads only. ``image_to_3d`` reconstructions (TripoSG, TRELLIS) are
+described by ``RECONSTRUCTIONS``; adding a backend means adding a worker, a registry
+entry and its deployment keys. TRELLIS needs compiled CUDA extensions that the setup
+does not build, so its keys are absent and it reports unavailable.
 Stage ``object_3d`` (``image_to_3d`` jobs whose subject is an object) runs Dust 4B
 (``visual_dust``): a picture becomes a checked sand3d program, built in Blender.
 ``availability()`` returns per-pipeline ``{available: bool, reasons: list[str]}``.
-Configuration is trusted, server-owned automatic.local.json, not request data.
+Configuration is the trusted, server-owned deployment JSON, not request data.
 """
 from __future__ import annotations
 
@@ -102,7 +104,7 @@ class Reconstruction:
     including submodules), ``<key>_model`` + ``<key>_model_revision``
     (snapshot_download(local_dir=...) of the model repo; its download metadata must
     name that revision), plus the keys of each support model, torch hub and native
-    plugin, and the shared ``three_d_python`` interpreter. Resource figures are
+    plugin, and the shared ``python`` worker interpreter. Resource figures are
     measured on the L4 (nvidia-smi over baseline, worker working set): peaks with
     headroom, and what the resident worker keeps between jobs (weights, BiRefNet and
     the CUDA context; see the 0113 experiment's orchestration results).
@@ -190,7 +192,7 @@ VISUAL_PIPELINES: dict[str, tuple[str, ...]] = {
     "animate_3d": ("unirig-retarget:cuda",),
 }
 #: Pipelines whose weights stay loaded in a long-lived worker (``resident.py``; Dust:
-#: ``visual_dust.DustWorker``) between jobs. TripoSR (experiment 0110 worker) and the
+#: ``visual_dust.DustWorker``) between jobs. TripoSR and the
 #: Blender animation chain stay per-job.
 RESIDENT_PIPELINES = frozenset({DREAMSHAPER, DUST, *RECONSTRUCTIONS})
 #: DreamShaper resident worker on the L4, 2026-11-29: 2.2 GiB VRAM resident (fp16
@@ -798,11 +800,10 @@ def _start_resident(command: list[str], *, cwd: Path, env: dict[str, str], scrat
 
 
 class VisualBackend:
-    """Blocking cached-only 0110 stages. Missing deployment is diagnostic, not startup failure."""
+    """Blocking cached-only visual stages. Missing deployment is diagnostic, not startup failure."""
 
     def __init__(self, config: Path, *, shippable_only: bool = False) -> None:
         self.config_path = Path(config).resolve()
-        self.source = self.config_path.parent / "src"
         self.shippable_only = shippable_only
         #: Loaded resident workers by pipeline (opened/closed by the admission hosts).
         self.workers: dict[str, ResidentWorker] = {}
@@ -823,8 +824,7 @@ class VisualBackend:
                 *(plugin.key for plugin in spec.plugins))]
             for key in ("python", "blender", "image_model", "tripo_model", "tripo_checkout",
                         "rig_checkout", "rig_checkpoint", "hf_home", "foreground_model",
-                        "motion_checkout", "motion_models", "bvh_addon", "animation_spec",
-                        "three_d_python", *DUST_PATHS, *packaged):
+                        "motion_checkout", "motion_models", "bvh_addon", *DUST_PATHS, *packaged):
                 value = self._config.get(key)
                 if isinstance(value, str) and value:
                     path = Path(value)
@@ -839,10 +839,10 @@ class VisualBackend:
         return Path(value)
 
     def _clips(self) -> list[dict[str, Any]]:
-        doc = _json(self._path("animation_spec").read_bytes())
+        doc = _json((WORKERS / "animations.json").read_bytes())
         clips = doc.get("clips") if isinstance(doc, dict) else None
         if not isinstance(clips, list) or len(clips) != 5:
-            raise ValueError("Expected the experiment's five motion clips")
+            raise ValueError("Expected five motion clips")
         names = set()
         for clip in clips:
             if not isinstance(clip, dict):
@@ -861,10 +861,6 @@ class VisualBackend:
                     or type(clip.get("loop")) is not bool):
                 raise ValueError("Invalid motion specification")
         return clips
-
-    def _worker_python(self) -> Path:
-        """Interpreter for packaged 3D workers (required: the 0110 venv lacks their stack)."""
-        return self._path("three_d_python")
 
     def _verify_checkout(self, key: str, checkout: Path | None = None) -> None:
         """Require HEAD == ``<key>_revision``, no tracked changes and every submodule
@@ -911,7 +907,7 @@ class VisualBackend:
                 raise ValueError(f"Model snapshot revision mismatch: {path}")
 
     def _packaged(self, spec: Reconstruction, pins: bool) -> None:
-        files = [self._worker_python(), WORKERS / "launch.py", WORKERS / "sitecustomize.py",
+        files = [self._path("python"), WORKERS / "launch.py", WORKERS / "sitecustomize.py",
                  WORKERS / "resident.py", WORKERS / "mesh_contract.py",
                  WORKERS / "foreground.py", WORKERS / "projection_bake.py",
                  WORKERS / spec.worker,
@@ -1062,7 +1058,7 @@ class VisualBackend:
                       model / "text_encoder/model.fp16.safetensors"]
         elif stage == "image_to_3d":
             model = self._path("tripo_model")
-            files += [self.source / "triposr_worker.py", model / "config.yaml",
+            files += [WORKERS / "triposr_worker.py", model / "config.yaml",
                       model / "model.ckpt", self._path("foreground_model") / "u2netp.onnx",
                       Path(__file__).with_name("visual_workers") / "seed_worker.py"]
             checkouts = ["tripo"]
@@ -1072,11 +1068,10 @@ class VisualBackend:
                 raise ValueError("Missing cached TripoSR DINO dependency")
         else:  # animate_3d; membership was checked against VISUAL_PIPELINES above.
             files += [self._path("blender"), self._path("rig_checkpoint"), BRIDGE,
-                      *[self.source / name for name in (
+                      *[WORKERS / name for name in (
                           "rig_worker.py", "inspect_render.py", "texture_bake.py",
                           "motion_worker.py", "retarget_motion.py", "validate_playback.py",
                           "verify_result.py")],
-                      self._path("rig_checkout") / "demo.py",
                       self._path("rig_checkout") / "bpy_server.py",
                       self._path("rig_checkout") / "experiments/skin_vae_2_10_32768/last.ckpt",
                       self._path("rig_checkout") / "models/Qwen3-0.6B/config.json",
@@ -1155,7 +1150,7 @@ class VisualBackend:
                      str(WORKERS / "dreamshaper_worker.py"),
                      "--model", str(self._path("image_model"))], python, False)
         spec = RECONSTRUCTIONS[pipeline_id]
-        python = self._worker_python()
+        python = self._path("python")
         command = [str(python), str(WORKERS / "resident.py"), str(WORKERS / spec.worker),
                    "--checkout", str(self._path(f"{spec.key}_checkout")),
                    "--model", str(self._path(f"{spec.key}_model")),
@@ -1287,7 +1282,7 @@ class VisualBackend:
                         hf_home = scratch / "hf-home"
                         hf_home.mkdir()
                         env = self._environment(scratch, seed, hf_home=hf_home,
-                                                python=self._worker_python())
+                                                python=self._path("python"))
                     else:
                         env = self._environment(scratch, seed, python=self._path("python"),
                                                 hf_home=self._path("hf_home"))
@@ -1408,7 +1403,7 @@ class VisualBackend:
             if spec is None:
                 seeded = WORKERS / "seed_worker.py"
                 run([str(self._path("python")), str(seeded), str(seed),
-                     str(self.source / "triposr_worker.py"),
+                     str(WORKERS / "triposr_worker.py"),
                      "--checkout", str(self._path("tripo_checkout")), "--model",
                      str(self._path("tripo_model")), "--input", str(source),
                      "--output", str(result)])
@@ -1444,7 +1439,7 @@ class VisualBackend:
                 source.write_bytes(data)
             py = str(self._path("python"))
             rigged = scratch / "rigged.glb"
-            run([py, str(self.source / "rig_worker.py"), "--checkout",
+            run([py, str(WORKERS / "rig_worker.py"), "--checkout",
                  str(self._path("rig_checkout")), "--checkpoint", str(self._path("rig_checkpoint")),
                  "--input", str(source), "--output", str(rigged), "--seed", str(seed)],
                 self._path("rig_checkout"))
@@ -1453,7 +1448,7 @@ class VisualBackend:
             prepared.mkdir()
             spec = scratch / "spec.json"
             spec.write_text(json.dumps({"id": "visual", "height_m": 1.7}), encoding="utf-8")
-            run([*blender, str(self.source / "inspect_render.py"), "--", "--input", str(rigged),
+            run([*blender, str(WORKERS / "inspect_render.py"), "--", "--input", str(rigged),
                  "--output", str(prepared), "--spec", str(spec), "--source-up", "triposr-z",
                  "--texture-resolution", str(self._config.get("texture_resolution", 1024))])
             character = prepared / "SK_visual.glb"
@@ -1466,7 +1461,7 @@ class VisualBackend:
                 request = directory / "spec.json"
                 clip = dict(clip, seed=(seed + index) % (2 ** 32))
                 request.write_text(json.dumps(clip), encoding="utf-8")
-                run([py, str(self.source / "motion_worker.py"), "--checkout",
+                run([py, str(WORKERS / "motion_worker.py"), "--checkout",
                      str(self._path("motion_checkout")), "--models",
                      str(self._path("motion_models")),
                      "--spec", str(request), "--output", str(directory)])
@@ -1476,14 +1471,14 @@ class VisualBackend:
                 motions.append(dict(clip, bvh=str(bvh)))
             motion_set = scratch / "motion_set.json"
             motion_set.write_text(json.dumps(motions), encoding="utf-8")
-            run([*blender, str(self.source / "retarget_motion.py"), "--", "--character",
+            run([*blender, str(WORKERS / "retarget_motion.py"), "--", "--character",
                  str(character), "--motion-set", str(motion_set), "--asset-id", "visual",
                  "--bvh-addon", str(self._path("bvh_addon")), "--output", str(scratch)])
             result = scratch / "SK_visual.glb"
             data = _read_visual(result, "model/gltf-binary")
             self._validate_animation(_glb(data), [clip["id"] for clip in clips])
             report = scratch / "playback.json"
-            run([*blender, str(self.source / "validate_playback.py"), "--", "--input",
+            run([*blender, str(WORKERS / "validate_playback.py"), "--", "--input",
                  str(result), "--clips", str(motion_set), "--report", str(report)])
             if not report.is_file():
                 raise VisualError("Playback validation did not produce a report")

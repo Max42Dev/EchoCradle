@@ -16,7 +16,8 @@ applyTo: '**/*.py'
 - Never hardcode model paths — read from config or environment variables.
 - Cache generated content keyed by a hash of the prompt/parameters.
 - Validate LLM JSON output against a schema (e.g. `pydantic`) before use.
-- Treat model output as untrusted; never `eval`/`exec` it.
+- Treat model output as untrusted; never `eval`/`exec` it (only exception: Dust's
+  sand3d programs, see Golden Rule 5).
 - Keep prompts in separate template files, not inline in logic.
 
 ## ComfyUI

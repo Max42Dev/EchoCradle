@@ -13,7 +13,7 @@ so Blender's own prints can never corrupt the channel). Job arguments::
     --program <program.py> --output <mesh.glb> --provenance <provenance.json>
 
 A job resets the scene, re-imports sand3d (no state carries over between programs), runs
-the checked program (``dust_program``), joins every visible part into one mesh and writes
+the program as written (``dust_program``), joins every visible part into one mesh and writes
 the scene-mesh contract GLB (``mesh_contract``): Y-up, centred, base at 0, longest side 1,
 at most ``MAX_TRIANGLES`` triangles (collapse-decimated if needed), one embedded PNG whose
 cells hold the parts' material base colours (each triangle samples its material's cell).
@@ -55,7 +55,6 @@ assert _guard is not None and _guard.loader is not None
 _guard.loader.exec_module(importlib.util.module_from_spec(_guard))
 
 import bpy  # noqa: E402
-import mathutils  # noqa: E402
 import numpy as np  # noqa: E402
 
 import dust_program  # noqa: E402
@@ -218,14 +217,7 @@ def _job(argv: list[str], seed: int) -> dict:
     began = time.monotonic()
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sand3d = _sand3d()
-    values = (mathutils.Vector, mathutils.Matrix, mathutils.Euler, mathutils.Quaternion,
-              *(value for name, module in list(sys.modules.items())
-                if name.startswith("sand3d") and module is not None
-                and name.rsplit(".", 1)[-1] not in ("urdf", "usd", "ifcfile", "meshfile")
-                for value in vars(module).values()
-                if isinstance(value, type) and getattr(value, "__module__", "") == name))
-    dust_program.run(program, sand3d=sand3d, seed=seed, numpy=np,
-                     extra_types=tuple(values), blender_types=(bpy.types.bpy_struct,))
+    dust_program.run(program, sand3d=sand3d, seed=seed, numpy=np)
     built = time.monotonic()
     report = _contract(Path(options["output"]), provenance)
     report.update(program_seconds=round(built - began, 3),

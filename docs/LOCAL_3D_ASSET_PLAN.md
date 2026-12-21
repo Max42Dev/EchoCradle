@@ -42,6 +42,10 @@ already has the Windows-built TRELLIS native stack: spconv-cu126, flash_attn,
 diff_gaussian_rasterization, kaolin, nvdiffrast, diso, utils3d, pymeshlab,
 xatlas. That venv is reused as the shared 3D worker interpreter; only missing
 pure-Python packages get added. No torch upgrade.
+*Superseded 2026-12-21:* that venv was hand-built and lost. The worker interpreter is
+now rebuilt by `python -m orchestrator.worker_setup` from downloads only (see
+[ORCHESTRATOR_CONFIGURATION.md](ORCHESTRATOR_CONFIGURATION.md#visual-worker-setup));
+the compiled TRELLIS stack is not part of it, so TRELLIS is unavailable.
 
 **Shared contract (one interface, three backends).**
 - Pipelines for `image_to_3d`: `triposg:cuda`, `trellis-image-large:cuda`, plus

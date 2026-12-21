@@ -197,9 +197,44 @@ instance; its peak VRAM covers all of them. The Dust deployment keys are
 `llama_server`, `dust_model` + `dust_model_sha256`, `dust_mmproj` +
 `dust_mmproj_sha256`, `dust_model_revision`, `sand3d_lib` and `sand3d_revision`
 (GGUF hashes are checked once per file version when the worker loads). Worker deployment metadata comes from
-`ECHOCRADLE_VISUAL_CONFIG`, the application's `visual.json`, or (development
-checkouts only) existing experiment `automatic.local.json` files; a missing file
-only warns. Protocol helpers/research workers do not provide automatic complete
+`ECHOCRADLE_VISUAL_CONFIG` or the application's `visual.json`; a missing file
+only warns.
+
+### Visual worker setup
+
+The visual workers (pictures, TripoSR, TripoSG, rigging, motion) run in one Python
+3.11 interpreter that the orchestrator builds from downloads only; nothing is
+compiled. From `orchestrator/`:
+
+```powershell
+..\.venv\Scripts\python.exe -m orchestrator.worker_setup
+```
+
+It needs `uv`, `git`, Blender and the model weights under
+`%LOCALAPPDATA%\EchoCradle\models`, and then:
+
+- syncs `%LOCALAPPDATA%\EchoCradle\visual-workers\env` exactly to
+  `visual_workers/environment/requirements.lock` (PyPI plus the PyTorch CUDA 12.8
+  index; `--lock` re-resolves it from `requirements.in`);
+- fetches the pinned TripoSR, SkinTokens, MoMask and TripoSG checkouts into
+  `visual-workers\src` and commits each one's patch from
+  `visual_workers/environment/patches` on top (fixed identity and date, so the
+  result is the pinned `<key>_revision`), links SkinTokens to its weights, and
+  installs sand3d (Dust's Blender library) into `visual-workers\sand3d-lib`;
+- renders `visual_workers/environment/deployment.json` (paths as `{workers}`,
+  `{models}`, `{blender}` placeholders; every revision and hash pinned) to
+  `%LOCALAPPDATA%\EchoCradle\visual.json`.
+
+Rerunning keeps finished steps, so after deleting the folder one command restores
+it. The orchestrator itself never installs it: missing parts only make the
+affected pipelines unavailable. The research code expects CUDA extensions that
+only have Linux builds or must be compiled; the patches make each one optional
+with a fallback that ships with the interpreter: SkinTokens uses PyTorch's
+built-in attention when FlashAttention is absent, TripoSG and TripoSR extract
+surfaces with scikit-image when DISO or torchmcubes is absent. The rigging
+worker calls the SkinTokens library directly (not its gradio demo). TRELLIS needs compiled extensions
+(nvdiffrast, a Gaussian rasteriser) with no Windows release, so it is not set up
+and reports unavailable; living subjects use TripoSG. Protocol helpers/research workers do not provide automatic complete
 visual provisioning or a functioning character-generation player. Deployment metadata overrides require
 matching complete-stack audits, not just changed URLs. See
 [usage](SERVICE_USAGE.md), [visual status](VISUAL_GENERATION_API.md) and

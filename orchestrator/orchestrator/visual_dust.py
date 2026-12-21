@@ -8,13 +8,12 @@ Blender. ``DustWorker`` is the resident worker of that pipeline:
   jobs generate their programs at the same time (the scheduler runs that many jobs of
   the role at once; callers just submit jobs, the rest queue).
 * One background Blender (``visual_workers/dust_build.py``, the ``resident.py`` protocol)
-  builds the checked programs one after the other: a build takes 0.2-4 s, programs
+  builds the programs one after the other: a build takes 0.2-4 s, programs
   arrive seconds apart (exp. 0122). A builder that dies (cancelled build, crash) is
   restarted for the next job; the model server keeps running.
 
-Both process trees run in kill-on-close job objects. A program is model output: it is
-checked (``dust_program.check``) before it reaches Blender and runs there only inside the
-checked language. Errors carry no prompt, program or path.
+Both process trees run in kill-on-close job objects. Programs run as written: Dust is
+trusted (user decision; see ``dust_program``). Errors carry no prompt, program or path.
 """
 from __future__ import annotations
 
@@ -182,13 +181,9 @@ class DustWorker:
     def generate(self, image_png: bytes, output: Path, *, seed: int, tmp: Path,
                  provenance: dict[str, Any], deadline: float,
                  should_stop: Stop = None) -> dict[str, Any]:
-        """Picture -> checked program -> contract GLB at ``output``; returns a report."""
+        """Picture -> program -> contract GLB at ``output``; returns a report."""
         began = time.monotonic()
         program, info = self.program(image_png, deadline=deadline, should_stop=should_stop)
-        try:
-            dust_program.check(program)
-        except dust_program.ProgramError as exc:
-            raise DustError(f"Dust program rejected: {exc}") from exc
         generated = time.monotonic()
         source = tmp / "program.py"
         source.write_text(program, encoding="utf-8")

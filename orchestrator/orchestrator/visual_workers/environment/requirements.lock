@@ -1,0 +1,465 @@
+accelerate==1.16.0
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   peft
+addict==2.4.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+aiohappyeyeballs==2.7.1
+    # via aiohttp
+aiohttp==3.14.5
+    # via fsspec
+aiosignal==1.4.0
+    # via aiohttp
+annotated-types==0.8.0
+    # via pydantic
+asttokens==3.0.2
+    # via stack-data
+attrs==26.1.0
+    # via
+    #   aiohttp
+    #   jsonschema
+    #   referencing
+blinker==1.9.0
+    # via flask
+bottle==0.13.5
+    # via -r orchestrator/visual_workers/environment/requirements.in
+bpy==4.5.18
+    # via -r orchestrator/visual_workers/environment/requirements.in
+certifi==2026.11.20
+    # via requests
+charset-normalizer==3.5.3
+    # via requests
+click==8.5.1
+    # via flask
+clip @ git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6
+    # via -r orchestrator/visual_workers/environment/requirements.in
+colorama==0.4.6
+    # via
+    #   ipython
+    #   tqdm
+comm==0.2.3
+    # via
+    #   dash
+    #   ipywidgets
+configargparse==1.10.2
+    # via open3d
+contourpy==1.3.3
+    # via matplotlib
+cycler==0.12.1
+    # via matplotlib
+cython==3.3.2
+    # via bpy
+dash==4.5.2
+    # via open3d
+diffusers==0.35.1
+    # via -r orchestrator/visual_workers/environment/requirements.in
+einops==0.8.2
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   vector-quantize-pytorch
+executing==2.3.0
+    # via stack-data
+fast-simplification==0.2.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+fastjsonschema==2.22.3
+    # via nbformat
+filelock==4.7.0
+    # via
+    #   diffusers
+    #   huggingface-hub
+    #   torch
+    #   transformers
+flask==3.1.3
+    # via
+    #   dash
+    #   open3d
+flatbuffers==26.12.11
+    # via onnxruntime
+fonttools==4.69.1
+    # via matplotlib
+frozenlist==1.8.0
+    # via
+    #   aiohttp
+    #   aiosignal
+fsspec==2026.9.0
+    # via
+    #   huggingface-hub
+    #   lightning
+    #   pytorch-lightning
+    #   torch
+ftfy==6.3.1
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   clip
+hf-xet==1.8.2
+    # via huggingface-hub
+huggingface-hub==0.36.2
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   accelerate
+    #   diffusers
+    #   peft
+    #   timm
+    #   tokenizers
+    #   transformers
+idna==3.22
+    # via
+    #   requests
+    #   yarl
+imageio==2.39.0
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   scikit-image
+importlib-metadata==10.2.0
+    # via
+    #   dash
+    #   diffusers
+ipython==9.19.1
+    # via ipywidgets
+ipython-pygments-lexers==1.2.0
+    # via ipython
+ipywidgets==8.1.9
+    # via open3d
+itsdangerous==2.2.0
+    # via flask
+janus==2.1.1
+    # via dash
+jaxtyping==0.3.11
+    # via -r orchestrator/visual_workers/environment/requirements.in
+jedi==0.20.2
+    # via ipython
+jinja2==3.1.6
+    # via
+    #   flask
+    #   torch
+jsonschema==4.26.0
+    # via
+    #   nbformat
+    #   rembg
+jsonschema-specifications==2025.9.1
+    # via jsonschema
+jupyter-core==5.9.1
+    # via nbformat
+jupyterlab-widgets==3.0.17
+    # via ipywidgets
+kiwisolver==1.5.1
+    # via matplotlib
+kornia==0.9.2
+    # via -r orchestrator/visual_workers/environment/requirements.in
+kornia-rs==0.2.0
+    # via kornia
+lazy-importer==0.1.0
+    # via importlib-metadata
+lazy-loader==0.6
+    # via scikit-image
+lightning==2.6.6
+    # via -r orchestrator/visual_workers/environment/requirements.in
+lightning-utilities==0.15.3
+    # via
+    #   lightning
+    #   pytorch-lightning
+    #   torchmetrics
+llvmlite==0.50.0
+    # via numba
+markupsafe==3.0.4
+    # via
+    #   flask
+    #   jinja2
+    #   werkzeug
+matplotlib==3.11.2
+    # via -r orchestrator/visual_workers/environment/requirements.in
+matplotlib-inline==0.2.2
+    # via ipython
+mpmath==1.3.0
+    # via sympy
+msvc-runtime==14.44.35112
+    # via pymeshlab
+multidict==7.3.0
+    # via
+    #   aiohttp
+    #   yarl
+narwhals==2.31.0
+    # via plotly
+nbformat==5.11.1
+    # via open3d
+nest-asyncio==1.6.0
+    # via dash
+networkx==3.6.1
+    # via
+    #   scikit-image
+    #   torch
+numba==0.68.1
+    # via pymatting
+numpy==1.26.4
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   accelerate
+    #   bpy
+    #   contourpy
+    #   diffusers
+    #   fast-simplification
+    #   imageio
+    #   kornia
+    #   matplotlib
+    #   numba
+    #   onnxruntime
+    #   open3d
+    #   opencv-python-headless
+    #   peft
+    #   pymatting
+    #   pymeshlab
+    #   rembg
+    #   scikit-image
+    #   scipy
+    #   tifffile
+    #   torchmetrics
+    #   torchvision
+    #   transformers
+    #   trimesh
+omegaconf==2.4.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+onnxruntime==1.31.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+open3d==0.20.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+opencv-python-headless==4.11.0.86
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   rembg
+packaging==26.4
+    # via
+    #   accelerate
+    #   clip
+    #   huggingface-hub
+    #   imageio
+    #   lazy-loader
+    #   lightning
+    #   lightning-utilities
+    #   matplotlib
+    #   onnxruntime
+    #   peft
+    #   plotly
+    #   pooch
+    #   pytorch-lightning
+    #   scikit-image
+    #   torchmetrics
+    #   transformers
+parso==0.8.8
+    # via jedi
+peft==0.22.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+pillow==12.3.0
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   diffusers
+    #   imageio
+    #   matplotlib
+    #   pymatting
+    #   rembg
+    #   scikit-image
+    #   torchvision
+platformdirs==4.16.0
+    # via
+    #   jupyter-core
+    #   pooch
+plotly==7.2.0
+    # via dash
+pooch==1.9.0
+    # via rembg
+prompt-toolkit==3.0.53
+    # via ipython
+propcache==0.5.4
+    # via
+    #   aiohttp
+    #   yarl
+protobuf==7.37.1
+    # via onnxruntime
+psutil==7.2.2
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   accelerate
+    #   ipython
+    #   peft
+pure-eval==0.2.4
+    # via stack-data
+pydantic==2.14.4
+    # via dash
+pydantic-core==2.50.5
+    # via pydantic
+pygments==2.21.0
+    # via
+    #   ipython
+    #   ipython-pygments-lexers
+pymatting==1.1.16
+    # via rembg
+pymeshlab==2025.7.post1
+    # via -r orchestrator/visual_workers/environment/requirements.in
+pyparsing==3.3.4
+    # via matplotlib
+python-box==8.1.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+python-dateutil==4.0.0
+    # via matplotlib
+pytorch-lightning==2.6.6
+    # via lightning
+pyyaml==6.0.5
+    # via
+    #   accelerate
+    #   huggingface-hub
+    #   lightning
+    #   omegaconf
+    #   peft
+    #   pytorch-lightning
+    #   timm
+    #   transformers
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
+regex==2026.12.19
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   clip
+    #   diffusers
+    #   transformers
+rembg==2.0.69
+    # via -r orchestrator/visual_workers/environment/requirements.in
+requests==2.34.2
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   bpy
+    #   dash
+    #   diffusers
+    #   huggingface-hub
+    #   pooch
+    #   transformers
+retrying==1.4.2
+    # via dash
+rpds-py==2026.9.1
+    # via
+    #   jsonschema
+    #   referencing
+safetensors==0.8.0
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   accelerate
+    #   diffusers
+    #   peft
+    #   timm
+    #   transformers
+scikit-image==0.26.0
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   rembg
+scipy==1.17.1
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   pymatting
+    #   rembg
+    #   scikit-image
+setuptools==84.2.1
+    # via dash
+stack-data==0.6.3
+    # via ipython
+sympy==1.14.0
+    # via torch
+tifffile==2026.3.3
+    # via scikit-image
+timm==1.0.32
+    # via -r orchestrator/visual_workers/environment/requirements.in
+tokenizers==0.22.2
+    # via transformers
+torch==2.7.0+cu128
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   accelerate
+    #   clip
+    #   kornia
+    #   lightning
+    #   peft
+    #   pytorch-lightning
+    #   timm
+    #   torchmetrics
+    #   torchvision
+    #   vector-quantize-pytorch
+torchmetrics==1.9.0
+    # via
+    #   lightning
+    #   pytorch-lightning
+torchvision==0.22.0+cu128
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   clip
+    #   timm
+tornado==6.6.2
+    # via -r orchestrator/visual_workers/environment/requirements.in
+tqdm==4.70.2
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   clip
+    #   huggingface-hub
+    #   lightning
+    #   peft
+    #   pytorch-lightning
+    #   rembg
+    #   transformers
+traitlets==5.16.1
+    # via
+    #   ipython
+    #   ipywidgets
+    #   jupyter-core
+    #   matplotlib-inline
+    #   nbformat
+transformers==4.57.1
+    # via
+    #   -r orchestrator/visual_workers/environment/requirements.in
+    #   peft
+trimesh==5.1.1
+    # via -r orchestrator/visual_workers/environment/requirements.in
+typeguard==4.7.0
+    # via -r orchestrator/visual_workers/environment/requirements.in
+typing-extensions==4.16.0
+    # via
+    #   aiohttp
+    #   aiosignal
+    #   dash
+    #   huggingface-hub
+    #   ipython
+    #   lightning
+    #   lightning-utilities
+    #   pydantic
+    #   pydantic-core
+    #   pytorch-lightning
+    #   referencing
+    #   torch
+    #   typeguard
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via pydantic
+tzdata==2026.6
+    # via python-dateutil
+urllib3==2.8.1
+    # via requests
+vector-quantize-pytorch==1.6.30
+    # via -r orchestrator/visual_workers/environment/requirements.in
+wadler-lindig==0.1.8
+    # via jaxtyping
+wcwidth==0.9.6
+    # via
+    #   ftfy
+    #   prompt-toolkit
+werkzeug==3.1.9
+    # via
+    #   dash
+    #   flask
+    #   open3d
+widgetsnbextension==4.0.16
+    # via ipywidgets
+xatlas==0.0.11
+    # via -r orchestrator/visual_workers/environment/requirements.in
+yarl==1.25.1
+    # via aiohttp
+zipp==4.1.2
+    # via importlib-metadata
+zstandard==0.26.0
+    # via bpy

@@ -1,0 +1,22 @@
+diff --git a/tsr/models/isosurface.py b/tsr/models/isosurface.py
+index 076321b..3fa812c 100644
+--- a/tsr/models/isosurface.py
++++ b/tsr/models/isosurface.py
+@@ -3,7 +3,16 @@ from typing import Callable, Optional, Tuple
+ import numpy as np
+ import torch
+ import torch.nn as nn
+-from torchmcubes import marching_cubes
++try:
++    from torchmcubes import marching_cubes
++except ImportError:  # torchmcubes is a source build; scikit-image is the fallback.
++    from skimage import measure
++
++    def marching_cubes(volume: torch.Tensor, level: float):
++        vertices, faces, _, _ = measure.marching_cubes(volume.detach().cpu().numpy(), level)
++        # Same ZYX vertex order as torchmcubes (flipped back to XYZ below).
++        return (torch.tensor(vertices[:, [2, 1, 0]].copy(), dtype=torch.float32),
++                torch.tensor(faces.copy(), dtype=torch.long))
+ 
+ 
+ class IsosurfaceHelper(nn.Module):

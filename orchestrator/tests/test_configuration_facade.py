@@ -51,7 +51,10 @@ def test_options_mirror_operational_catalog_and_separate_distribution_audit() ->
     assert rows["image"]["supported"]
     assert rows["image"]["reasons"] == []
     assert rows["agentic"]["choices"]
-    assert all(p["eligible"] for row in rows.values() for p in row["choices"])
+    # Visual worker rows depend on this machine's deployment (TRELLIS is never set up).
+    visual = {p.id for p in PipelineCatalog.default() if p.adapter == "visual-worker"}
+    assert all(p["eligible"] for row in rows.values() for p in row["choices"]
+               if p["id"] not in visual)
     assert all(not p["distribution_eligible"] and p["audit_reasons"]
                for row in rows.values() for p in row["choices"])
     assert all(row["special_choices"] == ["auto"] for row in rows.values())

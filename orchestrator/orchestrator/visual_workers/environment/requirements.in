@@ -1,0 +1,50 @@
+# Python packages of the visual worker interpreter: pictures (DreamShaper), living 3D
+# (TripoSG, TripoSR), rigging (SkinTokens) and motion (MoMask). Downloads only:
+# PyPI, the PyTorch CUDA 12.8 index and pure-Python sources from GitHub. No compiled
+# CUDA extensions: patches/ make FlashAttention, DISO and torchmcubes optional in the
+# research checkouts. requirements.lock pins the resolution;
+# `python -m orchestrator.worker_setup --lock` regenerates it.
+torch==2.7.0+cu128
+torchvision==0.22.0+cu128
+numpy==1.26.4
+diffusers==0.35.1
+transformers==4.57.1
+accelerate
+safetensors
+huggingface_hub
+peft
+# BiRefNet (background removal) remote code
+kornia
+timm
+onnxruntime==1.31.0
+rembg==2.0.69
+scikit-image==0.26.0
+scipy
+trimesh==5.1.1
+xatlas==0.0.11
+pymeshlab==2025.7.post1
+omegaconf
+einops
+jaxtyping
+typeguard
+opencv-python-headless
+pillow
+imageio
+tqdm
+psutil
+# SkinTokens (rigging): its mesh helper runs Blender as a module over loopback HTTP.
+bpy>=4.2,<5
+open3d==0.20.0
+python-box
+lightning
+addict
+fast-simplification
+requests
+bottle
+tornado
+# MoMask (motion)
+clip @ git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6
+ftfy
+regex
+matplotlib
+vector-quantize-pytorch==1.6.30
