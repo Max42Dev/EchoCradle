@@ -29,7 +29,7 @@ def write_runtime(path: Path, **changes: object) -> Path:
 
 def test_packaged_runtime_is_pinned() -> None:
     runtime = RuntimeCatalog.default().get("llama.cpp")
-    assert runtime.version == "b13007"
+    assert runtime.version == "b13603"
     assert runtime.variant == "win-cuda-12.4-x64"
     assert len(runtime.archives) == 2
 

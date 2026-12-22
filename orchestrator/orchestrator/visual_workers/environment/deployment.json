@@ -28,7 +28,7 @@
     "triposg_model_revision": "2c1c516d22d58db486a058d98d31bb6177344e06",
     "birefnet_model": "{models}/birefnet",
     "birefnet_revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
-    "llama_server": "{models}/runtime-llama.cpp-b13007-win-cuda-12.4-x64/llama-server.exe",
+    "llama_server": "{models}/runtime-llama.cpp-b13603-win-cuda-12.4-x64/llama-server.exe",
     "dust_model": "{models}/dust-research-v1-4b-gguf/dust-research-v1-4b-Q4_K_M.gguf",
     "dust_model_sha256": "2e2557451ca15257be3fb84312dcee3708723d8e24bea1b0e233f1951e42f871",
     "dust_mmproj": "{models}/dust-research-v1-4b-gguf/mmproj-dust-research-v1-4b-BF16.gguf",
