@@ -298,6 +298,10 @@ class ModelOrchestrator:
         return self._admission.admit(role, reserve=reserve, protected=protected, keep=keep,
                                      preload=preload)
 
+    def regrow(self) -> None:
+        """Nothing runs: the text model takes back the VRAM it gave to other models."""
+        self._admission.regrow()
+
     def loaded(self, capability: str | Modality) -> bool:
         """Whether the model of ``capability`` is resident now."""
         return self._admission.loaded(self._role(capability))

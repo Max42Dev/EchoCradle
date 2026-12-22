@@ -262,7 +262,7 @@ class ConfigurationFacade:
                 estimated_pipelines[role] = pipeline.id
             residency = config.resources.residency
             estimate_accounting = _accounting(
-                _place(tuple(estimates), residency, budget, config.resources.vram_caps),
+                _place(tuple(estimates), residency, budget),
                 residency, 0.0)
             portfolio_estimate = {
                 "resolved": False,

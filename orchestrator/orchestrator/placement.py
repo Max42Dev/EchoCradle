@@ -18,8 +18,8 @@ from typing import Any
 
 from .config import ConfigurationError, finite_nonnegative
 
-#: Least VRAM an expert cache is worth starting with.
-MIN_EXPERT_CACHE_GIB = 0.5
+#: The smallest expert cache; Strata never shrinks below it.
+MIN_EXPERT_CACHE_GIB = 1.0
 
 
 @dataclass(frozen=True)

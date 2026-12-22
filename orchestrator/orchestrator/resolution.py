@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import ctypes
 import math
+import os
+import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -81,6 +83,9 @@ class HardwareSnapshot:
     free_disk_gib: float = 0.0
     probed_at: float = 0.0
     assumptions: tuple[str, ...] = ()
+    #: Memory Windows can still promise to programs (RAM plus swap file, GPU memory
+    #: included); ``None`` where the system sets no such limit.
+    available_commit_gib: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.devices, (tuple, list)) or any(
@@ -102,11 +107,12 @@ class HardwareSnapshot:
         return {"devices": [d.to_dict() for d in self.devices],
                 "available_ram_gib": self.available_ram_gib,
                 "free_disk_gib": self.free_disk_gib, "probed_at": self.probed_at,
+                "available_commit_gib": self.available_commit_gib,
                 "assumptions": list(self.assumptions)}
 
 
-def _available_ram_gib() -> float:
-    """Query available physical RAM, never substitute legacy total capacity."""
+def _windows_memory() -> Any:
+    """GlobalMemoryStatusEx (bytes), or ``None``."""
     if sys.platform == "win32":
         class MemoryStatus(ctypes.Structure):
             _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
@@ -118,6 +124,41 @@ def _available_ram_gib() -> float:
         status = MemoryStatus()
         status.length = ctypes.sizeof(status)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status
+    return None
+
+
+def _available_commit_gib() -> float | None:
+    """What programs may still allocate before Windows refuses (it counts GPU memory too)."""
+    status = _windows_memory()
+    if status is None:
+        return None
+    swap = (status.total_page - status.total_phys) / 1024 ** 3
+    return status.avail_page / 1024 ** 3 + _swap_growth_gib(swap)
+
+
+def _swap_growth_gib(swap_gib: float) -> float:
+    """How far Windows may still enlarge a swap file it manages itself: up to an eighth of
+    the system drive (measured 2026-12-22: 20 GiB of 160), and only into free disk space."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control"
+                            r"\Session Manager\Memory Management") as key:
+            files = winreg.QueryValueEx(key, "PagingFiles")[0]
+        if not any(str(file).startswith("?:") for file in files):
+            return 0.0  # A fixed size, or none.
+        disk = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+    except (ImportError, OSError):
+        return 0.0
+    return max(0.0, min(disk.total / 8, disk.free + swap_gib * 1024 ** 3) / 1024 ** 3 - swap_gib)
+
+
+def _available_ram_gib() -> float:
+    """Query available physical RAM, never substitute legacy total capacity."""
+    if sys.platform == "win32":
+        status = _windows_memory()
+        if status is not None:
             return status.avail_phys / 1024 ** 3
     elif sys.platform.startswith("linux"):
         from pathlib import Path
@@ -160,7 +201,7 @@ def hardware_from_report(report: ProbeReport, *,
     ram = _available_ram_gib() if available_ram_gib is None else available_ram_gib
     return HardwareSnapshot(
         devices=tuple(devices), available_ram_gib=ram, free_disk_gib=report.free_disk_gb,
-        probed_at=report.probed_at,
+        probed_at=report.probed_at, available_commit_gib=_available_commit_gib(),
         assumptions=(
             "Legacy GB fields are binary GiB (MiB/1024 and bytes/1024**3)",
             "Legacy total RAM, pooled free VRAM and old reserve/slack are not used",
@@ -286,19 +327,15 @@ def _cost(pipelines: tuple[PipelineDescriptor, ...]) -> tuple[float, float]:
 PLACEMENT_HEADROOM_GIB = 0.5
 
 
-def _placed(pipeline: PipelineDescriptor, vram_gib: float,
-            cap_gib: float | None = None) -> PipelineDescriptor:
+def _placed(pipeline: PipelineDescriptor, vram_gib: float) -> PipelineDescriptor:
     """Re-cost a placement-aware pipeline for the VRAM it may use on this device.
 
-    The allotted VRAM (``PLACEMENT_HEADROOM_GIB`` below ``vram_gib``, and never above
-    ``cap_gib`` when the configuration caps this capability) travels as
+    The allotted VRAM (``PLACEMENT_HEADROOM_GIB`` below ``vram_gib``) travels as
     ``vram_budget_gib`` so the host derives the same split at load
     (``TextPlacement.plan`` is the single source of the split).
     """
     if pipeline.placement is None:
         return pipeline
-    if cap_gib is not None:
-        vram_gib = min(vram_gib, cap_gib)
     # Floor to micro-GiB steps: never round a budget up past the device.
     allotted = math.floor(max(0.0, vram_gib - PLACEMENT_HEADROOM_GIB) * 1e6) / 1e6
     plan = pipeline.placement.plan(allotted)
@@ -311,27 +348,24 @@ def _placed(pipeline: PipelineDescriptor, vram_gib: float,
 
 
 def _place(selected: tuple[PipelineDescriptor, ...], residency: str,
-           budget: ResourceBudget,
-           caps: Mapping[str, float] | None = None) -> tuple[PipelineDescriptor, ...]:
+           budget: ResourceBudget) -> tuple[PipelineDescriptor, ...]:
     """Split placement-aware pipelines against the VRAM the portfolio leaves them.
 
     Staged: each capability is costed alone, so it may use the whole AI budget
-    (others are unloaded under pressure). Resident: everything coexists, so the
+    (it gives VRAM back while others need it). Resident: everything coexists, so the
     split gets what fixed-cost selections leave, in canonical role order.
-    ``caps`` (``resources.vram_caps``) limits each capability's share.
-    Deterministic: a pure function of the selection, residency, budget and caps.
+    Deterministic: a pure function of the selection, residency and budget.
     """
     if all(p.placement is None for p in selected):
         return selected
-    caps = caps or {}
     if residency == "staged":
-        return tuple(_placed(p, budget.ai_vram_gib, caps.get(p.capability))
+        return tuple(_placed(p, budget.ai_vram_gib)
                      for p in selected)
     remaining = budget.ai_vram_gib - _cost(tuple(p for p in selected if p.placement is None))[0]
     placed = []
     for pipeline in selected:
         if pipeline.placement is not None:
-            pipeline = _placed(pipeline, remaining, caps.get(pipeline.capability))
+            pipeline = _placed(pipeline, remaining)
             remaining -= float(pipeline.peak_vram_gib)  # type: ignore[arg-type]
         placed.append(pipeline)
     return tuple(placed)
@@ -437,9 +471,7 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
                     )
                     if support:
                         choices.append(pipeline)
-                        alone = _cost((_placed(
-                            pipeline, budget.ai_vram_gib,
-                            config.resources.vram_caps.get(pipeline.capability)),))
+                        alone = _cost((_placed(pipeline, budget.ai_vram_gib),))
                         if not _fits(alone, budget):
                             vram_peak, ram_peak = alone
                             limits = []
@@ -478,7 +510,7 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
                         search(index + 1, selected + (pipeline,), score + ranks[pipeline.id])
                     return
                 quality = score / len(roles) if roles else 0.0
-                selected = _place(selected, residency, budget, config.resources.vram_caps)
+                selected = _place(selected, residency, budget)
                 accounting = _accounting(selected, residency, quality)
                 fits = _fits((accounting.scheduled_peak_vram_gib,
                           accounting.scheduled_peak_ram_gib), budget)

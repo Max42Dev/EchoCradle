@@ -28,7 +28,6 @@ import game_prompts as game
 HERE = Path(__file__).resolve().parents[1]
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "orchestrator"))
-from orchestrator.hosts.text import _memory_counters, _trim_working_set  # noqa: E402
 from orchestrator.text_params import TextModelParams  # noqa: E402
 
 LOCAL = Path(os.environ["LOCALAPPDATA"]) / "EchoCradle"
@@ -311,7 +310,6 @@ def main() -> None:
                         default=LOCAL / "models" / "runtime-llama.cpp-b13603-win-cuda-12.4-x64")
     parser.add_argument("--ncmoe", type=int, default=33)
     parser.add_argument("--ctx", type=int, default=32768)
-    parser.add_argument("--no-trim", action="store_true")
     parser.add_argument("--full", action="store_true",
                         help="also the 22k prompt, chat beside authoring, and the quiz")
     parser.add_argument("--sweep", action="store_true",
@@ -357,8 +355,6 @@ def main() -> None:
                     time.sleep(0.25)
             out["load_s"] = round(time.perf_counter() - began, 1)
             out["vram_loaded_mib"] = vram_mib() - idle
-            if not args.no_trim and "--load-mode" not in args.extra:
-                _trim_working_set(server.pid)
             print(f"loaded in {out['load_s']} s, {out['vram_loaded_mib']} MiB", flush=True)
             suite.run(args.full, args.sweep)
             suite.stress(args.stress)
@@ -366,8 +362,6 @@ def main() -> None:
             out["error"] = f"{type(error).__name__}: {error}; exit code {server.poll()}"
             print(out["error"], flush=True)
         finally:
-            counters = _memory_counters(server.pid)
-            out["working_set_gib"] = round(counters[0] / 2 ** 30, 2) if counters else None
             stop.set()
             server.kill()
             server.wait()

@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -323,3 +325,20 @@ def test_invalid_hardware_fails_closed(factory) -> None:
 def test_all_supported_capabilities_are_resolved_when_unpinned() -> None:
     result = resolve_configuration(config(), hardware(), PipelineCatalog([pipeline("a")]))
     assert set(result.selections) == {"agentic"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows swap file")
+def test_a_managed_swap_file_grows_to_an_eighth_of_the_drive(monkeypatch):
+    import winreg
+    from orchestrator import resolution
+
+    gib = 1024 ** 3
+    files, disk = ["?:\\pagefile.sys"], [160, 6]
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, name: (files, 7))
+    monkeypatch.setattr(resolution.shutil, "disk_usage",
+                        lambda path: SimpleNamespace(total=disk[0] * gib, free=disk[1] * gib))
+    assert resolution._swap_growth_gib(12) == 6  # Only 6 GiB of disk are free.
+    assert resolution._swap_growth_gib(17) == 3
+    assert resolution._swap_growth_gib(20) == 0
+    files[0] = "C:\\pagefile.sys 1024 4096"  # Set by hand: it keeps its size.
+    assert resolution._swap_growth_gib(12) == 0

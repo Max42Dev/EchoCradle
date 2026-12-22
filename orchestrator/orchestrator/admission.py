@@ -7,6 +7,7 @@ direct callers and raises instead of waiting when memory does not fit.
 """
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -14,8 +15,11 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Iterator
 
 from .errors import OrchestratorError
+from .placement import MIN_EXPERT_CACHE_GIB
 from .resolution import HardwareSnapshot, ResolvedConfiguration, _budget
 from .storage import ManagedStorage
+
+log = logging.getLogger(__name__)
 
 
 class AdmissionError(OrchestratorError):
@@ -83,11 +87,12 @@ class Ticket:
 class RuntimeAdmission:
     """Retain loaded models until memory pressure requires inactive eviction.
 
-    Budget: live free memory (which already excludes everything resident) minus the
-    game reserve and safety margin must cover the request's peak (minus its measured
-    resident share when loaded), the remaining workspace of every active job (a full
-    peak while that job's model is still loading), and the workspace of every
-    *resident* role in ``reserve``. Unknown residency is never credited.
+    Budget (VRAM, RAM and, on Windows, allocatable memory: a program's RAM and VRAM both
+    count against RAM plus swap file): live free memory (which already excludes everything
+    resident) minus the game reserve and safety margin must cover the request's peak
+    (minus its measured resident share when loaded), the remaining workspace of every
+    active job (a full peak while that job's model is still loading), and the workspace of
+    every *resident* role in ``reserve``. Unknown residency is never credited.
     All jobs of a role share its one workspace (the peak covers every parallel job).
     Eviction unloads a loaded inactive model outside ``protected`` that holds the
     short resource (order: ``_victims``) and re-measures; nothing is evicted when
@@ -102,6 +107,10 @@ class RuntimeAdmission:
     every load: the resolver's split is the upper bound; when evicting idle models
     cannot make that fit, the load gets the VRAM that is free now (a smaller expert
     cache, slower but available).
+
+    A loaded, idle one gives VRAM back at once: before anything is evicted for VRAM (or
+    allocatable memory, which shrinking frees too), its expert cache shrinks (the host's
+    ``resize_vram``). ``regrow`` returns the VRAM once nothing runs.
     """
 
     def __init__(self, resolved: ResolvedConfiguration, storage: ManagedStorage,
@@ -252,10 +261,15 @@ class RuntimeAdmission:
             if other not in self._active:  # An active job's workspace is counted above.
                 extra = self._workspace(other)
                 reserved_vram, reserved_ram = reserved_vram + extra[0], reserved_ram + extra[1]
-        for resource, needed, required, reserved, available in (
+        checks = [
             ("vram", own[0], vram + reserved_vram, reserved_vram, budget.ai_vram_gib),
-            ("ram", own[1], ram + reserved_ram, reserved_ram, budget.ai_ram_gib),
-        ):
+            ("ram", own[1], ram + reserved_ram, reserved_ram, budget.ai_ram_gib)]
+        if hardware.available_commit_gib is not None:
+            reserved = reserved_vram + reserved_ram
+            checks.append(("commit", sum(own), vram + ram + reserved, reserved,
+                           # Below the reserve it is negative: that much is missing too.
+                           hardware.available_commit_gib - self.COMMIT_RESERVE_GIB))
+        for resource, needed, required, reserved, available in checks:
             # A role that allocates none of a resource cannot overcommit it (CPU-only
             # TTS waited a minute for VRAM while the LLM loaded, exp. 0120).
             if needed > 0 and required > available:
@@ -265,7 +279,11 @@ class RuntimeAdmission:
 
     def _share(self, other: str, resource: str) -> float:
         """Optimistic estimate of what unloading ``other`` frees (peak if unmeasured)."""
+        if resource == "commit":
+            return self._share(other, "vram") + self._share(other, "ram")
         pipeline = self.resolved.selections[other]
+        if resource == "vram" and pipeline.placement is not None:
+            return float(self.hosts[other].vram_budget_gib)  # Its size now, maybe shrunk.
         resident = (pipeline.resident_vram_gib if resource == "vram"
                     else pipeline.resident_ram_gib)
         peak = pipeline.peak_vram_gib if resource == "vram" else pipeline.peak_ram_gib
@@ -280,7 +298,11 @@ class RuntimeAdmission:
         succeed. Admission re-measures after every unload, so an upper bound here
         never over-evicts: it only stops the first unload from being ruled out.
         """
+        if resource == "commit":
+            return self._bound(other, "vram") + self._bound(other, "ram")
         pipeline = self.resolved.selections[other]
+        if resource == "vram" and pipeline.placement is not None:
+            return self._share(other, resource)
         peak = pipeline.peak_vram_gib if resource == "vram" else pipeline.peak_ram_gib
         return max(self._share(other, resource), float(peak or 0))
 
@@ -302,12 +324,16 @@ class RuntimeAdmission:
         ``shortfall``. Among those, a model that covers the shortfall alone goes first
         (one reload instead of several), then the cheapest to reload, then the least
         recently used, then load order. A fresh snapshot after each unload decides
-        whether more must go.
+        whether more must go. While another model works, a ``retain`` role waits for it
+        instead of evicting another one: a voice job of 0.8 GiB threw out the LLM, 200 s
+        to load again (exp. 0124).
         """
         order = {other: index for index, other in enumerate(self._leases)}
+        waits = role in self.retain and any(other != role for other in self._active)
         candidates = [other for other in self._leases
                       if other != role and other not in self._active
                       and other not in protected and other not in self._loading
+                      and not (waits and other in self.retain)
                       and (resource is None or self._share(other, resource) > 0)]
 
         def tier(other: str) -> int:
@@ -331,9 +357,11 @@ class RuntimeAdmission:
 
     def _check_with_eviction(self, role: str, reserve: Iterable[str],
                              protected: frozenset[str],
-                             keep: frozenset[str] = frozenset()) -> list[str]:
+                             keep: frozenset[str] = frozenset(),
+                             preload: bool = False) -> list[str]:
         evicted: list[str] = []
         cap = self._cap(role)
+        shrunk = False
         unloaded = role not in self._leases and role not in self._active
         if cap is not None and unloaded:
             self._allotted[role] = cap  # Each load starts from the full split.
@@ -345,9 +373,18 @@ class RuntimeAdmission:
                 if error.code != "INSUFFICIENT_RESOURCES":
                     raise
                 shortfall = error.required_gib - error.available_gib
-                victims = self._victims(role, protected, keep, error.resource, shortfall)
-                if not victims or shortfall > self._frees(victims, error.resource):
-                    if cap is not None and unloaded and error.resource == "vram":
+                elastic, spare = (self._elastic(role) if error.resource != "ram"
+                                  and not shrunk else (None, 0.0))
+                if elastic is not None and spare >= shortfall:
+                    shrunk = True  # Once: evictions must free what it could not.
+                    self._resize(elastic, -min(spare, shortfall + self.SHRINK_HEADROOM_GIB))
+                    continue
+                victims = self._victims(role, protected, keep, error.resource,
+                                        shortfall - spare)
+                if not victims or shortfall > (self._frees(victims, error.resource)
+                                               + (0.0 if elastic in victims else spare)):
+                    if (cap is not None and unloaded and error.resource != "ram"
+                            and not preload):
                         self._shrink(role, reserve, shortfall)
                         return evicted
                     raise  # Hopeless now: never evict a model for nothing.
@@ -356,6 +393,11 @@ class RuntimeAdmission:
 
     #: VRAM a shrunken split leaves free for the live budget's drift.
     SHRINK_HEADROOM_GIB = 0.25
+    #: Allocatable memory (RAM + swap file) kept for Windows, the game and drift. A start
+    #: that runs into the limit crashes (Blender did beside Qwen4, exp. 0124).
+    COMMIT_RESERVE_GIB = 2.0
+    #: Least VRAM worth growing for (the engine moves its cache in 0.5 GiB pieces).
+    REGROW_STEP_GIB = 0.5
 
     def _shrink(self, role: str, reserve: Iterable[str], shortfall: float) -> None:
         """Re-plan an unloaded split for the VRAM free now (a smaller expert cache).
@@ -374,6 +416,46 @@ class RuntimeAdmission:
                 pass
         self._allotted[role] = full
         self._check_budget(role, reserve)  # Raises the shortage with the full split.
+
+    def _elastic(self, role: str) -> tuple[str | None, float]:
+        """The loaded, idle model that can shrink for ``role`` now, and by how many GiB."""
+        for other in self._leases:
+            if (other != role and other not in self._active and other not in self._loading
+                    and self._cap(other) is not None
+                    and hasattr(self.hosts[other], "resize_vram")):
+                placement = self.resolved.selections[other].placement
+                floor = placement.gpu_base_vram_gib + MIN_EXPERT_CACHE_GIB
+                return other, max(0.0, self.hosts[other].vram_budget_gib - floor)
+        return None, 0.0
+
+    def _resize(self, role: str, gib: float) -> None:
+        """Grow (or, negative, shrink) a loaded model's VRAM by about ``gib``."""
+        device_id = self.resolved.budget.device_id
+        device = next(d for d in self._snapshot().devices if d.id == device_id)
+        try:
+            now = self.hosts[role].resize_vram(gib, device.free_vram_gib)
+        except Exception as error:  # noqa: BLE001 - it keeps its size; eviction still works
+            log.warning("%s kept its VRAM: %s", role, error)
+        else:
+            log.info("%s now uses %.2f GiB VRAM (asked for %+.2f)", role, now, gib)
+
+    def regrow(self) -> None:
+        """While nothing runs, give a shrunken model the VRAM that is free now."""
+        with self._condition:
+            role, _ = self._elastic("")
+            if role is None or self._active or self._loading or self._stopping:
+                return
+            missing = self._allotted.get(role, 0.0) - self.hosts[role].vram_budget_gib
+            if missing < self.REGROW_STEP_GIB:
+                return
+            hardware = self._snapshot()
+            device = next(d for d in hardware.devices if d.id == self.resolved.budget.device_id)
+            free = (_budget(self.resolved.config, hardware, device).ai_vram_gib
+                    - self.SHRINK_HEADROOM_GIB)
+            if hardware.available_commit_gib is not None:
+                free = min(free, hardware.available_commit_gib - self.COMMIT_RESERVE_GIB)
+            if min(missing, free) >= self.REGROW_STEP_GIB:
+                self._resize(role, min(missing, free))
 
     def _evict(self, other: str) -> None:
         self._unload(other)
@@ -489,12 +571,9 @@ class RuntimeAdmission:
             if exclusive and self._active.get(role, 0) >= self.parallel(role):
                 raise AdmissionError(role, code="MODEL_BUSY", resource="instance")
             self._forget_dead(role)
-            if preload:
-                self._check_budget(role, tuple(reserve))  # Raises unless it fits free memory.
-                evicted = []
-            else:
-                evicted = self._check_with_eviction(role, tuple(reserve), protection,
-                                                    frozenset(keep))
+            evicted = self._check_with_eviction(
+                role, tuple(reserve), frozenset(self.hosts) if preload else protection,
+                frozenset(keep), preload)
             self._active[role] = self._active.get(role, 0) + 1
             ticket = Ticket(self, role, protection)
             ticket.preloading = preload

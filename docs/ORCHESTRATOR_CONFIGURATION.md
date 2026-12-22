@@ -48,8 +48,7 @@ text/speech eligibility gate.**
     "vram_safety_margin_fraction": 0.10,
     "game_ram_reserve_gib": 4.0,
     "device": "auto",
-    "residency": "resident",
-    "vram_caps": {}
+    "residency": "resident"
   },
   "pipelines": {},
   "provisioning": {
@@ -84,13 +83,9 @@ text/speech eligibility gate.**
   Its scheduled peak is the largest independent load in each memory dimension.
   Quality is balanced across roles with deterministic resource/ID tie-breaks;
   free disk does not downgrade selection.
-- `vram_caps` (optional, GiB per capability, e.g. `{"agentic": 12.0}`) limits how much
-  VRAM a placement-aware model (the MoE text model) may take. Without a cap it takes
-  all VRAM the budget leaves it; with one, the rest of its weights go to system RAM
-  (slower, needs that RAM free) and the freed VRAM stays for other models or the game.
-  Unknown capabilities and negative or non-numeric values are rejected. Measured on a
-  22.5 GiB L4 (exp. 0124): `agentic` 10.0 loads Qwen4 at ~9.5 GiB (3.2 GiB of it is the
-  cache of recently used experts) and Dust or DreamShaper loads beside it, no eviction.
+- The text model needs no VRAM setting: it loads with all VRAM the budget leaves it, gives
+  some back within 0.3 s whenever another model needs it, and takes it back 5 s after the
+  last job.
 - Both modes reuse resident models. Before loading or inference, admission rechecks
   live memory and reserves active request workspaces. Under memory pressure it
   unloads inactive models oldest-loaded-first, rechecking after each unload, and

@@ -673,6 +673,7 @@ class _Runtime:
                         role, reserve=reserve, protected=protected or (),
                         preload=protected is None)),
                 preempt=self._preempt,
+                idle=lambda: self.facade.regrow(),
                 parallel=self._parallel,
             )
         return self.scheduler
@@ -2265,7 +2266,8 @@ def main(argv: list[str] | None = None) -> int:
         diagnostic_path = os.environ.get("ECHOCRADLE_SERVICE_LOG")
         if diagnostic_path:
             # Trusted launcher environment only; never accept a request-supplied path.
-            # Capture this module, not access/native logs, headers, bodies or environment.
+            # Capture jobs and memory decisions, not access/native logs, headers, bodies
+            # or environment.
             logging_config["formatters"]["diagnostic"] = {
                 "()": _ServiceLogFormatter, "token": token,
             }
@@ -2274,9 +2276,10 @@ def main(argv: list[str] | None = None) -> int:
                 "mode": "a", "encoding": "utf-8", "errors": "backslashreplace",
                 "formatter": "diagnostic",
             }
-            logging_config["loggers"][log.name] = {
-                "handlers": ["default", "diagnostic"], "level": "INFO", "propagate": False,
-            }
+            for name in (log.name, "orchestrator.admission"):
+                logging_config["loggers"][name] = {
+                    "handlers": ["default", "diagnostic"], "level": "INFO", "propagate": False,
+                }
         server = uvicorn.Server(uvicorn.Config(
             app, host="127.0.0.1", port=port, workers=1, access_log=False,
             ws_max_size=JSON_LIMIT, ws_max_queue=4, ws_per_message_deflate=False,

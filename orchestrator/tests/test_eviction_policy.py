@@ -42,6 +42,7 @@ class Rig:
             for role, (peak_v, res_v, peak_r, res_r) in models.items()}
         self.hosts = {role: Host(role, m[1], m[3]) for role, m in models.items()}
         self.vram, self.ram = vram, ram
+        self.commit: float | None = None  # RAM + swap file: no limit.
         self.clock = [100.0]
         resolved = SimpleNamespace(selections=selections, config=config(),
                                    budget=SimpleNamespace(device_id="cuda:0"))
@@ -59,8 +60,10 @@ class Rig:
     def snapshot(self) -> HardwareSnapshot:
         used_v = sum(h.vram for h in self.hosts.values() if h.loaded_model_id)
         used_r = sum(h.ram for h in self.hosts.values() if h.loaded_model_id)
-        return HardwareSnapshot((GPUDevice("cuda:0", self.vram, self.vram - used_v),),
-                                self.ram - used_r, 1, 123)
+        return HardwareSnapshot(
+            (GPUDevice("cuda:0", self.vram, self.vram - used_v),), self.ram - used_r, 1, 123,
+            available_commit_gib=(None if self.commit is None
+                                  else self.commit - used_v - used_r))
 
     def run(self, role: str, seconds: float = 1.0) -> list[str]:
         """Admit, load (taking ``seconds``) and finish one job; returns its evictions."""
@@ -284,7 +287,8 @@ def test_split_loads_with_less_vram_instead_of_waiting_forever(rig):
 
 
 def test_idle_models_are_evicted_before_the_split_shrinks(rig):
-    r = placed_rig(rig, cap=15.0, vram=17, others={"image": (3.4, 3.4, 0, 0)})  # 13.6 left beside it
+    # 13.6 GiB are left beside the picture model.
+    r = placed_rig(rig, cap=15.0, vram=17, others={"image": (3.4, 3.4, 0, 0)})
     r.run("image")
     assert r.run("agentic") == ["image"]
     assert r.hosts["agentic"].launched_with == 15.0  # The full split, not a smaller one.
@@ -309,3 +313,107 @@ def test_cpu_only_role_is_not_held_back_by_a_loading_gpu_model(rig):
         speech.release()
     finally:
         llm.release()
+
+
+def elastic_rig(rig, *, vram: float, others):
+    """An LLM loaded with 15 GiB (10.5 of them expert cache) that can resize live."""
+    r = placed_rig(rig, cap=15.0, vram=vram, others=others)
+    r.admission.retain = frozenset({"agentic"})
+    host = r.hosts["agentic"]
+    host.resizes = []
+
+    def resize_vram(gib: float, free_gib: float) -> float:
+        assert free_gib == r.snapshot().devices[0].free_vram_gib
+        host.vram = max(5.0, min(15.0, host.vram + gib))
+        host.resizes.append(round(host.vram, 2))
+        host.vram_budget_gib = host.vram
+        return host.vram
+
+    host.resize_vram = resize_vram
+    r.run("agentic")
+    return r
+
+
+def test_the_llm_gives_vram_back_before_anything_is_evicted_and_regrows(rig):
+    r = elastic_rig(rig, vram=20, others={"image": (3, 2, 0, 0), "object_3d": (5, 5, 0, 0)})
+    assert r.run("image") == [] and r.hosts["agentic"].resizes == []  # 5 GiB were free.
+    assert r.run("object_3d") == []
+    assert r.hosts["agentic"].resizes == [12.75]  # 3 free, 5 needed, 0.25 headroom.
+    r.admission.regrow()  # Everything stays loaded: only the headroom is free.
+    assert r.hosts["agentic"].resizes == [12.75]
+    r.admission._unload("object_3d")
+    r.admission.regrow()
+    assert r.hosts["agentic"].vram == 15.0
+
+
+def test_the_llm_keeps_its_vram_while_it_answers(rig):
+    r = elastic_rig(rig, vram=17, others={"image": (3, 2, 0, 0)})
+    chat = r.admission.admit("agentic")
+    try:
+        with pytest.raises(AdmissionError):
+            r.admission.admit("image")
+        r.admission.regrow()
+        assert r.hosts["agentic"].resizes == []
+    finally:
+        chat.release()
+
+
+def test_shrinking_and_evicting_work_together_or_not_at_all(rig):
+    others = {"image": (3, 2, 0, 0), "image_to_3d": (13, 9, 0, 0)}
+    r = elastic_rig(rig, vram=18.5, others=others)
+    r.run("image")
+    # 1.5 GiB free + 2 from the idle picture model + 10 from the cache.
+    assert r.run("image_to_3d") == ["image"] and r.hosts["agentic"].vram < 6
+    assert r.hosts["agentic"].loaded_model_id == "agentic"
+
+    r = elastic_rig(rig, vram=18.5, others={"image_to_3d": (13.8, 9, 0, 0)})
+    with pytest.raises(AdmissionError):  # The LLM is protected and cannot give enough.
+        r.admission.admit("image_to_3d", protected=("agentic",))
+    assert r.hosts["agentic"].resizes == [] and r.admission.evictions == []
+
+
+def test_a_host_that_cannot_resize_is_evicted_instead(rig):
+    r = elastic_rig(rig, vram=17, others={"object_3d": (5, 5, 0, 0)})
+
+    def refuse(gib: float, free_gib: float) -> float:
+        raise RuntimeError("busy")
+
+    r.hosts["agentic"].resize_vram = refuse
+    assert r.run("object_3d") == ["agentic"]
+
+
+def test_a_shrunken_llm_is_not_evicted_for_vram_it_no_longer_holds(rig):
+    r = elastic_rig(rig, vram=20, others={"object_3d": (10, 10, 0, 0),
+                                          "image_to_3d": (14, 9, 0, 0)})
+    r.run("object_3d")
+    assert r.hosts["agentic"].vram == 9.75
+    with pytest.raises(AdmissionError):  # 0.25 free + 9.75: never 14.
+        r.admission.admit("image_to_3d", protected=("object_3d",))
+    assert r.admission.evictions == []
+
+
+def test_ram_and_vram_together_must_fit_what_windows_can_allocate(rig):
+    # Exp. 0124: Blender crashed at start; RAM and VRAM were free, the swap file was full.
+    r = elastic_rig(rig, vram=30, others={"image": (3, 3, 2, 2), "object_3d": (5, 5, 2, 2)})
+    llm = r.hosts["agentic"]
+    r.commit = llm.vram + llm.ram + 2 + 6  # 6 GiB beside the reserve of 2.
+    assert r.run("image") == [] and llm.resizes == []
+    assert r.run("object_3d") == [] and llm.resizes == [8.75]  # 1 left, 7 needed.
+    r.admission.regrow()  # VRAM is free, allocatable memory is not.
+    assert llm.resizes == [8.75]
+
+
+def test_a_voice_job_waits_for_running_work_instead_of_evicting_the_llm(rig):
+    r = elastic_rig(rig, vram=30, others={"image": (3, 3, 2, 2), "tts": (0, 0, 0.8, 0.8)})
+    r.admission.retain = frozenset({"agentic", "tts"})
+    llm = r.hosts["agentic"]
+    r.commit = 5 + llm.ram + 2 + 5.5  # 0.5 GiB left beside the shrunken LLM and the picture.
+    picture = r.admission.admit("image")
+    try:
+        assert llm.resizes == [5.5]  # As small as it gets.
+        with pytest.raises(AdmissionError):
+            r.admission.admit("tts")
+    finally:
+        picture.release()
+    assert r.run("tts") == []  # The picture is done: there is room.
+    assert llm.loaded_model_id is not None

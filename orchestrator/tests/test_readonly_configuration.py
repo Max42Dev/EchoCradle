@@ -25,6 +25,7 @@ def test_default_facade_never_attempts_mkdir(
     monkeypatch.setattr(probe_module, "_query_nvidia_smi", lambda: [])
     monkeypatch.setattr(probe_module, "_total_ram_gb", lambda: 32.0)
     monkeypatch.setattr(resolution, "_available_ram_gib", lambda: 12.0)
+    monkeypatch.setattr(resolution, "_available_commit_gib", lambda: 40.0)
     disk_paths = []
 
     def disk_usage(path: Path) -> SimpleNamespace:

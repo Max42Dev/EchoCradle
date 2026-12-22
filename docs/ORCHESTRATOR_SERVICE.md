@@ -277,13 +277,21 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
   waiting `hold_after` (300 s) also later jobs of its own priority, so it cannot
   starve. A model with a running job is never evicted.
 * Memory is decided from numbers only: each pipeline's expected peak and resident
-  VRAM/RAM against what is free now. Jobs of one loaded model share its peak. Work that must leave room for interactive
-  models also leaves the RAM they booked but have not touched yet (a split LLM's
-  experts are mapped file pages that enter RAM on first use).
+  VRAM/RAM against what is free now. On Windows a third limit counts: RAM plus swap
+  file, against which a program's RAM *and* VRAM are charged (a self-managed swap file
+  stops at an eighth of the system drive). 2 GiB of it stay free. Jobs of one loaded
+  model share its peak. Work that must leave room for interactive models also leaves the
+  RAM they may still allocate.
+* The text model's VRAM is dynamic: the part above its 6.3 GiB base is a cache of its
+  experts. It loads with the whole VRAM budget and evicts idle models for that. When another job lacks VRAM or
+  allocatable memory and the text model is not answering, its cache shrinks first, down
+  to 1 GiB; only if that is not enough is a model evicted. Once nothing was queued or
+  running for 5 s, it grows back into the VRAM that is free then. Nothing is reloaded
+  for either step.
 * Models load ahead: when nothing lacks memory, the model of a job whose
   dependencies are all running is loaded meanwhile, into free memory only. For a
-  blocking job it may also evict what that job would evict a moment later: idle
-  models no queued or running job needs (the LLM behind a loading screen). The load
+  blocking job it may also evict idle models no queued or running job needs, but never
+  the LLM, whose reload takes minutes. The load
   is aborted when a job of higher priority lacks memory or interactive models are
   about to be restored.
 * Interactive models (LLM, TTS, STT) stay loaded during play: while resident,

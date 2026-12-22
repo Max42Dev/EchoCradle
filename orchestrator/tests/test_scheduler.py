@@ -57,6 +57,7 @@ class Rig:
         self.running: dict[str, object] = {}
         self.failed: dict[str, BaseException] = {}
         self.warmed: list[str] = []
+        self.idled: list[float] = []
         #: Roles whose job "start" leaves the model load running (preemptible).
         self.slow_loads: set[str] = set()
         #: Early or restoring loads still running, by role (roles in ``slow_loads``).
@@ -71,6 +72,7 @@ class Rig:
                     role, reserve=reserve, protected=protected or (),
                     preload=protected is None)),
             preempt=self.preempt, parallel=self.admission.parallel,
+            idle=lambda: self.idled.append(self.clock[0]),
             clock=lambda: self.clock[0])
         self.provisioning: dict[str, Future] = {}
 
@@ -668,3 +670,20 @@ def test_an_early_load_gives_way_only_to_higher_priority(rig):
     r.scheduler.warm_done("image_to_3d")
     r.scheduler.pump()
     assert "chat" in r.started()
+
+
+def test_idle_is_reported_once_after_the_last_work(rig):
+    r = rig({"image": 3})
+    r.submit("picture", "image")
+    r.finish("picture")
+    r.scheduler.pump()
+    assert r.idled == []  # The next stage may follow at once.
+    r.clock[0] += 5
+    r.scheduler.pump()
+    r.scheduler.pump()
+    assert r.idled == [1005.0]
+    r.submit("picture-2", "image")
+    r.finish("picture-2")
+    r.clock[0] += 5
+    r.scheduler.pump()
+    assert len(r.idled) == 2

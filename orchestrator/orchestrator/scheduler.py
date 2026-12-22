@@ -53,6 +53,8 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
   e.g. when the player travels to an area whose background preparation is still running.
   Priorities are never lowered and a running job is never interrupted.
 * Interactive jobs use ordinary admission: they may evict any idle model.
+* Once nothing was queued or running for ``restore_delay`` seconds, ``idle`` is called:
+  the text model takes back the VRAM it gave to that work.
 * Evictions prefer models that no queued job needs (``keep``), and never happen
   when even evicting every candidate could not make the job fit. While another job
   runs (memory will come back), a non-interactive job does not evict a model that
@@ -122,6 +124,7 @@ class Scheduler:
                  ahead: Callable[[str, tuple[str, ...], tuple[str, ...] | None],
                                  Ticket | None] | None = None,
                  preempt: Callable[[Entry], bool] | None = None,
+                 idle: Callable[[], None] = lambda: None,
                  interactive_roles: Iterable[str] = INTERACTIVE_ROLES,
                  restore_delay: float = 5.0,
                  parallel: Callable[[str], int] = lambda role: 1,
@@ -136,6 +139,7 @@ class Scheduler:
         self._admit, self._prepare, self._start = admit, prepare, start
         self._fail, self._changed, self._warm = fail, changed, warm
         self._ahead, self._preempt = ahead, preempt
+        self._idle, self._idle_called = idle, False
         #: role -> (ticket, priority of the job it is for) of its running early load.
         self._early: dict[str, tuple[Ticket, str]] = {}
         self.restore_delay = restore_delay
@@ -478,6 +482,7 @@ class Scheduler:
         self._preempt_loading(interactive_short)
         self._restore_interactive()
         self._load_ahead(short)
+        self._when_idle()
 
     def _reject(self, entry: Entry, error: BaseException) -> None:
         with self._lock:
@@ -572,6 +577,19 @@ class Scheduler:
                 continue  # No room (retried on a later pass): it loads with its first job.
             if ticket is not None:
                 self._load(role, ticket, early=entry.priority)
+
+    def _when_idle(self) -> None:
+        """Call ``idle`` once whenever nothing was queued or running for ``restore_delay``."""
+        with self._lock:
+            if (self._entries or self._running or self._busy or self._restore
+                    or self._stopping):
+                self._idle_called = False
+                return
+            if (self._idle_called
+                    or self._clock() - self._last_preparation_end < self.restore_delay):
+                return
+            self._idle_called = True
+        self._idle()
 
     def _load(self, role: str, ticket: Ticket, *, early: str | None = None) -> None:
         """Hand an admitted load without a job to ``warm``; the role is busy meanwhile."""

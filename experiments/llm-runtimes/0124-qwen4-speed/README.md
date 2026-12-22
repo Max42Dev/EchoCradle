@@ -1,20 +1,21 @@
 # 0124 — Speeding up Qwen4 for the game
 
-**Status:** running
+**Status:** done
 **Date:** 2026-12-22
 **Author:** agent
 
 ## Question
 
-Which llama.cpp settings make the orchestrator's Qwen4 (`qwen4-35b-a3b-ud-q4kxl`) faster on
-the game's own calls, inside the same 10 GiB VRAM cap and without changing the weights?
+What makes the orchestrator's Qwen4 (`qwen4-35b-a3b-ud-q4kxl`) faster on the game's own calls,
+without changing the weights?
 
 ## Setup
 
 - **OS:** Windows Server 2022, **GPU:** NVIDIA L4 23 GB, **CPU:** EPYC 7R13 4 cores / 8
   threads, **RAM:** 31.5 GiB
 - **Runtime:** llama.cpp b13007 (before) and b13603, win-cuda-12.4-x64
-- **Flags:** those of `TextHost` (5 slots, 32k context, vision projector on the GPU)
+- **Flags:** those of `TextHost` at commit 2945bc6 (5 slots, 32k context, vision projector on
+  the GPU); `src/bench.py` measures llama.cpp only
 
 `src/game_prompts.py` holds the game's real prompts, tools and schemas: NPC chat, narrator,
 region JSON, a Blender script edit, long prompts and a 10-question quiz. `src/bench.py`
@@ -91,3 +92,39 @@ model ahead of its job never evicts the text model.
 Costs of the change: every load takes 200-300 s; Windows grew its swap file from 12 to
 20 GB; TripoSG and the animation models need more RAM than is left (8.5 and 7 GiB), so new
 characters still evict Qwen4 behind a loading screen on a 32 GB PC.
+
+### 3. Dynamic VRAM instead of a fixed 10 GiB cap: kept
+
+Qwen4 loads with all VRAM the budget leaves it (15.3 GiB), gives some back when another
+model needs it, and takes it back when nothing runs (`RuntimeAdmission`). One load, resized
+live with `src/vram_steps.py`; three NPC answers and one script edit per size:
+
+| Qwen4's VRAM | Expert cache | Writing, chat | Reading, chat | Writing, script |
+| --- | --- | --- | --- | --- |
+| 7.3 GiB | 1.0 GiB | 36-40 tok/s | 384-390 tok/s | 66 tok/s |
+| 9.8 GiB (the old cap) | 3.5 GiB | 36-47 tok/s | 632-654 tok/s | 90 tok/s |
+| 15.3 GiB | 9.0 GiB | 45-54 tok/s | 882-928 tok/s | 117-123 tok/s |
+
+Shrinking took 0.25 s and growing back 1.3 s, both including the 0.2 s wait for the driver.
+
+Real game, same saved world and steps as above:
+
+| | fixed 10 GiB cap | dynamic, no commit check | dynamic, final |
+| --- | --- | --- | --- |
+| Entering the world | 307 s | 333 s | 333 s, 190 s of it waiting for Qwen4 to load |
+| Travel, one new object | 102 s | 216 s (Blender crashed, built twice) | 144 s |
+| NPC answers | 10.2 / 6.8 / 5.0 s | 8.5 / 5.5 / 7.3 s | 9.1 / 13.7 / 10.4 s (the last one twice as long) |
+| Highest VRAM use | 15.7 GB | 17.2 GB | 16.6 GB |
+| Lowest free RAM | 1.6 GiB | 1.9 GiB | 2.7 GiB |
+
+One run each, so differences of a few seconds mean nothing. Travel is slower than with the
+cap: the bigger Qwen4 evicts the picture model at load, which needs ~50 s to come back.
+
+- **Allocatable memory is a third limit.** Windows charges RAM and VRAM of every program
+  against RAM plus swap file. With RAM and VRAM free, 1.8 GiB of it were left and Blender
+  crashed at start. Admission now checks it; shrinking Qwen4 frees it 1:1.
+- **Keeping the picture model during Qwen4's load: dropped.** Travel 144 s, and in the next
+  run memory got so tight that a 0.8 GiB voice job evicted Qwen4. Such jobs now wait while
+  another model works.
+- **The engine can count too much memory as free** (8.2 GiB, nvidia-smi 6.4, picture model
+  loaded): it gave nothing back. The request is repeated in the engine's own numbers.

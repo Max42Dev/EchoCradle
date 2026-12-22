@@ -29,6 +29,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import math
 import os
 import socket
 import subprocess
@@ -936,6 +937,38 @@ class TextHost:
         except urllib.error.URLError as exc:
             raise HostError(f"cannot reach {self._base()}: {exc}") from exc
 
+    def resize_vram(self, gib: float, free_gib: float) -> float:
+        """Grow (or, negative, shrink) the expert cache by ``gib``; ``free_gib`` is free now.
+
+        Works between requests (< 0.1 s to shrink, ~0.5 s to grow) and never grows past the
+        cache the server started with. Returns the VRAM budget the model uses from now on.
+        """
+        assert self.placement is not None and self.vram_budget_gib is not None
+        plan = self.placement.plan(self.vram_budget_gib,
+                                   max(0, self.context - self.default_context))
+        wanted = max(0.0, plan.expert_cache_gib + gib)
+        cache, free = self._keep_vram_free(free_gib - gib)
+        if cache > wanted:
+            # The engine takes "free" from CUDA, which can miss other programs' memory on
+            # Windows (1.8 GiB too much beside the picture model: nothing was given back,
+            # exp. 0124). Ask again in its own numbers.
+            cache, _ = self._keep_vram_free(free + cache - wanted)
+        time.sleep(0.2)  # The driver reports the freed memory a moment later.
+        self.vram_budget_gib = plan.vram_gib - plan.expert_cache_gib + cache
+        return self.vram_budget_gib
+
+    def _keep_vram_free(self, gib: float) -> tuple[float, float]:
+        """The engine resizes until it sees ``gib`` free; returns its (cache, free) in GiB."""
+        request = urllib.request.Request(
+            f"{self._base()}/v1/vram", headers={"Content-Type": "application/json"},
+            data=json.dumps({"reserve_mib": math.ceil(max(0.0, gib) * 1024)}).encode())
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                answer = json.load(response)
+            return int(answer["expert_cache_mib"]) / 1024, int(answer["vram_free_mib"]) / 1024
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise HostError(f"The text server did not resize its VRAM: {exc}") from exc
+
     def _start_server(self, model: InstalledModel) -> None:
         engine, script = self._runtime_file("strata.exe"), self._runtime_file("serve/server.py")
         control = script.parents[1]
@@ -1003,7 +1036,7 @@ class TextHost:
             "model_name": model.descriptor.id, "arch": "qwen4exp",
             "log": str(pack / "home" / "engine.log"), "lib_dirs": [], "port": self.port,
             "drafting": "off", "gpu": self.main_gpu or 0, "gpus_asked": True,
-            "open_browser": False, "engine_silence_s": ENGINE_SILENCE_S, "env": ENGINE_ENV,
+            "open_browser": False, "vram_elastic": True, "engine_silence_s": ENGINE_SILENCE_S, "env": ENGINE_ENV,
             "args": ["--pack", str(pack), "--native", str(dense),
                      "--native-dense-gguf", str(dense), "--ple-gguf", str(table),
                      "--expert-profile", str(pack / "expert-profile.bin"),
