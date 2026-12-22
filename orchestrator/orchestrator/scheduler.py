@@ -23,6 +23,13 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
   later job of the same priority that fits may start meanwhile. It holds back every
   lower-priority job (``queued_behind``), and once it has waited ``hold_after`` seconds
   also every later job of its own priority, so it can never starve.
+* Models load ahead: once every job of a pass was considered and none lacks memory, the
+  model of a job whose dependencies are all running is loaded meanwhile (``warm``), so
+  its load overlaps the work before it (a mesh model beside the picture it waits for).
+  Only into free memory beside every reservation, except that for a blocking job it may
+  evict what that job would evict a moment later: idle models no queued or running job
+  needs. The load gives way (it is aborted) when a job of higher priority lacks memory
+  or interactive models are about to be restored.
 * Interactive models (LLM, TTS, STT) stay loaded during play: while one is resident,
   a *background* job must fit beside its workspace and may never evict it (a reload
   costs the player minutes, exp. 0120). Only a *blocking* job (the player waits behind
@@ -95,7 +102,10 @@ class Scheduler:
     ``start(entry, ticket)`` must hand the job to an executor and return quickly;
     ``fail(entry, error)`` reports a job that can never be admitted;
     ``changed(entry)`` reports a phase or wait-reason change;
-    ``warm(role, ticket)`` reloads an evicted interactive model (``Ticket`` use);
+    ``warm(role, ticket)`` loads a model without a job (``Ticket`` use), then calls
+    ``warm_done``: an evicted interactive model, or one ahead of its first job;
+    ``ahead(role, reserve, protected)`` admits such an early load, or returns ``None``
+    when the model is loaded already; ``protected`` ``None``: it may not evict at all;
     ``preempt(entry)`` asks a running job's model load to abort and returns whether it
     was accepted; the owner then calls ``requeue(key)`` instead of ``finish``.
     """
@@ -108,6 +118,8 @@ class Scheduler:
                  fail: Callable[[Entry, BaseException], None],
                  changed: Callable[[Entry], None] = lambda entry: None,
                  warm: Callable[[str, Ticket], None] | None = None,
+                 ahead: Callable[[str, tuple[str, ...], tuple[str, ...] | None],
+                                 Ticket | None] | None = None,
                  preempt: Callable[[Entry], bool] | None = None,
                  interactive_roles: Iterable[str] = INTERACTIVE_ROLES,
                  restore_delay: float = 5.0,
@@ -122,7 +134,9 @@ class Scheduler:
         self.interactive = frozenset(interactive_roles) & self.roles
         self._admit, self._prepare, self._start = admit, prepare, start
         self._fail, self._changed, self._warm = fail, changed, warm
-        self._preempt = preempt
+        self._ahead, self._preempt = ahead, preempt
+        #: role -> (ticket, priority of the job it is for) of its running early load.
+        self._early: dict[str, tuple[Ticket, str]] = {}
         self.restore_delay = restore_delay
         self._last_preparation_end = -float("inf")
         self._clock = clock
@@ -227,6 +241,7 @@ class Scheduler:
 
     def warm_done(self, role: str) -> None:
         with self._lock:
+            self._early.pop(role, None)
             self._vacate(role, f"warm:{role}")
             self._wake()
 
@@ -461,6 +476,7 @@ class Scheduler:
             self._changed(entry)
         self._preempt_loading(interactive_short)
         self._restore_interactive()
+        self._load_ahead(short)
 
     def _reject(self, entry: Entry, error: BaseException) -> None:
         with self._lock:
@@ -521,15 +537,56 @@ class Scheduler:
                 ticket = self._admit(role, (), (), ())
             except AdmissionError:
                 continue  # Retried on a later pass; restoring never blocks a job.
-            with self._lock:
-                if role in self._busy:
-                    ticket.release()
-                    continue
-                self._busy[role] = {f"warm:{role}"}
-                self._restore = [r for r in self._restore if r != role]
+            self._load(role, ticket)
+
+    def _load_ahead(self, short: list[Entry]) -> None:
+        """Load the models of the jobs that come next while their dependencies run."""
+        if self._ahead is None or self._warm is None:
+            return
+        with self._lock:
+            demand = max((RANK[e.priority] for e in short), default=-1)
+            restoring = bool(self._restore) and not self._restore_blocked()
+            for ticket, priority in self._early.values():
+                if restoring or demand > RANK[priority]:
+                    ticket.preempt()
+            if self._stopping or restoring or short:
+                return
+            coming: dict[str, Entry] = {}
+            for entry in self._ordered():
+                if (entry.pending and entry.pending <= self._running.keys()
+                        and entry.role not in self._busy
+                        and entry.role not in self.interactive):
+                    coming.setdefault(entry.role, entry)
+            needed = {e.role for e in (*self._entries.values(), *self._running.values())}
+            evicting = {role for role, entry in coming.items()
+                        if self._may_evict_interactive(entry)}
+        for role, entry in coming.items():
             try:
-                self._warm(role, ticket)
-            except BaseException:
+                if not self._provisioned(role):
+                    continue
+                ticket = (self._ahead(role, (), tuple(sorted(needed - {role})))
+                          if role in evicting else
+                          self._ahead(role, tuple(sorted(self.interactive)), None))
+            except AdmissionError:
+                continue  # No room (retried on a later pass): it loads with its first job.
+            if ticket is not None:
+                self._load(role, ticket, early=entry.priority)
+
+    def _load(self, role: str, ticket: Ticket, *, early: str | None = None) -> None:
+        """Hand an admitted load without a job to ``warm``; the role is busy meanwhile."""
+        with self._lock:
+            if role in self._busy or self._stopping:
                 ticket.release()
-                self.warm_done(role)
-                raise
+                return
+            self._busy[role] = {f"warm:{role}"}
+            self._restore = [r for r in self._restore if r != role]
+            self._restore += [r for r in ticket.evicted
+                              if r in self.interactive and r not in self._restore]
+            if early is not None:
+                self._early[role] = (ticket, early)
+        try:
+            self._warm(role, ticket)
+        except BaseException:
+            ticket.release()
+            self.warm_done(role)
+            raise

@@ -250,6 +250,13 @@ class TextHost:
         self._stop_process()
         self._model = None
 
+    def ram_used_gib(self) -> float | None:
+        """RAM the loaded server holds now: a split's experts are file pages that enter
+        RAM as requests first touch them, long after the load (None: unknown)."""
+        process = self._process
+        counters = _memory_counters(process.pid) if process is not None else None
+        return counters[0] / 2 ** 30 if counters is not None else None
+
     def _stop_process(self) -> None:
         if self._process is not None:
             self._process.terminate()
@@ -1106,8 +1113,14 @@ class TextHost:
         return plan.server_args()
 
     def _wait_for_health(self) -> None:
-        deadline = time.time() + self.startup_timeout_s
-        while time.time() < deadline:
+        """Wait until the server answers. A cold model reads for minutes from a slow or
+        shared disk, so only a load without any progress for ``startup_timeout_s`` fails."""
+        progress: tuple[int, int] | None = None
+        deadline = time.monotonic() + self.startup_timeout_s
+        while time.monotonic() < deadline:
+            counters = _memory_counters(self._process.pid) if self._process is not None else None
+            if counters is not None and counters != progress:
+                progress, deadline = counters, time.monotonic() + self.startup_timeout_s
             if self._process is not None and self._process.poll() is not None:
                 raise HostError(
                     f"llama-server exited with code {self._process.returncode}"
@@ -1118,7 +1131,7 @@ class TextHost:
                         return
             except (urllib.error.URLError, OSError):
                 time.sleep(0.5)
-        raise HostError(f"llama-server did not become healthy within {self.startup_timeout_s}s")
+        raise HostError(f"llama-server made no progress for {self.startup_timeout_s}s while loading")
 
     def _ensure_binary(self) -> Path:
         """Download and extract llama-server if it is not already present."""
@@ -1177,6 +1190,39 @@ def _debug_log() -> Any:
     path = Path(root).resolve()
     path.mkdir(parents=True, exist_ok=True)
     return (path / "llama-server.log").open("ab")
+
+
+def _memory_counters(pid: int) -> tuple[int, int] | None:
+    """(RAM bytes process ``pid`` holds now, mapped file pages included; its page faults
+    so far, which rise while it reads mapped weights), or None when unknown."""
+    if sys.platform != "win32" or type(pid) is not int:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD),
+                    *((name, ctypes.c_size_t) for name in (
+                        "peak_working_set", "working_set", "peak_paged", "paged",
+                        "peak_nonpaged", "nonpaged", "pagefile", "peak_pagefile"))]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p,
+                                                 wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    process_query_limited_information = 0x1000
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        return None
+    try:
+        counters = Counters(cb=ctypes.sizeof(Counters))
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return counters.working_set, counters.faults
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _trim_working_set(pid: int) -> None:

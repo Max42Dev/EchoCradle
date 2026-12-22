@@ -203,6 +203,10 @@ Background preload (`provisioning.preload`, default on): once the service is
 `provisioning.priority` order (default `stt, tts, agentic, image, object_3d,
 image_to_3d, animation`). Loading runs no inference and never evicts; a model that does not fit
 free memory is skipped (`preloads.<kind>.state = "skipped"`) and loads on demand.
+Models other than the interactive ones (LLM, TTS, STT) wait until no job has been
+queued or running for 5 s, so they never compete for the disk with a model a job
+waits for. A llama-server start fails only after 180 s without progress (memory or
+page faults unchanged), not after a fixed time: a cold model takes minutes.
 `GET /v1/capabilities` returns `startup.timeline` (milestones, seconds since the
 service started) and `startup.preload` (per-model state and stage times); Unity logs
 both as `TIMING` lines in Player.log.
@@ -259,15 +263,29 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
   chain of queued jobs waiting on it; run times are learned per role from finished
   jobs), then submission order. Long chains (picture, living 3D model, animation)
   start early and short ones (picture, object) fill the gaps, so a batch finishes
-  sooner. Running jobs are never interrupted; no job is skipped or dropped. One model instance runs one job at a time, or its pipeline's
-  `parallel_jobs` at once (Dust objects: 5 model slots); `model_busy` waits do not
-  hold back other roles. Each role has its own executor, so different stages
+  sooner. Running jobs are never interrupted; no job is skipped or dropped. One
+  model instance runs one job at a time, or its pipeline's `parallel_jobs` at once:
+  Dust objects 5 (model slots), TripoSG 2 (one infers on the GPU while the other's
+  CPU finish step runs in its own process), animation 3 (separate processes).
+  `model_busy` waits do not hold back other roles. Each role has its own executor, so different stages
   overlap whenever runtime admission says they fit. An `image_to_3d` job's
   `subject` picks its role: `object` -> `object_3d`, `living` -> `image_to_3d`.
 * A job that does not fit in memory waits while later jobs of its priority that
   fit run meanwhile. It holds back lower-priority jobs (`queued_behind`), and after
   waiting `hold_after` (300 s) also later jobs of its own priority, so it cannot
   starve. A model with a running job is never evicted.
+* Memory is decided from numbers only: each pipeline's expected peak and resident
+  VRAM/RAM against what is free now. Jobs of one loaded model share its peak; a
+  pipeline with `memory_per_job` (animation) is charged its peak for every running
+  job, so as many run at once as fit. Work that must leave room for interactive
+  models also leaves the RAM they booked but have not touched yet (a split LLM's
+  experts are mapped file pages that enter RAM on first use).
+* Models load ahead: when nothing lacks memory, the model of a job whose
+  dependencies are all running is loaded meanwhile, into free memory only. For a
+  blocking job it may also evict what that job would evict a moment later: idle
+  models no queued or running job needs (the LLM behind a loading screen). The load
+  is aborted when a job of higher priority lacks memory or interactive models are
+  about to be restored.
 * Interactive models (LLM, TTS, STT) stay loaded during play: while resident,
   a `background` job must fit beside their workspace and never evicts them
   (exp. 0120: a Qwen4 reload after a 3D job cost 88-114 s plus a cold first
@@ -289,9 +307,10 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
   A job whose model is loaded is never interrupted.
 * A caller may raise unfinished jobs' priority (`/v1/batches/{id}/priority`);
   priorities are never lowered and running jobs are never interrupted.
-* Client-side, `deadline_ms` likewise counts from the job's start: the Unity
-  client never abandons a queued job locally (e.g. a chat reply waiting behind a
-  background 3D model); each HTTP call has its own short bound, callers cancel.
+* Client-side, `deadline_ms` likewise counts from `timing.ready_ms` (the job's
+  model is loaded): the Unity client never abandons a queued or loading job locally
+  (e.g. a chat reply waiting behind a background 3D model or a cold LLM); each HTTP
+  call has its own short bound, callers cancel.
 * Diagnostics: with `ECHOCRADLE_SERVICE_LOG` set (trusted launcher environment)
   the service log records every admission (priority, role, evicted models) and
   each wait reason of an interactive job; `ECHOCRADLE_TEXT_DEBUG_DIR` appends the
@@ -311,7 +330,7 @@ Failure and cancellation propagate along dependencies (`DEPENDENCY_FAILED` /
 `running`, `waiting_tool`, or the terminal state), `wait` (reason: `dependency`,
 `model_busy`, `provisioning`, `resources` with required/available/reserved GiB,
 `queued_behind`), `batch_id`, `ref`, `depends_on`, `input_job` and `timing`
-(service-clock ms for queued/started/finished). Session jobs also get a
+(service-clock ms for queued/started/ready/finished; ready: the model is loaded). Session jobs also get a
 `job.state` event on every phase change; batches are followed by polling (the
 Python `ServiceClient.run_batch` and Unity `OrchestratorClient.SubmitBatchAsync`
 /`GetBatchAsync` turn revisions into progress callbacks).

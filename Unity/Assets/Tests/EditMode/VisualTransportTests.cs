@@ -258,7 +258,7 @@ public sealed class VisualTransportTests
             value["state"] = cancelled ? "cancelled" : Pending || Fault == "job" ? "running" : "succeeded";
             value["revision"] = cancelled ? 2 : 1; value["host_pending"] = Pending;
             value["phase"] = value["state"].DeepClone();
-            foreach (JProperty field in new JObject { ["priority"] = "blocking", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["finished_ms"] = JValue.CreateNull() } }.Properties())
+            foreach (JProperty field in new JObject { ["priority"] = "blocking", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["ready_ms"] = 0, ["finished_ms"] = JValue.CreateNull() } }.Properties())
                 value[field.Name] = field.Value.DeepClone();
             value["selected_model"] = JValue.CreateNull();
             value["error"] = cancelled ? new JObject { ["code"] = "CANCELLED", ["message"] = "Cancelled",

@@ -309,3 +309,39 @@ def test_cpu_only_role_is_not_held_back_by_a_loading_gpu_model(rig):
         speech.release()
     finally:
         llm.release()
+
+
+def test_per_job_memory_is_charged_for_every_running_job(rig):
+    r = rig({"animation": (4, 0, 2, 0), "image_to_3d": (9, 5, 0, 0)}, vram=15, ram=32)
+    for name, limits in (("animation", {"parallel_jobs": 3, "memory_per_job": True}),
+                         ("image_to_3d", {"parallel_jobs": 2})):
+        selections = r.admission.resolved.selections
+        selections[name] = replace(selections[name], workload_limits=limits)
+    mesh = [r.admission.admit("image_to_3d") for _ in range(2)]  # Both share one 9 GiB peak.
+    first = r.admission.admit("animation")
+    with pytest.raises(AdmissionError) as error:
+        r.admission.admit("animation")  # 9 + 4 + 4 > 15
+    assert (error.value.code, error.value.required_gib) == ("INSUFFICIENT_RESOURCES", 17)
+    for ticket in mesh:
+        ticket.release()
+    rest = [r.admission.admit("animation") for _ in range(2)]  # 3 x 4 GiB fit.
+    assert r.admission.pending_ram_gib() == 6
+    with pytest.raises(AdmissionError, match="MODEL_BUSY"):
+        r.admission.admit("animation")
+    for ticket in (first, *rest):
+        ticket.release()
+
+
+def test_background_work_leaves_the_ram_a_loaded_split_has_not_touched_yet(rig):
+    from test_placement import PROFILE
+    r = placed_rig(rig, cap=15.0, vram=40, ram=100, others={"image": (1, 1, 10, 0)})
+    r.run("agentic")
+    host, booked = r.hosts["agentic"], PROFILE.plan(15.0).ram_gib
+    r.ram = 12.0 + host.ram  # 12 GiB free now; the split still grows by what it booked and has not touched.
+    host.ram_used_gib = lambda: booked - 1.0
+    r.admission.admit("image", reserve=("agentic",)).release()
+    host.ram_used_gib = lambda: booked - 3.0
+    with pytest.raises(AdmissionError) as error:
+        r.admission.admit("image", reserve=("agentic",), protected=("agentic",))
+    assert error.value.resource == "ram" and error.value.reserved_gib == pytest.approx(3.0)
+    r.admission.admit("image", protected=("agentic",)).release()  # Nothing reserved.

@@ -1,9 +1,11 @@
-"""TripoSG image-to-3D worker: one object PNG -> normalised, textured contract GLB.
+"""TripoSG image-to-3D worker: one object PNG -> raw surface for ``triposg_finish``.
 
 Runs inside the isolated 3D worker interpreter as a resident worker (``resident.py``
 loads the models once via ``load``, then serves ``run`` per job; ``sitecustomize``
-blocks non-loopback network). ``main`` is the one-shot CLI for experiments.
-Pipeline, all local and offline:
+blocks non-loopback network). Only the GPU part runs here; ``triposg_finish.py`` turns
+the raw surface into the contract GLB in a process of its own, so the loaded model
+starts the next job meanwhile. ``main`` is the one-shot CLI (both parts) for experiments.
+All local and offline:
 
 1. Foreground (shared ``foreground`` helper): a valid input alpha is reused;
    otherwise BiRefNet (MIT, ``ZhengPeng7/BiRefNet``) predicts it. Largest
@@ -13,19 +15,14 @@ Pipeline, all local and offline:
 3. TripoSG (official pipeline from a pinned, patched checkout, fp16, flash
    decoder). The patch (``environment/patches/TripoSG.patch``) extracts the surface
    with scikit-image marching cubes when DISO (a CUDA source build) is absent.
-4. Clean-up + quadric decimation (pymeshlab) to <= ``--max-triangles``.
-5. Contract normalisation (Y-up, centred X/Z, base 0, longest side 1).
-6. xatlas UV unwrap, then ``projection_bake`` albedo from the reference view.
-7. ``mesh_contract.write_glb`` with provenance in ``asset.extras``.
 
-Side files (cut-out, conditioning image, texture, report JSON) go next to the
-output GLB, which is the orchestrator's scratch directory.
+Files (``raw.npz`` for the finish step, cut-out, conditioning image, report JSON) go to
+the output GLB's folder, which is the orchestrator's scratch directory.
 """
 from __future__ import annotations
 
 import argparse
 import gc
-import io
 import json
 import re
 import sys
@@ -118,54 +115,6 @@ def _conditioning(rgb: Any, alpha: Any, mask: Any) -> Any:
     return Image.fromarray((canvas * 255 + 0.5).astype(np.uint8))
 
 
-def _clean_and_decimate(vertices: Any, faces: Any, budget: int) -> tuple[Any, Any, dict]:
-    import numpy as np
-    import pymeshlab
-
-    used = np.unique(faces)
-    remap = np.full(len(vertices), -1, dtype=np.int64)
-    remap[used] = np.arange(len(used))
-    meshes = pymeshlab.MeshSet()
-    meshes.add_mesh(pymeshlab.Mesh(vertex_matrix=vertices[used].astype(np.float64),
-                                   face_matrix=remap[faces].astype(np.int32)))
-    raw_faces = len(faces)
-    meshes.meshing_merge_close_vertices()
-    meshes.meshing_remove_duplicate_faces()
-    meshes.meshing_remove_connected_component_by_face_number(
-        mincomponentsize=max(50, raw_faces // 1000))
-    meshes.meshing_remove_unreferenced_vertices()
-    target = budget
-    for _ in range(4):
-        if meshes.current_mesh().face_number() <= budget:
-            break
-        meshes.meshing_decimation_quadric_edge_collapse(
-            targetfacenum=target, preservenormal=True, planarquadric=True,
-            optimalplacement=True, autoclean=True)
-        target = int(target * 0.95)
-    mesh = meshes.current_mesh()
-    if not 0 < mesh.face_number() <= budget:
-        raise RuntimeError(f"Decimation failed: {mesh.face_number()} faces")
-    return (np.asarray(mesh.vertex_matrix(), dtype=np.float64),
-            np.asarray(mesh.face_matrix(), dtype=np.int64),
-            {"raw_faces": int(raw_faces), "raw_vertices_referenced": int(len(used))})
-
-
-def _unwrap(vertices: Any, faces: Any, size: int) -> tuple[Any, Any, Any]:
-    """xatlas charts packed for the target texture with a 4-texel gutter."""
-    import numpy as np
-    import xatlas
-
-    atlas = xatlas.Atlas()
-    atlas.add_mesh(vertices.astype(np.float32), faces.astype(np.uint32))
-    pack = xatlas.PackOptions()
-    pack.resolution, pack.padding, pack.bilinear = size, 4, True
-    atlas.generate(xatlas.ChartOptions(), pack)
-    if atlas.atlas_count != 1:
-        raise RuntimeError(f"UV packing produced {atlas.atlas_count} atlases")
-    mapping, uv_faces, uvs = atlas[0]
-    return mapping, uv_faces.astype(np.int64), uvs.astype(np.float64)
-
-
 def load(args: argparse.Namespace) -> dict[str, Any]:
     """TripoSG (fp16) and BiRefNet on the GPU, kept for every following job."""
     import torch
@@ -196,7 +145,6 @@ def run(state: dict[str, Any], job: argparse.Namespace) -> dict[str, Any]:
 
     import foreground
     import mesh_contract
-    import projection_bake
 
     args = argparse.Namespace(**{**vars(state["args"]), **vars(job)})
     pipe = state["pipe"]
@@ -230,8 +178,8 @@ def run(state: dict[str, Any], job: argparse.Namespace) -> dict[str, Any]:
         sample = pipe(image=condition, generator=generator, num_inference_steps=args.steps,
                       guidance_scale=args.guidance, flash_octree_depth=args.octree_depth,
                       use_flash_decoder=True).samples[0]
-    raw_vertices = np.asarray(sample[0], dtype=np.float64)
-    raw_faces = np.asarray(sample[1], dtype=np.int64)
+    vertices = np.asarray(sample[0], dtype=np.float64)
+    faces = np.asarray(sample[1], dtype=np.int64)
     del sample
     torch.cuda.synchronize()
     peak_allocated = torch.cuda.max_memory_allocated()
@@ -239,27 +187,6 @@ def run(state: dict[str, Any], job: argparse.Namespace) -> dict[str, Any]:
     gc.collect()
     torch.cuda.empty_cache()
     now = mark("triposg_inference", now)
-
-    vertices, faces, cleanup = _clean_and_decimate(raw_vertices, raw_faces, args.max_triangles)
-    del raw_vertices, raw_faces
-    now = mark("decimate", now)
-
-    # TripoSG's canonical frame is already glTF-like: +Y up, front +Z.
-    vertices = mesh_contract.normalize(mesh_contract.to_y_up(vertices, "+y"))
-    faces = mesh_contract.outward(vertices, faces)
-    normals = mesh_contract.vertex_normals(vertices, faces)
-    mapping, uv_faces, uvs = _unwrap(vertices, faces, args.texture_size)
-    vertices, normals = vertices[mapping], normals[mapping]
-    now = mark("uv_unwrap", now)
-
-    camera = projection_bake.fit_camera(vertices, uv_faces, mask, seed=args.seed)
-    texture, bake_stats = projection_bake.bake(vertices, normals, uv_faces, uvs, rgb, mask,
-                                               camera, size=args.texture_size)
-    stream = io.BytesIO()
-    Image.fromarray(texture).save(stream, format="PNG", optimize=True)
-    texture_png = stream.getvalue()
-    (scratch / "texture.png").write_bytes(texture_png)
-    now = mark("texture_bake", now)
 
     settings = {"steps": args.steps, "guidance": args.guidance,
                 "octree_depth": args.octree_depth, "max_triangles": args.max_triangles,
@@ -269,10 +196,10 @@ def run(state: dict[str, Any], job: argparse.Namespace) -> dict[str, Any]:
     extras = mesh_contract.provenance(
         backend=BACKEND, pipeline_id=args.pipeline_id, model_revision=args.model_revision,
         source_revision=args.source_revision, seed=args.seed, settings=settings)
-    summary = mesh_contract.write_glb(args.output, vertices=vertices, faces=uv_faces,
-                                      uvs=uvs, normals=normals, texture_png=texture_png,
-                                      extras=extras, name="SM_Generated")
-    mark("write_glb", now)
+    np.savez(scratch / "raw.npz", vertices=vertices, faces=faces, rgb=rgb, mask=mask,
+             job=json.dumps({"seed": args.seed, "max_triangles": args.max_triangles,
+                             "texture_size": args.texture_size, "extras": extras}))
+    mark("write_raw", now)
     try:  # Optional diagnostics; psutil is not a TripoSG requirement.
         import psutil
 
@@ -284,10 +211,7 @@ def run(state: dict[str, Any], job: argparse.Namespace) -> dict[str, Any]:
               "seconds": round(time.monotonic() - started, 3), "timings": timings,
               "peak_allocated_bytes": int(peak_allocated),
               "peak_reserved_bytes": int(peak_reserved), "peak_ram_bytes": peak_ram,
-              "triangles": summary["triangles"], "vertices": summary["vertices"],
-              "glb_bytes": args.output.stat().st_size, "texture_png_bytes": len(texture_png),
-              "background_removal": method, "camera_fit": camera, "bake": bake_stats,
-              **cleanup}
+              "background_removal": method}
     (scratch / "triposg_report.json").write_text(json.dumps(report, indent=2),
                                                  encoding="utf-8")
     print(json.dumps(report), flush=True)
@@ -295,8 +219,11 @@ def run(state: dict[str, Any], job: argparse.Namespace) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    import triposg_finish
+
     args = parse_args(argv)
     run(load(args), args)
+    triposg_finish.finish(args.output)
 
 
 if __name__ == "__main__":

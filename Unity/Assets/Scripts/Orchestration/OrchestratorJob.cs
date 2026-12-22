@@ -25,6 +25,8 @@ namespace EchoCradle.Orchestration
         /// <summary>Service-clock milliseconds; null until the job reaches that point.</summary>
         public long? QueuedMs { get; }
         public long? StartedMs { get; }
+        /// <summary>When its model was loaded: the run time (deadline_ms) counts from here.</summary>
+        public long? ReadyMs { get; }
         public long? FinishedMs { get; }
         private readonly JObject _wait;
         public string Text { get; }
@@ -64,6 +66,7 @@ namespace EchoCradle.Orchestration
             if (!(data["timing"] is JObject timing)) throw new OrchestratorException("PROTOCOL_ERROR");
             QueuedMs = OrchestratorWire.NullableLong(timing["queued_ms"]);
             StartedMs = OrchestratorWire.NullableLong(timing["started_ms"]);
+            ReadyMs = OrchestratorWire.NullableLong(timing["ready_ms"]);
             FinishedMs = OrchestratorWire.NullableLong(timing["finished_ms"]);
             HostPending = OrchestratorWire.Boolean(data["host_pending"]);
             _selectedModel = data["selected_model"]?.DeepClone() ?? throw new OrchestratorException("PROTOCOL_ERROR");

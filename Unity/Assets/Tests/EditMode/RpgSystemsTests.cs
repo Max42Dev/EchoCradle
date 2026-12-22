@@ -557,7 +557,7 @@ namespace EchoCradle.Tests
                                     ["phase"] = "succeeded",
                                     ["revision"] = 2,
                                     ["host_pending"] = false,
-                                    ["priority"] = "interactive", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["finished_ms"] = JValue.CreateNull() },
+                                    ["priority"] = "interactive", ["wait"] = JValue.CreateNull(), ["batch_id"] = JValue.CreateNull(), ["ref"] = JValue.CreateNull(), ["timing"] = new JObject { ["queued_ms"] = 0, ["started_ms"] = JValue.CreateNull(), ["ready_ms"] = 0, ["finished_ms"] = JValue.CreateNull() },
                                     ["selected_model"] = JValue.CreateNull(),
                                     ["error"] = JValue.CreateNull(),
                                     ["result"] = new JObject

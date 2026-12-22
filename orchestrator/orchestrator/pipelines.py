@@ -222,6 +222,12 @@ class PipelineDescriptor:
         return int(self.workload_limits.get("parallel_jobs", 1))
 
     @property
+    def memory_per_job(self) -> bool:
+        """Every job running at once needs the whole peak for itself (per-job processes);
+        otherwise one peak covers all ``parallel_jobs`` of the loaded instance."""
+        return bool(self.workload_limits.get("memory_per_job", False))
+
+    @property
     def eligibility_reasons(self) -> tuple[str, ...]:
         """Hard operational blockers only; unknown residency is not a zero cost."""
         reasons = list(self.exclusion_reasons)
@@ -459,6 +465,8 @@ class PipelineCatalog:
                     peak_vram = ANIMATION_PROFILE["peak_vram_gib"]
                     peak_ram = ANIMATION_PROFILE["peak_ram_gib"]
                     quality, profile = 1.0, "VRAM measured per job (2026-12-21); RAM provisional"
+                    limits.update(parallel_jobs=ANIMATION_PROFILE["parallel_jobs"],
+                                  memory_per_job=True)
                     label = f"{pipeline_id} (rig, motion and retarget workers)"
                 elif spec is None:
                     peak_vram, peak_ram = legacy[capability]
@@ -471,6 +479,8 @@ class PipelineCatalog:
                     resident_vram, resident_ram = spec.resident_vram_gib, spec.resident_ram_gib
                     quality = spec.quality
                     profile = "measured resident worker + headroom (0113)"
+                    if spec.parallel_jobs > 1:
+                        limits["parallel_jobs"] = spec.parallel_jobs
                     warnings.insert(1, "Non-commercial or unaudited licence terms may apply; "
                                        "local free-game use only")
                     label = f"{pipeline_id} ({spec.label})"

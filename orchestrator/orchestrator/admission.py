@@ -87,7 +87,10 @@ class RuntimeAdmission:
     game reserve and safety margin must cover the request's peak (minus its measured
     resident share when loaded), the remaining workspace of every active job (a full
     peak while that job's model is still loading), and the workspace of every
-    *resident* role in ``reserve``. Unknown residency is never credited.
+    *resident* role in ``reserve``, plus the RAM such a role has booked but not touched
+    yet (a split's experts are mapped file pages). Unknown residency is never credited.
+    Jobs of a role share one workspace, unless its pipeline has ``memory_per_job``:
+    then each running job holds its own.
     Eviction unloads a loaded inactive model outside ``protected`` that holds the
     short resource (order: ``_victims``) and re-measures; nothing is evicted when
     even evicting every candidate could not make the request fit. Loading runs
@@ -170,7 +173,7 @@ class RuntimeAdmission:
     def pending_ram_gib(self) -> float:
         """RAM that active jobs may still allocate (their remaining workspace)."""
         with self._condition:
-            return sum(self._workspace(role)[1] for role in self._active)
+            return sum(self._workspace(role)[1] * self._shares(role) for role in self._active)
 
     # -- internals (hold the condition) ---------------------------------------
 
@@ -223,9 +226,25 @@ class RuntimeAdmission:
             else 0)
         return max(0.0, vram), max(0.0, ram)
 
+    def _shares(self, role: str) -> int:
+        """Workspaces the active jobs of ``role`` hold (one shared by all, or one each)."""
+        jobs = self._active.get(role, 0)
+        return jobs if self.resolved.selections[role].memory_per_job else min(jobs, 1)
+
+    def _growth(self, role: str) -> float:
+        """RAM a loaded split has booked but not touched yet (0 when unknown)."""
+        used = getattr(self.hosts[role], "ram_used_gib", None)
+        if used is None or self._cap(role) is None or role in self._loading:
+            return 0.0
+        held = used()
+        plan = self.resolved.selections[role].placement.plan(
+            self._allotted.get(role, self._cap(role)))
+        return max(0.0, plan.ram_gib - held) if held is not None else 0.0
+
     def _check_budget(self, role: str, reserve: Iterable[str] = ()) -> None:
-        if role in self._active:
-            # A reentrant call owns this role's existing workspace reservation.
+        if role in self._active and not self.resolved.selections[role].memory_per_job:
+            # Another job of the role (or a reentrant call) already reserved the
+            # workspace that all its jobs share.
             return
         hardware = self._snapshot()
         device_id = self.resolved.budget.device_id
@@ -239,14 +258,16 @@ class RuntimeAdmission:
         # yet. If it is, charging it again is deliberately conservative.
         vram, ram = own = self._workspace(role)
         for other in self._active:
-            if other != role:
-                extra = self._workspace(other)
-                vram, ram = vram + extra[0], ram + extra[1]
+            shares, extra = self._shares(other), self._workspace(other)
+            vram, ram = vram + shares * extra[0], ram + shares * extra[1]
         reserved_vram = reserved_ram = 0.0
         for other in set(reserve):
             # Only resident roles hold a reservation: their next job must start at once.
-            if (other != role and other not in self._active and other in self._leases
-                    and other not in self._loading and other in self.resolved.selections):
+            if (other == role or other not in self._leases or other in self._loading
+                    or other not in self.resolved.selections):
+                continue
+            reserved_ram += self._growth(other)
+            if other not in self._active:  # An active job's workspace is counted above.
                 extra = self._workspace(other)
                 reserved_vram, reserved_ram = reserved_vram + extra[0], reserved_ram + extra[1]
         for resource, needed, required, reserved, available in (
@@ -474,7 +495,8 @@ class RuntimeAdmission:
         after all others (queued work needs them). ``exclusive`` refuses a role that
         already runs as many jobs as its pipeline's ``parallel_jobs`` (default 1: one
         model instance never runs two jobs at once). Jobs after the first of a parallel
-        role share its workspace reservation (the pipeline's peak covers every slot).
+        role share its workspace reservation (the pipeline's peak covers every slot),
+        unless the pipeline has ``memory_per_job``: each must then fit by itself.
         Raises ``AdmissionError``.
         """
         if role not in self.hosts or role not in self.resolved.selections:

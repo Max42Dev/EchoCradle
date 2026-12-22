@@ -199,7 +199,9 @@ def runner(monkeypatch):
         elif any(name.endswith("inspect_render.py") for name in command):
             (output / "SK_visual.glb").write_bytes(glb())
         elif any(name.endswith("motion_worker.py") for name in command):
-            (output / "motion.bvh").write_text("HIERARCHY")
+            for clip in json.loads(Path(command[command.index("--specs") + 1]).read_text()):
+                (output / clip["id"]).mkdir(parents=True)
+                (output / clip["id"] / "motion.bvh").write_text("HIERARCHY")
         elif any(name.endswith("retarget_motion.py") for name in command):
             (output / "SK_visual.glb").write_bytes(animated())
         elif "--report" in command:
@@ -510,7 +512,7 @@ def test_debug_unique_stages_and_sequential_worker_logs(backend, runner, tmp_pat
     logs = [kwargs["env"]["ECHOCRADLE_VISUAL_LOG"] for _, kwargs in runner[2:]]
     assert len(set(logs)) == len(logs)
     animation = next(root.glob("*-animate_3d-*"))
-    assert logs == [str(animation / f"worker-{index:03d}") for index in range(1, 10)]
+    assert logs == [str(animation / f"worker-{index:03d}") for index in range(1, 6)]
     assert (animation / "scratch" / "input.glb").is_file()
     assert not list(tmp_path.glob(".visual-*"))
 
@@ -548,57 +550,15 @@ def test_independent_handoff_full_animation(backend, runner, tmp_path):
     mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9, pipeline_id=TRIPOSR)
     asset = backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
     validate_visual(asset.read_bytes(), "model/gltf-binary")
-    assert len(runner) == 11  # image, reconstruction, 5 motions, rig, prep, retarget, playback
     commands = [args for args, _ in runner]
+    assert len(commands) == 7  # image, mesh, all motions, rig, prepare, retarget, playback
     assert any("seed_worker.py" in arg for arg in commands[1])
-    # The clips come first: they do not depend on the rig, which may be sampled again.
-    assert all(any(a.endswith("motion_worker.py") for a in c) for c in commands[2:7])
-    rig = commands[7]
+    assert any(arg.endswith("motion_worker.py") for arg in commands[2])
+    rig = commands[3]
     assert rig[-2:] == ["--seed", "9"]
-    assert runner[7][1]["cwd"] == tmp_path / "rig_checkout"
+    assert runner[3][1]["cwd"] == tmp_path / "rig_checkout"
     assert image.is_file() and mesh.is_file()  # Reusable, never consumed/deleted.
     assert not list(tmp_path.glob(".visual-*"))
-
-
-def test_unmappable_skeleton_is_rigged_again_with_the_next_seed(backend, runner, monkeypatch,
-                                                                 tmp_path):
-    record = visual._run_process
-    retargets = []
-
-    def run(command, **kwargs):
-        if any(name.endswith("retarget_motion.py") for name in command):
-            retargets.append(command)
-            if len(retargets) == 1:
-                raise visual.WorkerExit(visual.SKELETON_EXIT)
-        record(command, **kwargs)
-
-    monkeypatch.setattr(visual, "_run_process", run)
-    image = backend.generate_image("human", tmp_path / "image.png", seed=9, pipeline_id=IMAGE)
-    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9, pipeline_id=TRIPOSR)
-    backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
-    seeds = [c[c.index("--seed") + 1] for c, _ in runner
-             if any(a.endswith("rig_worker.py") for a in c)]
-    assert seeds == ["9", "1009"] and len(retargets) == 2
-    assert (tmp_path / "animated.glb").is_file()
-
-
-@pytest.mark.parametrize("code", [1, visual.SKELETON_EXIT])
-def test_rig_retries_stop_at_other_failures_and_the_last_sample(backend, runner, monkeypatch,
-                                                                tmp_path, code):
-    record = visual._run_process
-
-    def run(command, **kwargs):
-        if any(name.endswith("retarget_motion.py") for name in command):
-            raise visual.WorkerExit(code)
-        record(command, **kwargs)
-
-    monkeypatch.setattr(visual, "_run_process", run)
-    image = backend.generate_image("human", tmp_path / "image.png", seed=9, pipeline_id=IMAGE)
-    mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=9, pipeline_id=TRIPOSR)
-    with pytest.raises(VisualError, match=f"exit code {code}"):
-        backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
-    rigs = [c for c, _ in runner if any(a.endswith("rig_worker.py") for a in c)]
-    assert len(rigs) == (visual.RIG_ATTEMPTS if code == visual.SKELETON_EXIT else 1)
 
 
 def test_inputs_validated_before_native_import(backend, runner, tmp_path):
@@ -677,8 +637,9 @@ def test_server_owned_image_and_motion_specs(backend, tmp_path, monkeypatch, run
     specs = []
 
     def capture(command, **kwargs):
-        if "--spec" in command:
-            specs.append(json.loads(Path(command[command.index("--spec") + 1]).read_text()))
+        for flag in ("--spec", "--specs"):
+            if flag in command:
+                specs.append(json.loads(Path(command[command.index(flag) + 1]).read_text()))
         original(command, **kwargs)
 
     monkeypatch.setattr(visual, "_run_process", capture)
@@ -688,7 +649,8 @@ def test_server_owned_image_and_motion_specs(backend, tmp_path, monkeypatch, run
                             width=512, height=512, steps=35, guidance=8.0)
     mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=42, pipeline_id=TRIPOSR)
     backend.animate_3d(mesh, tmp_path / "anim.glb", seed=42, pipeline_id=ANIMATION)
-    assert [item["seed"] for item in specs if "frames" in item] == [42, 43, 44, 45, 46]
+    clips, = (item for item in specs if isinstance(item, list))
+    assert [clip["seed"] for clip in clips] == [42, 43, 44, 45, 46]
 
 
 def test_motion_failure_cleans_scratch_and_never_publishes(backend, tmp_path, monkeypatch, runner):

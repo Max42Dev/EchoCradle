@@ -15,7 +15,7 @@
     "tripo_revision": "1e3897ecc2b6f9ef2045e40c36b4830cd9c8685c",
     "rig_checkout": "{workers}/src/SkinTokens",
     "rig_upstream_revision": "273b691d35989d71cd17ff2895fdc735097b92d1",
-    "rig_revision": "8a290dc4bff06b2185ca889ffa2bb9e4b6a73b05",
+    "rig_revision": "ff49f002be32edaa04e87ec06392dbaff838ee90",
     "rig_checkpoint": "{models}/skintokens-character/experiments/articulation_xl_quantization_256_token_4/grpo_1400.ckpt",
     "motion_checkout": "{workers}/src/MoMask",
     "motion_upstream_revision": "94a6636c9c463b7a9414c3401a6f1b67e6c51824",

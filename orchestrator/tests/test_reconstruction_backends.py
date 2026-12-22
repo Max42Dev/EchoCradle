@@ -232,7 +232,10 @@ def test_triposg_dispatch_command_environment_and_publication(packaged, tmp_path
     out = packaged.generate_3d(image, tmp_path / "prop.glb", seed=7, pipeline_id=TRIPOSG)
     summary = mesh_contract.check_glb(out.read_bytes(), pipeline_id=TRIPOSG)
     assert summary["provenance"]["seed"] == 7
-    (command, kwargs), = calls
+    (command, kwargs), (finish, _) = calls
+    # The CPU part runs in its own process, outside the loaded worker.
+    assert finish == [str(tmp_path / "python"), str(visual.WORKERS / "triposg_finish.py"),
+                      "--output", str(kwargs["cwd"] / "mesh.glb")]
     worker = packaged.workers[TRIPOSG]
     assert command[0] == str(tmp_path / "python")
     assert command[1] == str(visual.WORKERS / "resident.py")

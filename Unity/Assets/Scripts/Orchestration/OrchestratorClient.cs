@@ -445,15 +445,15 @@ namespace EchoCradle.Orchestration
             if (spec["idempotency_key"] == null) spec["idempotency_key"] = Guid.NewGuid().ToString("D");
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime))
             {
-                // deadline_ms bounds the run time from the moment the job starts, like the server:
-                // a job queued behind other work (e.g. a background 3D model, 1-3 min) is not given up
-                // on locally while it waits. Only a generous cap bounds the queue time of non-visual
-                // (interactive-style) jobs, so a stalled service cannot hang a reply forever. Each
-                // HTTP call has its own short bound; callers cancel.
+                // deadline_ms bounds the run time from the moment the job's model is loaded, like the
+                // server: a job queued behind other work (e.g. a background 3D model, 1-3 min) or
+                // waiting for a cold model is not given up on locally. Only a generous cap bounds that
+                // time for non-visual (interactive-style) jobs, so a stalled service cannot hang a
+                // reply forever. Each HTTP call has its own short bound; callers cancel.
                 if (!visual) deadline.CancelAfter(QueueLimitMs);
-                void StartClock(string state)
+                void StartClock(OrchestratorJob job)
                 {
-                    if (started || state == "queued") return;
+                    if (started || job.ReadyMs == null) return;
                     started = true;
                     clock.Restart();
                     deadline.CancelAfter(deadlineMs);
@@ -475,7 +475,7 @@ namespace EchoCradle.Orchestration
                         checkSocket?.Invoke();
                         var job = new OrchestratorJob(snapshot);
                         string state = job.State;
-                        StartClock(state);
+                        StartClock(job);
                         if (state == "succeeded" || state == "failed" || state == "cancelled")
                         {
                             terminal = true;

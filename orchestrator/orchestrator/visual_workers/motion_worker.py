@@ -1,4 +1,8 @@
-"""Generate real local MoMask joint motion and BVH, without SMPL or video models."""
+"""Generate real local MoMask joint motion and BVH, without SMPL or video models.
+
+One run loads the models once and makes every clip of the set (``--specs``: a JSON list
+of clips); clip ``id`` goes to ``<output>/<id>/motion.bvh``, seeded by its own ``seed``.
+"""
 from __future__ import annotations
 
 import argparse
@@ -15,15 +19,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkout", type=Path, required=True)
     parser.add_argument("--models", type=Path, required=True)
-    parser.add_argument("--spec", type=Path, required=True)
+    parser.add_argument("--specs", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    spec = json.loads(args.spec.read_text())
-    frames = spec["frames"]
-    if type(frames) is not int or not 4 <= frames <= 196 or frames % 4:
-        raise ValueError("Motion frames must be 4..196 and divisible by four")
-    if spec["fps"] != 20 or not isinstance(spec["prompt"], str) or len(spec["prompt"]) > 1000:
-        raise ValueError("Unsupported motion specification")
+    specs = json.loads(args.specs.read_text(encoding="utf-8"))
+    for spec in specs:
+        frames = spec["frames"]
+        if type(frames) is not int or not 4 <= frames <= 196 or frames % 4:
+            raise ValueError("Motion frames must be 4..196 and divisible by four")
+        if spec["fps"] != 20 or not isinstance(spec["prompt"], str) or len(spec["prompt"]) > 1000:
+            raise ValueError("Unsupported motion specification")
     import numpy as np
     import torch
     import clip
@@ -50,8 +55,7 @@ def main() -> None:
     from utils.motion_process import recover_from_ric
     from visualization.joints2bvh import Joint2BVHConvertor
 
-    fixseed(spec["seed"])
-    start = time.monotonic()
+    fixseed(0)
     torch.cuda.reset_peak_memory_stats()
     device = torch.device("cuda:0")
     mask_name = "t2m_nlayer8_nhead6_ld384_ff1024_cdp0.1_rvq6ns"
@@ -75,33 +79,36 @@ def main() -> None:
         model.eval().to(device)
     mean = np.load(vq_root / "meta/mean.npy", allow_pickle=False)
     std = np.load(vq_root / "meta/std.npy", allow_pickle=False)
-    lengths = torch.tensor([frames // 4], device=device, dtype=torch.long)
-    with torch.no_grad():
-        indices = mask.generate([spec["prompt"]], lengths, timesteps=18, cond_scale=4,
-                                temperature=1, topk_filter_thres=0.9, gsample=False)
-        indices = residual.generate(indices, [spec["prompt"]], lengths,
-                                    temperature=1, cond_scale=5)
-        decoded = vq.forward_decoder(indices).cpu().numpy()[0, :frames]
-    joints = recover_from_ric(torch.from_numpy(decoded * std + mean).float(), 22).numpy()
-    if joints.shape != (frames, 22, 3) or not np.isfinite(joints).all():
-        raise RuntimeError("Invalid generated joint sequence")
-    args.output.mkdir(parents=True, exist_ok=True)
-    np.save(args.output / "motion_joints.npy", joints)
-    converter = Joint2BVHConvertor()
-    _, fitted = converter.convert(joints, filename=str(args.output / "motion.bvh"),
-                                  iterations=100, foot_ik=False)
-    np.save(args.output / "motion_bvh_joints.npy", fitted)
-    report = {"spec": spec, "frames": frames, "joints": 22, "fps": 20,
-              "seconds": time.monotonic() - start,
-              "root_travel": float(np.linalg.norm(joints[-1, 0] - joints[0, 0])),
-              "maximum_frame_joint_displacement": float(np.linalg.norm(
-                  np.diff(joints, axis=0), axis=2).max()),
-              "bvh_fit_rmse": float(np.sqrt(np.mean((fitted - joints) ** 2))),
-              "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(),
-              "commercial_clearance": "not_established", "foot_contact": "not_verified"}
-    (args.output / "motion_report.json").write_text(json.dumps(report, indent=2))
-    print(json.dumps(report))
-
+    for spec in specs:
+        frames, output = spec["frames"], args.output / spec["id"]
+        start = time.monotonic()
+        fixseed(spec["seed"])
+        lengths = torch.tensor([frames // 4], device=device, dtype=torch.long)
+        with torch.no_grad():
+            indices = mask.generate([spec["prompt"]], lengths, timesteps=18, cond_scale=4,
+                                    temperature=1, topk_filter_thres=0.9, gsample=False)
+            indices = residual.generate(indices, [spec["prompt"]], lengths,
+                                        temperature=1, cond_scale=5)
+            decoded = vq.forward_decoder(indices).cpu().numpy()[0, :frames]
+        joints = recover_from_ric(torch.from_numpy(decoded * std + mean).float(), 22).numpy()
+        if joints.shape != (frames, 22, 3) or not np.isfinite(joints).all():
+            raise RuntimeError("Invalid generated joint sequence")
+        output.mkdir(parents=True, exist_ok=True)
+        np.save(output / "motion_joints.npy", joints)
+        converter = Joint2BVHConvertor()
+        _, fitted = converter.convert(joints, filename=str(output / "motion.bvh"),
+                                      iterations=100, foot_ik=False)
+        np.save(output / "motion_bvh_joints.npy", fitted)
+        report = {"spec": spec, "frames": frames, "joints": 22, "fps": 20,
+                  "seconds": time.monotonic() - start,
+                  "root_travel": float(np.linalg.norm(joints[-1, 0] - joints[0, 0])),
+                  "maximum_frame_joint_displacement": float(np.linalg.norm(
+                      np.diff(joints, axis=0), axis=2).max()),
+                  "bvh_fit_rmse": float(np.sqrt(np.mean((fitted - joints) ** 2))),
+                  "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+                  "commercial_clearance": "not_established", "foot_contact": "not_verified"}
+        (output / "motion_report.json").write_text(json.dumps(report, indent=2))
+        print(json.dumps(report))
 
 if __name__ == "__main__":
     main()

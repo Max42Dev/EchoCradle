@@ -332,8 +332,10 @@ class ModelOrchestrator:
         return self._provisioned(self._role(capability))
 
     def admit(self, capability: str | Modality, *, reserve: tuple[str, ...] = (),
-              protected: tuple[str, ...] = (), keep: tuple[str, ...] = ()) -> Ticket:
-        """Non-blocking reservation for one job (see ``RuntimeAdmission.admit``).
+              protected: tuple[str, ...] = (), keep: tuple[str, ...] = (),
+              preload: bool = False) -> Ticket:
+        """Non-blocking reservation for one job (see ``RuntimeAdmission.admit``);
+        ``preload``: only to load the model, into free memory, evicting nothing.
 
         The caller must have waited for ``prepare``; a failed dependency raises here.
         """
@@ -345,7 +347,12 @@ class ModelOrchestrator:
             future.result()
         except ProvisioningFailed as exc:
             raise self._dependency_error(role, exc) from exc
-        return self._admission.admit(role, reserve=reserve, protected=protected, keep=keep)
+        return self._admission.admit(role, reserve=reserve, protected=protected, keep=keep,
+                                     preload=preload)
+
+    def loaded(self, capability: str | Modality) -> bool:
+        """Whether the model of ``capability`` is resident now."""
+        return self._admission.loaded(self._role(capability))
 
     @contextmanager
     def admitted(self, ticket: Ticket) -> Iterator[Any]:
@@ -380,7 +387,8 @@ class ModelOrchestrator:
             raise self._dependency_error(role, exc) from exc
         if mark is not None:
             mark("provisioned")
-        ticket = self._admission.admit(role, preload=True)
+        ticket = self._admission.admit(role, reserve=tuple(self._admission.retain),
+                                       preload=True)
         ticket.should_stop = should_stop
         with self._admission.use(ticket):
             if mark is not None:

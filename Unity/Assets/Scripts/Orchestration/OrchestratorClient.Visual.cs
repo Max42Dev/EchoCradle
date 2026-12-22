@@ -92,7 +92,7 @@ namespace EchoCradle.Orchestration
             return Task.Run(async () =>
             {
                 token.ThrowIfCancellationRequested();
-                int deadlineMs = OrchestratorWire.Integer(spec["deadline_ms"], 1000, 3600000);
+                OrchestratorWire.Integer(spec["deadline_ms"], 1000, 3600000);
                 if ((string)spec["kind"] == "image" &&
                     (string.IsNullOrEmpty((string)spec["text"]) || ((string)spec["text"]).Length > 16384 ||
                     spec["negative_prompt"].Type != JTokenType.String || ((string)spec["negative_prompt"]).Length > 16384))
@@ -101,7 +101,6 @@ namespace EchoCradle.Orchestration
                 OrchestratorWire.Encode(spec); // Check bounds before allocating server storage.
                 using (var operation = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime))
                 {
-                    operation.CancelAfter(deadlineMs);
                     string uploaded = null;
                     try
                     {

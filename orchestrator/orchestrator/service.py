@@ -49,7 +49,7 @@ from orchestrator.images import (IMAGE_MEDIA_TYPES, IMAGES_BYTES_LIMIT, ImageErr
                                  inspect_image, text_only, tool_images)
 from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog
-from orchestrator.scheduler import Scheduler
+from orchestrator.scheduler import INTERACTIVE_ROLES, Scheduler
 from orchestrator.service_protocol import (
     ARTIFACT_LIMIT, BATCH_LIMIT, INPUT_KINDS, JSON_LIMIT, MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES,
     PROTOCOL_VERSION, TERMINAL, TEXT_OUTPUT_LIMIT, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS,
@@ -68,6 +68,8 @@ SUBJECT_ROLES = {"object": "object_3d", "living": "image_to_3d"}
 ROLES = (*KIND_ROLES.values(), "object_3d")
 #: Role -> the key of its capabilities/diagnostics entry (text jobs use the kind name).
 ROLE_KEYS = {"agentic": "text", "animation": "animate_3d"}
+#: Seconds without a job before models nobody asked for are preloaded.
+IDLE_SECONDS = 5.0
 QUEUED_PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources"})
 ACTIVE_LIMIT = 64
 RETAINED_LIMIT = 256
@@ -322,6 +324,8 @@ class _Job:
     input_job: str | None = None
     queued_at: float = field(default_factory=time.monotonic)
     started_at: float | None = None
+    #: When its model was loaded: the run time (``deadline_ms``) counts from here.
+    ready_at: float | None = None
     #: The admission ticket while the job runs (preemption of its model load).
     ticket: Any = None
 
@@ -351,7 +355,7 @@ class _Job:
             "batch_id": self.batch_id, "ref": self.spec.ref,
             "depends_on": list(self.depends_on), "input_job": self.input_job,
             "timing": {"queued_ms": _ms(self.queued_at), "started_ms": _ms(self.started_at),
-                       "finished_ms": _ms(self.completed)},
+                       "ready_ms": _ms(self.ready_at), "finished_ms": _ms(self.completed)},
         }
 
 
@@ -523,12 +527,13 @@ class _Runtime:
         self.facade: Any = None
         self.model_store: ModelStore | None = None
         self.store_lock = store_lock
-        # One executor per role: one model instance never runs two jobs at once
-        # (object_3d: up to its pipeline's parallel_jobs, which the scheduler enforces),
+        # One executor per role: one model instance never runs two jobs at once (the 3D
+        # roles: up to their pipeline's parallel_jobs, which the scheduler enforces),
         # different roles may overlap whenever admission says they fit.
         self.executors = {
             name: concurrent.futures.ThreadPoolExecutor(
-                max_workers=PARALLEL_JOBS_LIMIT if name == "object_3d" else 1,
+                max_workers=(PARALLEL_JOBS_LIMIT if name in (
+                    "object_3d", "image_to_3d", "animation") else 1),
                 thread_name_prefix=name)
             for name in (*ROLES, "control")
         }
@@ -596,11 +601,20 @@ class _Runtime:
             self.timeline.append({"event": event, "t": now, **fields})
         log.info("startup %s t=%.3f %s", event, now, fields or "")
 
+    def _idle(self) -> bool:
+        """No job is queued or running, and the last one ended a moment ago."""
+        return all(job.state in TERMINAL and (
+            job.completed is None or time.monotonic() - job.completed >= IDLE_SECONDS)
+            for job in list(self.jobs.values()))
+
     async def preload_all(self) -> None:
         """Load each selected model into memory, in configured order, in the background.
 
         Downloads come from provisioning (same order). Loading runs no inference and
         never evicts: a model that does not fit free memory is skipped and loads on demand.
+        Models that are not interactive wait until the service is idle: their load would
+        compete for the disk with one a job waits for, and the scheduler loads the models
+        of queued jobs ahead anyway.
         """
         selections = self.facade.resolved.selections
         order = [c for c in self.facade.config.provisioning.priority if c in selections]
@@ -610,6 +624,8 @@ class _Runtime:
             return self.state in ("draining", "stopped")
 
         for capability in order:
+            while capability not in INTERACTIVE_ROLES and not stopping() and not self._idle():
+                await asyncio.sleep(0.5)
             if stopping():
                 break
             began = time.monotonic()
@@ -649,6 +665,10 @@ class _Runtime:
                 changed=lambda entry: post(self._phase, entry.key, entry.phase,
                                            dict(entry.wait) if entry.wait else None),
                 warm=self._warm,
+                ahead=lambda role, reserve, protected: (
+                    None if self.facade.loaded(role) else self.facade.admit(
+                        role, reserve=reserve, protected=protected or (),
+                        preload=protected is None)),
                 preempt=self._preempt,
                 parallel=self._parallel,
             )
@@ -1657,16 +1677,17 @@ class _Runtime:
         return True
 
     def _warm(self, role: str, ticket: Any) -> None:
-        """Scheduler thread: reload an interactive model evicted for preparation."""
-        log.info("Restoring %s after preparation", role)
+        """Scheduler thread: load a model without a job (an interactive model evicted for
+        preparation, or the model of the jobs that come next)."""
+        log.info("Loading %s without a job", role)
 
         def run() -> None:
             try:
                 ticket.should_stop = lambda: self.state in ("draining", "stopped")
                 with self.facade.admitted(ticket):
                     pass
-            except Exception:  # noqa: BLE001 - restoring is best effort
-                log.warning("Restoring %s after preparation failed", role)
+            except Exception as exc:  # noqa: BLE001 - best effort: a job loads it anyway
+                log.warning("Loading %s without a job stopped: %s", role, type(exc).__name__)
             finally:
                 ticket.release()
                 if self.scheduler is not None:
@@ -1722,7 +1743,8 @@ class _Runtime:
             ticket.should_stop = job.should_stop
 
             def loaded(job: _Job = job) -> None:
-                job.deadline = time.monotonic() + job.spec.deadline_ms / 1000
+                job.ready_at = time.monotonic()
+                job.deadline = job.ready_at + job.spec.deadline_ms / 1000
 
             ticket.on_loaded = loaded
             job.ticket = ticket
@@ -1790,7 +1812,8 @@ class _Runtime:
                 # The aborted load produced nothing: back to the queue, inputs kept.
                 job.host_pending = False
                 job.state, job.phase, job.wait = "queued", "queued", None
-                job.started_at, job.deadline = None, math.inf
+                job.started_at = job.ready_at = None
+                job.deadline = math.inf
                 log.info("Requeued background job %s after preempting its load", job.id)
             elif preempted:
                 self.cancel_job(job)  # Cancelled while its load was being preempted.

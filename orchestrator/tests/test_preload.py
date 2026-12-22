@@ -107,6 +107,7 @@ def test_service_preload_follows_priority_skips_what_does_not_fit_and_logs_timel
     runtime._t0 = time.monotonic()
     runtime.timeline = []
     runtime.preloads = {}
+    runtime.jobs = {}
     asyncio.run(runtime.preload_all())
 
     assert calls == ["stt", "tts", "agentic", "image"]
@@ -116,3 +117,36 @@ def test_service_preload_follows_priority_skips_what_does_not_fit_and_logs_timel
     events = [entry["event"] for entry in runtime.timeline]
     assert events[0] == "preload_started" and events[-1] == "preload_done"
     assert "stt.loaded" in events and "tts.skipped" in events
+
+
+def test_preload_of_other_models_waits_until_no_job_needs_the_machine(monkeypatch):
+    import asyncio
+    import time
+
+    import orchestrator.service as service
+
+    monkeypatch.setattr(service, "IDLE_SECONDS", 0.2)
+    calls: list[str] = []
+
+    class Facade:
+        config = SimpleNamespace(provisioning=SimpleNamespace(priority=("stt", "image")))
+        resolved = SimpleNamespace(selections=dict.fromkeys(("stt", "image")))
+
+        def preload(self, capability, *, should_stop=None, mark=None):
+            calls.append(capability)
+
+    runtime = service._Runtime.__new__(service._Runtime)
+    runtime.facade, runtime.state = Facade(), "ready"
+    runtime._t0, runtime.timeline, runtime.preloads = time.monotonic(), [], {}
+    job = SimpleNamespace(state="running", completed=None)  # E.g. its model still loads.
+    runtime.jobs = {"chat": job}
+
+    async def scenario():
+        preload = asyncio.create_task(runtime.preload_all())
+        await asyncio.sleep(0.7)
+        assert calls == ["stt"]  # Interactive models never wait.
+        job.state, job.completed = "succeeded", time.monotonic()
+        await asyncio.wait_for(preload, 5)
+
+    asyncio.run(scenario())
+    assert calls == ["stt", "image"]

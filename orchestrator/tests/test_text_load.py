@@ -124,7 +124,7 @@ def test_failed_replacement_unloads_old_process_and_kills_stalled_startup(
         return process
 
     monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
-    with pytest.raises(HostError, match="did not become healthy"):
+    with pytest.raises(HostError, match="made no progress"):
         host.load(model)
 
     assert host.loaded_model_id is None

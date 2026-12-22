@@ -255,8 +255,12 @@ def test_host_stays_loaded_between_jobs_and_restarts_after_a_kill(resident_rig):
     assert loads(rig, "dreamshaper-8") == 1
     assert first[0] == second[0] and first[1:3] == second[1:3]
     assert rig.hosts["image"].loaded_model_id == visual.DREAMSHAPER
-    with pytest.raises(VisualCancelled):
+    with pytest.raises(VisualCancelled):  # Before it reached the worker: nothing to kill.
         run_job(rig, "image", 3, "--sleep", "30", should_stop=lambda: True)
+    assert rig.hosts["image"].loaded_model_id == visual.DREAMSHAPER
+    checks = iter([False])
+    with pytest.raises(VisualCancelled):
+        run_job(rig, "image", 3, "--sleep", "30", should_stop=lambda: next(checks, True))
     # The killed worker no longer counts as resident; the next job reloads it.
     assert rig.hosts["image"].loaded_model_id is None
     assert not alive(int(first[0]))

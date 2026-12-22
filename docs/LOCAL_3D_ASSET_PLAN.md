@@ -347,9 +347,12 @@ ready. A body the rig cannot map is shown static after two animation seeds.
 Characters carry a body shape (`CharacterRecord.Body`, set by the world-building
 LLM and god mode): humanoid NPCs, monsters and the player take the character
 toolchain (standing-figure prompt, rig, animation); non-humanoid NPCs and monsters
-are `Creature` appearances (own prompt, object fit, static). The retarget maps
-learned rigs structurally: spines of two or more bones, offset hip bones, fingers
-and extra branches (`tests/test_retarget_topology.py` holds four real rigs).
+are `Creature` appearances (own prompt, object fit, static). Learned rigs are mapped
+structurally (`visual_workers/humanoid.py`: spines of two or more bones, offset hip
+bones, fingers, extra branches such as straps). Since 2026-12-21 the rig worker checks
+that mapping itself and samples again with the next seed, up to 8 times on the once
+loaded model (~15 s a sample), each sample capped at 512 tokens: a runaway sample used
+to run 4.5 min before it was refused. One motion run makes all five clips.
 Play-test 2026-12-01 on a saved world: 3 characters animated behind the loading
 screen in about 20 min (~290 s each), reload afterwards 2.5 s with no generation.
 `CharacterMotion` plays Idle, and Walk/Run while the player moves. The old `Start.unity` character

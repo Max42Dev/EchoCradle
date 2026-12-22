@@ -59,11 +59,17 @@ class Rig:
         self.warmed: list[str] = []
         #: Roles whose job "start" leaves the model load running (preemptible).
         self.slow_loads: set[str] = set()
+        #: Early or restoring loads still running, by role (roles in ``slow_loads``).
+        self.loading: dict[str, object] = {}
         self.preempted: list[str] = []
         self.scheduler = Scheduler(
             roles=peaks, admit=lambda role, reserve, protected, keep: self.admission.admit(
                 role, reserve=reserve, protected=protected, keep=keep),
             prepare=self.prepare, start=self.start, fail=self.fail, warm=self.warm,
+            ahead=lambda role, reserve, protected: (
+                None if self.admission.loaded(role) else self.admission.admit(
+                    role, reserve=reserve, protected=protected or (),
+                    preload=protected is None)),
             preempt=self.preempt, parallel=self.admission.parallel,
             clock=lambda: self.clock[0])
         self.provisioning: dict[str, Future] = {}
@@ -101,6 +107,10 @@ class Rig:
         self.failed[entry.key] = error
 
     def warm(self, role, ticket) -> None:
+        if role in self.slow_loads:
+            ticket.should_stop, ticket._load_running = (lambda: False), True
+            self.loading[role] = ticket
+            return
         self.admission._ensure_loaded(ticket)
         self.warmed.append(role)
         ticket.release()
@@ -588,3 +598,63 @@ def test_a_preempted_job_cancelled_meanwhile_is_not_requeued(rig):
     r.scheduler.finish("mesh", False)
     r.scheduler.pump()
     assert r.started() == ["mesh", "chat"]
+
+
+def test_the_next_model_loads_while_the_work_before_it_runs(rig):
+    r = rig({"image": 3, "image_to_3d": 9, "animation": 4}, total=15)
+    r.submit("picture", "image")
+    r.submit("mesh", "image_to_3d", deps=("picture",))
+    r.submit("moves", "animation", deps=("mesh",))
+    assert r.warmed == ["image_to_3d"]  # Not animation: its dependency does not run yet.
+    r.finish("picture")
+    assert r.started() == ["picture", "mesh"] and r.hosts["image_to_3d"].loads == 1
+
+
+def test_a_model_never_loads_ahead_by_eviction_or_beside_too_little_memory(rig):
+    r = rig({"agentic": 5, "image": 3, "image_to_3d": 9}, total=15, resident={"agentic": 5})
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("picture", "image", "background")
+    r.submit("mesh", "image_to_3d", "background", deps=("picture",))
+    assert r.warmed == [] and r.admission.evictions == []
+
+
+def test_blocking_work_loads_ahead_in_place_of_an_idle_model_nobody_needs(rig):
+    r = rig({"agentic": 5, "image": 3, "image_to_3d": 9, "animation": 4}, total=15,
+            resident={"agentic": 5, "image": 3, "image_to_3d": 5})
+    r.submit("campaign", "agentic")
+    r.finish("campaign")
+    r.submit("picture", "image")
+    r.submit("mesh", "image_to_3d", deps=("picture",))
+    r.submit("moves", "animation", deps=("mesh",))
+    assert r.admission.evictions == ["agentic"] and r.warmed == ["image_to_3d"]
+    r.finish("picture")
+    assert r.started()[-1] == "mesh" and r.hosts["image_to_3d"].loads == 1
+    # The LLM is due back only after the preparation: loading ahead goes on.
+    assert r.warmed == ["image_to_3d", "animation"]
+
+
+def test_loading_ahead_never_evicts_a_model_queued_work_needs(rig):
+    r = rig({"agentic": 5, "image": 3, "image_to_3d": 9}, total=15, resident={"agentic": 5})
+    r.submit("campaign", "agentic")
+    r.finish("campaign")
+    r.submit("picture", "image")
+    r.submit("story", "agentic", "background", deps=("picture",))
+    r.submit("mesh", "image_to_3d", deps=("picture",))
+    assert r.warmed == [] and r.admission.evictions == []
+
+
+def test_an_early_load_gives_way_only_to_higher_priority(rig):
+    r = rig({"image": 3, "image_to_3d": 9, "object_3d": 5, "agentic": 6}, total=15)
+    r.slow_loads.add("image_to_3d")
+    r.submit("picture", "image", "background")
+    r.submit("mesh", "image_to_3d", "background", deps=("picture",))
+    early = r.loading["image_to_3d"]
+    r.submit("chest", "object_3d", "background")  # Same priority: waits for the load.
+    assert r.phase("chest")[1]["reason"] == "resources" and not early._preempted
+    r.submit("chat", "agentic", "interactive")
+    assert early._preempted
+    early.release()
+    r.scheduler.warm_done("image_to_3d")
+    r.scheduler.pump()
+    assert "chat" in r.started()

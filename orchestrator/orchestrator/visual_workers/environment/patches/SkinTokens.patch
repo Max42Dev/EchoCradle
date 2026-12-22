@@ -65,11 +65,24 @@ index ab35e3f..c354b7f 100755
          
          self.output_proj = nn.Sequential(
              nn.Linear(self.mesh_encoder.width, self.hidden_size),
+diff --git a/src/server/bpy_server.py b/src/server/bpy_server.py
+index 913eac2..e8234fe 100755
+--- a/src/server/bpy_server.py
++++ b/src/server/bpy_server.py
+@@ -61,7 +61,7 @@ def run():
+         response.content_type = 'application/octet-stream'  # type: ignore
+         return payload
+     
+-    def run_server(): bottle.run(app, host='0.0.0.0', port=BPY_PORT, server='tornado')
++    def run_server(): bottle.run(app, host='127.0.0.1', port=BPY_PORT, server='tornado')
+     threading.Thread(target=run_server, daemon=False).start()
+     
+     while True:
 diff --git a/src/server/spec.py b/src/server/spec.py
-index f2ca6d7..341798d 100755
+index f2ca6d7..ef7213c 100755
 --- a/src/server/spec.py
 +++ b/src/server/spec.py
-@@ -7,7 +7,7 @@ import os
+@@ -7,14 +7,14 @@ import os
  import torch
  
  from ..rig_package.info.asset import Asset
@@ -78,6 +91,15 @@ index f2ca6d7..341798d 100755
  
  PORT = 59875
  SERVER = f"http://localhost:{PORT}"
+ TMP_CKPT_DIR = "./tmp_ckpt"
+ 
+-BPY_PORT = 59876
+-BPY_SERVER = f"http://localhost:{BPY_PORT}"
++BPY_PORT = int(os.environ.get("BPY_PORT", "59876"))  # One per process running at once.
++BPY_SERVER = f"http://127.0.0.1:{BPY_PORT}"
+ 
+ @dataclass
+ class TensorPacket:
 @@ -76,7 +76,7 @@ def get_model(
          a = AutoModel.from_pretrained(
              hf_path,
