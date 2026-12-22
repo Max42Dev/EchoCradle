@@ -28,8 +28,8 @@ import tempfile
 import threading
 import time
 import zlib
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -195,16 +195,17 @@ TRIPOSR = "triposr:cuda"
 DREAMSHAPER = "dreamshaper-8:cuda"
 #: Dust 4B (Sandflow, CC BY-NC 4.0) as a locally made 4-bit GGUF, plus sand3d in Blender.
 DUST = "dust-research-v1-4b-q4km:cuda"
+#: SkinTokens rig, MoMask motions, Blender retargeting.
+ANIMATION = "unirig-retarget:cuda"
 VISUAL_PIPELINES: dict[str, tuple[str, ...]] = {
     "image": (DREAMSHAPER,),
     "object_3d": (DUST,),
     "image_to_3d": (TRIPOSR, *RECONSTRUCTIONS),
-    "animate_3d": ("unirig-retarget:cuda",),
+    "animate_3d": (ANIMATION,),
 }
 #: Pipelines whose weights stay loaded in a long-lived worker (``resident.py``; Dust:
-#: ``visual_dust.DustWorker``) between jobs. TripoSR and the
-#: Blender animation chain stay per-job.
-RESIDENT_PIPELINES = frozenset({DREAMSHAPER, DUST, *RECONSTRUCTIONS})
+#: ``visual_dust.DustWorker``) between jobs. TripoSR stays per-job.
+RESIDENT_PIPELINES = frozenset({DREAMSHAPER, DUST, ANIMATION, *RECONSTRUCTIONS})
 #: DreamShaper resident worker on the L4, 2026-11-29: 2.2 GiB VRAM resident (fp16
 #: UNet/VAE/CLIP + context), job peak 3.4 GiB (512 px, 35 steps); 1.6 GiB working set
 #: between jobs, load peak 2.3 GiB. VRAM figures are the measured values without extra
@@ -218,12 +219,11 @@ DREAMSHAPER_PROFILE = {"peak_vram_gib": 3.4, "resident_vram_gib": 2.2,
 #: ~0.25 GB working set. Jobs of the role run ``parallel_jobs`` at once.
 DUST_PROFILE = {"peak_vram_gib": 5.2, "resident_vram_gib": 5.2,
                 "peak_ram_gib": 2.0, "resident_ram_gib": 1.2, "parallel_jobs": 5}
-#: Animation chain (bridge, MoMask clips, SkinTokens rig, Blender prepare, retarget),
-#: 2026-12-21: whole-card peak 4.35 GiB over idle during the rig step (nvidia-smi every
-#: 0.1 s; 8.4 GiB for two at once); MoMask 1.1 GiB, Blender steps less. Per-job
-#: processes, nothing resident, so every job running at once is charged this peak.
-#: RAM: two jobs at once took 7.5 GiB at most (3.8 each), booked with a margin.
-ANIMATION_PROFILE = {"peak_vram_gib": 4.4, "peak_ram_gib": 4.5, "parallel_jobs": 3}
+#: Animation worker (rig and motion models), measured on an L4 (2026-12-22), three
+#: characters at once: 5.2 GiB VRAM peak (2.1 idle, 2.2 after jobs); RAM 3.9 GiB loaded,
+#: about 3 GiB more while three Blender steps run beside it.
+ANIMATION_PROFILE = {"peak_vram_gib": 5.4, "resident_vram_gib": 2.2,
+                     "peak_ram_gib": 7.0, "resident_ram_gib": 3.9, "parallel_jobs": 3}
 #: Deployment keys of the Dust pipeline that name files (resolved like other paths).
 DUST_PATHS = ("llama_server", "dust_model", "dust_mmproj", "sand3d_lib")
 
@@ -626,8 +626,10 @@ class ResidentWorker:
     opens, exactly like per-job workers. Requests go to stdin as JSON lines; only
     prefixed stdout lines are protocol, everything else (library prints) is ignored.
     stderr goes to a trusted debug log or DEVNULL, never to an undrained pipe.
-    A cancelled, timed-out, crashed or unhealthy job kills the whole tree; the
-    owning host then reports itself unloaded and admission reloads it for the next job.
+    A timed-out, crashed or unhealthy job kills the whole tree, and so does a cancelled
+    one unless another job is ``using`` the worker (then its step runs to the end and only
+    its result is dropped); the owning host then reports itself unloaded and admission
+    reloads it for the next job.
     """
 
     def __init__(self, command: list[str], *, cwd: Path, env: dict[str, str],
@@ -637,6 +639,7 @@ class ResidentWorker:
         self.load_seconds: float | None = None
         self.memory: dict[str, int] = {}
         self.jobs = 0
+        self._users = 0
         self._call = threading.Lock()
         self._state = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
@@ -650,6 +653,17 @@ class ResidentWorker:
     def alive(self) -> bool:
         process = self._process
         return process is not None and process.poll() is None
+
+    @contextmanager
+    def using(self) -> Iterator[None]:
+        """Held by a job from before its first to after its last ``call``."""
+        with self._state:
+            self._users += 1
+        try:
+            yield
+        finally:
+            with self._state:
+                self._users -= 1
 
     def start(self, *, timeout: float, should_stop: Stop = None) -> None:
         _stop(should_stop)
@@ -742,8 +756,10 @@ class ResidentWorker:
                     process.stdin.flush()
                 except (OSError, ValueError) as exc:  # ValueError: pipe closed by kill()
                     raise VisualError("Resident visual worker exited") from exc
+                # Killing the tree for a cancelled job would fail the others with it.
+                stop = should_stop and (lambda: self._users < 2 and should_stop())
                 message = self._wait(lambda m: m.get("event") == "done"
-                                     and m.get("id") == identifier, timeout, should_stop)
+                                     and m.get("id") == identifier, timeout, stop)
                 ok, healthy = message.get("ok"), message.get("healthy")
                 error = message.get("error")
                 if (type(ok) is not bool or type(healthy) is not bool
@@ -758,6 +774,7 @@ class ResidentWorker:
             self.memory = _memory_figures(message.get("memory"))
             if not healthy:
                 self.kill()
+            _stop(should_stop)
             if not ok:
                 raise VisualError(f"Visual worker job failed: {error}")
             return message
@@ -1086,6 +1103,7 @@ class VisualBackend:
         else:  # animate_3d; membership was checked against VISUAL_PIPELINES above.
             files += [self._path("blender"), self._path("rig_checkpoint"), BRIDGE,
                       *[WORKERS / name for name in (
+                          "resident.py", "animation_worker.py",
                           "rig_worker.py", "humanoid.py", "inspect_render.py",
                           "texture_bake.py",
                           "motion_worker.py", "retarget_motion.py", "validate_playback.py",
@@ -1167,8 +1185,14 @@ class VisualBackend:
             return ([str(python), str(WORKERS / "resident.py"),
                      str(WORKERS / "dreamshaper_worker.py"),
                      "--model", str(self._path("image_model"))], python, False)
-        spec = RECONSTRUCTIONS[pipeline_id]
         python = self._path("python")
+        if pipeline_id == ANIMATION:
+            command = [str(python), str(WORKERS / "resident.py"),
+                       str(WORKERS / "animation_worker.py")]
+            for name in ("rig_checkout", "rig_checkpoint", "motion_checkout", "motion_models"):
+                command += [f"--{name.replace('_', '-')}", str(self._path(name))]
+            return command, python, False
+        spec = RECONSTRUCTIONS[pipeline_id]
         command = [str(python), str(WORKERS / "resident.py"), str(WORKERS / spec.worker),
                    "--checkout", str(self._path(f"{spec.key}_checkout")),
                    "--model", str(self._path(f"{spec.key}_model")),
@@ -1313,7 +1337,7 @@ class VisualBackend:
                             raise TimeoutError("Visual stage deadline exceeded")
                         return left
 
-                    def run(command: list[str], cwd: Path | None = None) -> None:
+                    def run(command: list[str]) -> None:
                         nonlocal worker_count
                         left = remaining()
                         worker_count += 1
@@ -1323,7 +1347,7 @@ class VisualBackend:
                             worker_env["ECHOCRADLE_VISUAL_LOG"] = str(
                                 debug / f"worker-{worker_count:03d}"
                             )
-                        _run_process(command, cwd=cwd or scratch, env=worker_env,
+                        _run_process(command, cwd=scratch, env=worker_env,
                                      timeout=left, should_stop=should_stop)
 
                     def call(argv: list[str]) -> dict[str, Any]:
@@ -1337,7 +1361,8 @@ class VisualBackend:
                         resident_report = report if isinstance(report, dict) else {}
                         return reply
 
-                    artifact = build(scratch, run, call)
+                    with getattr(worker, "using", nullcontext)():
+                        artifact = build(scratch, run, call)
                     media = "image/png" if stage == "image" else "model/gltf-binary"
                     _read_visual(artifact, media)
                     _stop(should_stop)
@@ -1368,17 +1393,20 @@ class VisualBackend:
         return output
 
     def generate_image(self, text: str, output: Path, *, seed: int, pipeline_id: str,
-                       negative_prompt: str = "", should_stop: Stop = None) -> Path:
+                       negative_prompt: str = "", pose: str | None = None,
+                       should_stop: Stop = None) -> Path:
         if not isinstance(text, str) or not 1 <= len(text) <= 24576:
             raise ValueError("text must contain 1..24576 characters")
         if not isinstance(negative_prompt, str) or len(negative_prompt) > 24576:
             raise ValueError("negative_prompt must contain at most 24576 characters")
+        if pose not in (None, "standing"):
+            raise ValueError("pose must be standing or absent")
 
         def build(scratch: Path, run: Callable[..., None], call: Callable[..., Any]) -> Path:
             spec = scratch / "spec.json"
             spec.write_text(json.dumps(dict(prompt=text, negative_prompt=negative_prompt,
                                            seed=seed, width=512, height=512, steps=35,
-                                           guidance=8.0)), encoding="utf-8")
+                                           guidance=8.0, pose=pose)), encoding="utf-8")
             result = scratch / "reference.png"
             call(["--spec", str(spec), "--output", str(result)])
             return result
@@ -1458,18 +1486,18 @@ class VisualBackend:
                 _read_visual(source, "model/gltf-binary")
             else:
                 source.write_bytes(data)
-            py = str(self._path("python"))
+            # The rig worker samples skeletons until one is a mappable humanoid.
+            rigged = scratch / "rigged.glb"
+            call(["rig", "--input", str(source), "--output", str(rigged), "--seed", str(seed)])
+            _read_visual(rigged, "model/gltf-binary")
             spec = scratch / "spec.json"
             spec.write_text(json.dumps({"id": "visual", "height_m": 1.7}), encoding="utf-8")
-            clips = self._clips()
             motions = scratch / "motions"
             specs = scratch / "motion_specs.json"
             clips = [dict(clip, seed=(seed + index) % (2 ** 32))
                      for index, clip in enumerate(self._clips())]
             specs.write_text(json.dumps(clips), encoding="utf-8")
-            run([py, str(WORKERS / "motion_worker.py"), "--checkout",
-                 str(self._path("motion_checkout")), "--models", str(self._path("motion_models")),
-                 "--specs", str(specs), "--output", str(motions)])
+            call(["motion", "--specs", str(specs), "--output", str(motions)])
             for clip in clips:
                 bvh = motions / clip["id"] / "motion.bvh"
                 if not bvh.is_file() or not bvh.stat().st_size:
@@ -1477,14 +1505,6 @@ class VisualBackend:
                 clip["bvh"] = str(bvh)
             motion_set = scratch / "motion_set.json"
             motion_set.write_text(json.dumps(clips), encoding="utf-8")
-            # The rig worker samples skeletons until one is a mappable humanoid.
-            rigged = scratch / "rigged.glb"
-            run([py, str(WORKERS / "rig_worker.py"), "--checkout",
-                 str(self._path("rig_checkout")),
-                 "--checkpoint", str(self._path("rig_checkpoint")),
-                 "--input", str(source), "--output", str(rigged), "--seed", str(seed)],
-                self._path("rig_checkout"))
-            _read_visual(rigged, "model/gltf-binary")
             prepared = scratch / "prepared"
             prepared.mkdir()
             run([*blender, str(WORKERS / "inspect_render.py"), "--", "--input", str(rigged),

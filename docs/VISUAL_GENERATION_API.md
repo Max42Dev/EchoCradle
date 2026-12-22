@@ -27,9 +27,14 @@ no default stack currently passes. Its feature flag does not enable visual stage
 
 | Job kind | Input | Output |
 | --- | --- | --- |
-| `image` | `text`, required `seed`, optional `negative_prompt` | PNG |
+| `image` | `text`, required `seed`, optional `negative_prompt`, optional `pose` (`standing`) | PNG |
 | `image_to_3d` | `input_artifact_id` (PNG), required `seed`, required `subject` (`object` or `living`) | static GLB |
 | `animate_3d` | `input_artifact_id` (static GLB), required `seed` | rigged, textured GLB with the experiment's five animation clips |
+
+`pose: "standing"` starts the picture from a drawn mannequin instead of from noise. The
+result shows one whole person with free arms and legs and no stand or background, which
+is what `animate_3d` needs to find a skeleton. Use it for humanoids that get animated;
+leave it out for creatures and objects.
 
 `subject` picks the 3D pipeline (role) and is required on every `image_to_3d` job:
 

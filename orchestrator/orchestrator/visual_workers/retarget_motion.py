@@ -1,5 +1,9 @@
 """Conservative topology-based humanoid mapping and world-rest-delta BVH retarget.
 
+The motions' skeleton rests in a T-pose, generated characters stand with their arms down.
+Each arm and leg bone's rest is therefore first turned to the source bone's direction, so
+the motion's rotations (measured from the T-pose) put the limbs where the source has them.
+
 Reject unexpected topology rather than silently assign arbitrary bone names: the
 mapping is ``humanoid.map_humanoid``, which the rig worker already required of the
 skeleton it sampled.
@@ -8,12 +12,45 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # Blender does not add it.
 
 from humanoid import SkeletonError, map_humanoid  # noqa: E402
+
+
+#: Limb bones from the body outwards: each points at the next one, the last (hand, foot)
+#: has no direction of its own. A hand turns with its forearm. A foot keeps its own rest,
+#: which stands on the ground.
+LIMBS = [tuple(side + role for role in roles) for side in ("Left", "Right")
+         for roles in (("Arm", "ForeArm", "Hand"), ("UpLeg", "Leg", "Foot"))]
+
+
+def rest_alignment(target_rest: dict, source_rest: dict) -> dict:
+    """World rotation per limb role that turns the target's rest to the source's."""
+    alignment = {}
+    for limb in LIMBS:
+        turn = None
+        for role, following in zip(limb, limb[1:]):
+            ours, theirs = (rest[following].translation - rest[role].translation
+                            for rest in (target_rest, source_rest))
+            if turn is not None:  # A bent limb: only the bend is left to correct.
+                ours = turn @ ours
+            step = ours.rotation_difference(theirs)
+            turn = step if turn is None else step @ turn
+            alignment[role] = turn
+        if limb[-1].endswith("Hand"):
+            alignment[limb[-1]] = turn
+    return alignment
+
+
+def limb_error(target_heads: dict, source_heads: dict) -> float:
+    """Largest angle (degrees) between a limb bone and the one it copies."""
+    return max(math.degrees((target_heads[following] - target_heads[role]).angle(
+        source_heads[following] - source_heads[role]))
+        for limb in LIMBS for role, following in zip(limb, limb[1:]))
 
 
 def main() -> None:
@@ -65,7 +102,7 @@ def main() -> None:
                              use_selection=True, add_leaf_bones=False,
                              axis_forward="-Z", axis_up="Y", bake_anim_use_all_actions=False)
     report = {"mapping": mapping, "clips": reports, "fps": 20,
-              "method": "world_rest_rotation_delta",
+              "method": "aligned_world_rest_rotation_delta",
               "contact_loop_quality": "not_verified", "status": "retarget_candidate"}
     (args.output / "retarget_report.json").write_text(json.dumps(report, indent=2))
     bpy.ops.wm.save_as_mainfile(filepath=str(args.output / f"{args.asset_id}.blend"))
@@ -96,6 +133,9 @@ def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:
                    for role, name in mapping.items()}
     source_rest = {role: source.matrix_world @ source.data.bones[role].matrix_local
                    for role in mapping}
+    alignment = rest_alignment(target_rest, source_rest)
+    rest_rotation = {role: alignment[role] @ rest.to_quaternion() if role in alignment
+                     else rest.to_quaternion() for role, rest in target_rest.items()}
     order = sorted(mapping, key=lambda role: len(target.data.bones[mapping[role]].parent_recursive))
     world = lambda bone: target.matrix_world @ bone.head_local
     source_height = max(b.head_local.z for b in source.data.bones) - min(
@@ -106,6 +146,7 @@ def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:
         raise SkeletonError("Degenerate retarget skeleton height")
     ratio = target_height / source_height
     scene.frame_set(start)
+    worst = 0.0
     initial_root = (source.matrix_world @ source.pose.bones["Hips"].matrix).translation.copy()
     for frame in range(start, end + 1):
         scene.frame_set(frame)
@@ -113,7 +154,7 @@ def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:
             name = mapping[role]
             src_pose = source.matrix_world @ source.pose.bones[role].matrix
             delta = src_pose.to_quaternion() @ source_rest[role].to_quaternion().inverted()
-            desired = (delta @ target_rest[role].to_quaternion()).to_matrix().to_4x4()
+            desired = (delta @ rest_rotation[role]).to_matrix().to_4x4()
             desired.translation = target_rest[role].translation
             if role == "Hips":
                 travel = (src_pose.translation - initial_root) * ratio
@@ -134,6 +175,11 @@ def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:
                 bone.location = (0, 0, 0)
             bone.keyframe_insert("rotation_quaternion", frame=frame)
             bone.keyframe_insert("location", frame=frame)
+        worst = max(worst, limb_error(
+            {role: target.matrix_world @ target.pose.bones[mapping[role]].head for role in mapping},
+            {role: source.matrix_world @ source.pose.bones[role].head for role in mapping}))
+    if worst > 5:
+        raise RuntimeError(f"{clip['id']}: a limb is {worst:.0f} degrees off its motion")
     action = target.animation_data.action
     action.name = clip["id"]
     track = target.animation_data.nla_tracks.new()
@@ -147,7 +193,7 @@ def retarget_clip(target: object, mapping: dict, clip: dict) -> dict:
     for item in target.animation_data.nla_tracks:
         item.mute = False
     return {"id": clip["id"], "frames": end - start + 1, "fps": 20,
-            "scale_ratio": ratio, "root_motion": clip["root_motion"],
+            "scale_ratio": ratio, "limb_error_degrees": round(worst, 2), "root_motion": clip["root_motion"],
             "loop": clip.get("loop", False), "loop_contact_quality": "not_verified"}
 
 

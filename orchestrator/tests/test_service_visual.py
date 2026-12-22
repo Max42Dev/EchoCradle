@@ -63,9 +63,9 @@ class FakeFacade:
 
     def generate_image(
         self, text: str, output: Path, *, seed: int, negative_prompt: str,
-        should_stop: object, ticket: object = None,
+        pose: str | None, should_stop: object, ticket: object = None,
     ) -> None:
-        self.calls.append(("image", text, seed, negative_prompt))
+        self.calls.append(("image", text, seed, negative_prompt, *([pose] if pose else [])))
         self.paths.append(output)
         time.sleep(self.load_seconds)  # A cold model load: not run time.
         if getattr(ticket, "on_loaded", None) is not None:
@@ -119,7 +119,7 @@ async def finish(service: _Runtime) -> None:
     {"session_id": None}, {"streaming": False}, {"turn_id": str(uuid4())},
     {"messages": []}, {"max_tokens": 1}, {"temperature": 1}, {"json_schema": {}},
     {"input_artifact_id": str(uuid4())}, {"negative_prompt": None},
-    {"idempotency_key": None}, {"text": ""},
+    {"idempotency_key": None}, {"text": ""}, {"pose": None}, {"pose": "lying"},
 ])
 def test_strict_visual_fields(changes: dict) -> None:
     with pytest.raises(ServiceError):
@@ -139,7 +139,7 @@ def test_visual_required_fields_and_limits(kind: str) -> None:
         with pytest.raises(ServiceError):
             JobSpec.parse({k: v for k, v in data.items() if k != key})
     if kind != "image":
-        for extra in ({"text": "no"}, {"negative_prompt": "no"}):
+        for extra in ({"text": "no"}, {"negative_prompt": "no"}, {"pose": "standing"}):
             with pytest.raises(ServiceError):
                 JobSpec.parse({**data, **extra})
 
@@ -149,7 +149,7 @@ def test_visual_fields_do_not_relax_existing_parser(kind: str) -> None:
     data = {"kind": kind, "priority": "interactive", "text": "hello"} if kind != "stt" else {
         "kind": kind, "priority": "interactive", "input_artifact_id": str(uuid4()),
     }
-    for extra in ({"seed": 1}, {"negative_prompt": ""}):
+    for extra in ({"seed": 1}, {"negative_prompt": ""}, {"pose": "standing"}):
         with pytest.raises(ServiceError):
             JobSpec.parse({**data, **extra})
 
@@ -161,7 +161,8 @@ def test_chaining_reuse_idempotency_integrity_and_deleted_input() -> None:
         service.start_scheduler()
         try:
             spec = JobSpec.parse({"kind": "image", "priority": "interactive", "text": "portrait", "seed": 7,
-                                  "negative_prompt": "blur", "idempotency_key": "first"})
+                                  "negative_prompt": "blur", "pose": "standing",
+                                  "idempotency_key": "first"})
             first = service.submit(spec)
             assert service.submit(spec) is first
             await service.idle(2)
@@ -439,7 +440,7 @@ def test_preempted_model_load_requeues_the_background_job() -> None:
             tickets.append(PreemptibleTicket(capability))
             return tickets[-1]
 
-        def generate_image(text, output, *, seed, negative_prompt, should_stop, ticket=None):
+        def generate_image(text, output, *, seed, negative_prompt, pose, should_stop, ticket=None):
             service.facade.calls.append(("image", seed))
             if len(tickets) == 1:  # the first attempt is still loading its worker
                 ticket.loading.set()

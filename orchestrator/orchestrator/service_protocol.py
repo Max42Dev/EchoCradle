@@ -251,6 +251,8 @@ class JobSpec:
     ``reasoning_budget`` (tokens, any text job) replaces the reasoning mode's
     thinking allowance for a call that thinks.
 
+    ``image`` jobs may ask for ``pose`` ``standing``: one whole person from the front with
+    free arms and legs, which is what rigging a character's model needs.
     ``image_to_3d`` jobs name their ``subject`` (``object`` or ``living``, see
     ``SUBJECTS``); only a ``living`` model can be the input of an ``animate_3d`` job."""
 
@@ -277,6 +279,7 @@ class JobSpec:
     reasoning_budget: int | None = None
     seed: int | None = None
     negative_prompt: str = ""
+    pose: str | None = None
     subject: str | None = None
     depends_on: tuple[str, ...] = ()
     input_job: str | None = None
@@ -306,8 +309,10 @@ class JobSpec:
             if not batch:
                 allowed.add("idempotency_key")
             if kind == "image":
-                allowed.update({"text", "negative_prompt"})
+                allowed.update({"text", "negative_prompt", "pose"})
                 required.add("text")
+                if "pose" in data and data["pose"] != "standing":
+                    raise ServiceError("INVALID_SPEC", "pose must be standing.")
             else:
                 if kind == "image_to_3d":
                     allowed.add("subject")
@@ -326,6 +331,7 @@ class JobSpec:
                 text=string(data["text"], 16_384, empty=False) if kind == "image" else None,
                 negative_prompt=string(data.get("negative_prompt", ""), 16_384),
                 seed=integer(data["seed"], 0, 2**32 - 1),
+                pose=data.get("pose"),
                 subject=data.get("subject"),
                 input_artifact_id=(uuid_string(data["input_artifact_id"])
                                    if "input_artifact_id" in data else None),
@@ -336,7 +342,7 @@ class JobSpec:
             )
         # New visual fields must not relax the existing text/audio parser.
         allowed = (set(cls.__dataclass_fields__) - {"seed", "negative_prompt", "input_job",
-                                                     "ref", "subject"}) | common
+                                                     "ref", "subject", "pose"}) | common
         if batch:
             allowed -= {"session_id", "turn_id", "streaming", "idempotency_key"}
         fields(data, allowed, {"kind", "priority"} | ({"ref"} if batch else set()))

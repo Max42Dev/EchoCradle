@@ -122,7 +122,7 @@ def resident(monkeypatch):
 def backend(tmp_path, monkeypatch, resident):
     """A full fake deployment, exercising real deployment checks except git execution.
 
-    The image pipeline's resident worker is loaded, as its admission host would do.
+    The resident workers are loaded, as their admission hosts would do.
     """
     revision = "a" * 40
     config = {}
@@ -179,6 +179,7 @@ def backend(tmp_path, monkeypatch, resident):
                         revision if "rev-parse" in args else "")
     deployed = VisualBackend(config_path)
     deployed.open_worker("image", IMAGE)
+    deployed.open_worker("animate_3d", ANIMATION)
     yield deployed
     for pipeline in list(deployed.workers):
         deployed.close_worker(pipeline)
@@ -193,12 +194,12 @@ def runner(monkeypatch):
         output = Path(command[command.index("--output") + 1]) if "--output" in command else None
         if any(name.endswith("dreamshaper_worker.py") for name in command):
             output.write_bytes(png())
-        elif any(name.endswith(("triposr_worker.py", "rig_worker.py", "character_bridge.py"))
-                 for name in command):
+        elif any(name.endswith(("triposr_worker.py", "character_bridge.py"))
+                 for name in command) or "rig" in command:
             output.write_bytes(glb())
         elif any(name.endswith("inspect_render.py") for name in command):
             (output / "SK_visual.glb").write_bytes(glb())
-        elif any(name.endswith("motion_worker.py") for name in command):
+        elif "motion" in command:
             for clip in json.loads(Path(command[command.index("--specs") + 1]).read_text()):
                 (output / clip["id"]).mkdir(parents=True)
                 (output / clip["id"] / "motion.bvh").write_text("HIERARCHY")
@@ -359,7 +360,7 @@ def test_shippable_rejected(backend, runner, tmp_path):
 
 
 def test_image_resident_worker_offline_and_cleanup(backend, runner, resident, tmp_path):
-    worker, = resident
+    worker, animation = resident
     # Load-time command: the 0110 interpreter runs resident.py with the DreamShaper
     # worker and only the model path; prompts never appear on a command line.
     assert worker.command[0] == str(tmp_path / "python")
@@ -376,7 +377,7 @@ def test_image_resident_worker_offline_and_cleanup(backend, runner, resident, tm
         assert backend.generate_image("hi; not shell", out, seed=seed, pipeline_id=IMAGE,
                                       negative_prompt="no") == out
         validate_visual(out.read_bytes(), "image/png")
-    assert len(resident) == 1 and worker.jobs == 2 and worker.seeds == [42, 43]
+    assert len(resident) == 2 and animation.jobs == 0 and worker.jobs == 2 and worker.seeds == [42, 43]
     assert [argv[0::2] for argv in worker.calls] == [["--spec", "--output"]] * 2
     assert all(not kwargs["cwd"].exists() for _, kwargs in runner)
     assert not list(tmp_path.glob(".visual-*"))
@@ -509,10 +510,11 @@ def test_debug_unique_stages_and_sequential_worker_logs(backend, runner, tmp_pat
     mesh.write_bytes(glb())
     backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
     assert len(list(root.glob("*-image-*"))) == 2 and len(list(root.glob("*-animate_3d-*"))) == 1
-    logs = [kwargs["env"]["ECHOCRADLE_VISUAL_LOG"] for _, kwargs in runner[2:]]
-    assert len(set(logs)) == len(logs)
+    # The resident steps (rig, motion) log to their worker's lifetime log.
+    logs = [kwargs["env"]["ECHOCRADLE_VISUAL_LOG"] for command, kwargs in runner[2:]
+            if "resident.py" not in " ".join(command)]
     animation = next(root.glob("*-animate_3d-*"))
-    assert logs == [str(animation / f"worker-{index:03d}") for index in range(1, 6)]
+    assert logs == [str(animation / f"worker-{index:03d}") for index in (3, 4, 5)]
     assert (animation / "scratch" / "input.glb").is_file()
     assert not list(tmp_path.glob(".visual-*"))
 
@@ -551,12 +553,19 @@ def test_independent_handoff_full_animation(backend, runner, tmp_path):
     asset = backend.animate_3d(mesh, tmp_path / "animated.glb", seed=9, pipeline_id=ANIMATION)
     validate_visual(asset.read_bytes(), "model/gltf-binary")
     commands = [args for args, _ in runner]
-    assert len(commands) == 7  # image, mesh, all motions, rig, prepare, retarget, playback
+    assert len(commands) == 7  # image, mesh, rig, all motions, prepare, retarget, playback
     assert any("seed_worker.py" in arg for arg in commands[1])
-    assert any(arg.endswith("motion_worker.py") for arg in commands[2])
-    rig = commands[3]
-    assert rig[-2:] == ["--seed", "9"]
-    assert runner[3][1]["cwd"] == tmp_path / "rig_checkout"
+    rig, motion = commands[2:4]
+    assert "rig" in rig and rig[-2:] == ["--seed", "9"] and "motion" in motion
+    # Both steps go to the one worker that keeps the rig and motion models loaded.
+    worker = backend.workers[ANIMATION]
+    assert [call[0] for call in worker.calls] == ["rig", "motion"]
+    assert worker.command[2:] == [
+        str(visual.WORKERS / "animation_worker.py"),
+        "--rig-checkout", str(tmp_path / "rig_checkout"),
+        "--rig-checkpoint", str(tmp_path / "rig_checkpoint"),
+        "--motion-checkout", str(tmp_path / "motion_checkout"),
+        "--motion-models", str(tmp_path / "motion_models")]
     assert image.is_file() and mesh.is_file()  # Reusable, never consumed/deleted.
     assert not list(tmp_path.glob(".visual-*"))
 
@@ -644,9 +653,11 @@ def test_server_owned_image_and_motion_specs(backend, tmp_path, monkeypatch, run
 
     monkeypatch.setattr(visual, "_run_process", capture)
     image = backend.generate_image("custom prompt", tmp_path / "im.png", seed=42, pipeline_id=IMAGE,
-                                   negative_prompt="custom negative")
+                                   negative_prompt="custom negative", pose="standing")
     assert specs[0] == dict(prompt="custom prompt", negative_prompt="custom negative", seed=42,
-                            width=512, height=512, steps=35, guidance=8.0)
+                            width=512, height=512, steps=35, guidance=8.0, pose="standing")
+    with pytest.raises(ValueError, match="pose"):
+        backend.generate_image("x", tmp_path / "im.png", seed=1, pipeline_id=IMAGE, pose="lying")
     mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=42, pipeline_id=TRIPOSR)
     backend.animate_3d(mesh, tmp_path / "anim.glb", seed=42, pipeline_id=ANIMATION)
     clips, = (item for item in specs if isinstance(item, list))
@@ -659,7 +670,7 @@ def test_motion_failure_cleans_scratch_and_never_publishes(backend, tmp_path, mo
     original = visual._run_process
 
     def run(command, **kwargs):
-        if any(arg.endswith("motion_worker.py") for arg in command):
+        if "motion" in command:
             raise VisualCancelled("cancelled during motion")
         original(command, **kwargs)
 

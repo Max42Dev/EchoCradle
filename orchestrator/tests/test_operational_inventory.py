@@ -45,7 +45,7 @@ def test_all_prior_text_and_speech_models_are_operational_choices() -> None:
     ("triposr:cuda", "image_to_3d", 6, 4, 1.0, (0, None)),
     ("triposg:cuda", "image_to_3d", 9.0, 8.5, 2.0, (4.8, 2.2)),
     ("trellis-image-large:cuda", "image_to_3d", 19, 10, 3.0, (6.3, 2.8)),
-    ("unirig-retarget:cuda", "animation", 4.4, 4.5, 1.0, (0, None)),
+    ("unirig-retarget:cuda", "animation", 5.4, 7.0, 1.0, (2.2, 3.9)),
 ])
 def test_visual_contract_visible_without_cached_deployment(
     tmp_path, monkeypatch, pipeline_id, role, vram, ram, quality, resident,

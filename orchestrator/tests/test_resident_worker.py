@@ -166,6 +166,25 @@ def test_cancel_kills_the_tree_and_never_waits_for_the_job(tmp_path, module):
         job(worker, tmp_path, 1)
 
 
+def test_cancelling_one_job_does_not_fail_the_others_using_the_worker(tmp_path, module):
+    worker = start(tmp_path, module)
+    try:
+        pid = job(worker, tmp_path, 1)[0]
+        flag = threading.Event()
+        threading.Timer(0.3, flag.set).start()
+        with worker.using(), worker.using():  # The cancelled job and one between two steps.
+            with pytest.raises(VisualCancelled):
+                job(worker, tmp_path, 1, "--sleep", "1", should_stop=flag.is_set)
+            assert job(worker, tmp_path, 1)[0] == pid  # Same process: nothing was killed.
+        flag.clear()
+        threading.Timer(0.3, flag.set).start()
+        with worker.using(), pytest.raises(VisualCancelled):  # Alone: stops at once.
+            job(worker, tmp_path, 1, "--sleep", "30", should_stop=flag.is_set)
+        assert not worker.alive
+    finally:
+        worker.kill()
+
+
 def test_timeout_kills_the_tree(tmp_path, module):
     worker = start(tmp_path, module)
     pid = int(job(worker, tmp_path, 1)[0])

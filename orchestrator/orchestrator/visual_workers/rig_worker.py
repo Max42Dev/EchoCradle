@@ -1,17 +1,16 @@
-"""Rig one character mesh with the pinned, patched SkinTokens (TokenRig) checkout.
+"""Rig character meshes with the pinned, patched SkinTokens (TokenRig) checkout.
 
-Uses the library as its demo's command-line path does, without the demo file (which
-imports the gradio web UI): load the TokenRig checkpoint, read the mesh through
-SkinTokens' own Blender helper (``bpy_server.py``, a loopback HTTP server in the
-worker interpreter), predict skeleton and skin, and transfer the skin onto the input
-mesh before export. Sampling settings are the demo's defaults; seeds are fixed. The
-model samples until a skeleton is a humanoid the motions can drive
-(``humanoid.map_humanoid``), each time with the next seed: loading takes far longer
-than one sample. Several rig workers may run at once, each with its own helper port.
-Model output is tokens decoded into joints and weights, never executable. The
-checkout's patch (``environment/patches/SkinTokens.patch``) makes FlashAttention
-optional, so on Windows TokenRig uses PyTorch's built-in attention, and lets
-``BPY_PORT`` choose the helper's port.
+Part of the resident ``animation_worker``: ``load`` puts TokenRig on the GPU once (that
+takes a minute, one rig about 20 s) and starts SkinTokens' own Blender helper
+(``bpy_server.py``, a loopback HTTP server in the worker interpreter); ``run`` rigs one
+mesh. It uses the library as its demo's command-line path does, without the demo file
+(which imports the gradio web UI): read the mesh through the helper, predict skeleton
+and skin, and transfer the skin onto the input mesh before export. Sampling settings are
+the demo's defaults; seeds are fixed. The model samples until a skeleton is a humanoid
+the motions can drive (``humanoid.map_humanoid``), each time with the next seed. Model
+output is tokens decoded into joints and weights, never executable. The checkout's patch
+(``environment/patches/SkinTokens.patch``) makes FlashAttention optional, so on Windows
+TokenRig uses PyTorch's built-in attention, and lets ``BPY_PORT`` choose the helper's port.
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from humanoid import SkeletonError, map_humanoid, skeleton
 
@@ -90,43 +90,85 @@ def _seed(seed: int) -> None:
     torch.cuda.manual_seed_all(seed)
 
 
-def rig(checkpoint: Path, source: Path, output: Path, helper: subprocess.Popen,
-        seed: int) -> None:
+def job_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, required=True)
+    return parser.parse_args(argv)
+
+
+def _start_helper(checkout: Path) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, str(checkout / "bpy_server.py")], cwd=checkout)
+
+
+def load(checkout: Path, checkpoint: Path) -> dict[str, Any]:
     started = time.monotonic()
+    checkout, checkpoint = checkout.resolve(), checkpoint.resolve()
+    sys.path.insert(0, str(checkout))
+    os.environ["BPY_PORT"] = str(_free_port())  # Read by the library and its helper.
+    os.chdir(checkout)  # The library resolves its bundled configs relative to the checkout.
+    # The helper imports Blender while this process loads the model.
+    helper = _start_helper(checkout)
+    try:
+        from src.server.spec import BPY_SERVER, get_model
+        from src.tokenizer.parse import get_tokenizer
+
+        model = get_model(str(checkpoint))
+        tokenizer = get_tokenizer(**model.tokenizer_config)
+        _await_helper(helper, BPY_SERVER)
+    except BaseException:
+        helper.kill()
+        raise
+    print(f"[rig] load: {time.monotonic() - started:.1f}s", flush=True)
+    return {"checkout": checkout, "helper": helper, "address": BPY_SERVER,
+            "model": model, "tokenizer": tokenizer}
+
+
+def _batch(state: dict[str, Any], source: Path) -> dict[str, Any]:
+    """The model's input for one mesh, on the GPU."""
     import torch
     from src.data.dataset import DatasetConfig, RigDatasetModule
     from src.data.transform import Transform
-    from src.server.spec import BPY_SERVER, get_model
-    from src.tokenizer.parse import get_tokenizer
 
-    model = get_model(str(checkpoint))
-    tokenizer = get_tokenizer(**model.tokenizer_config)
-    transform = Transform.parse(**model.transform_config["predict_transform"])
+    model = state["model"]
     config = DatasetConfig.parse(
-        # One mesh per run: load it in this process, no data-loader worker processes.
+        # One mesh per job: load it in this process, no data-loader worker processes.
         shuffle=False, batch_size=1, num_workers=0, pin_memory=False,
         persistent_workers=False,
         datapath={"data_name": None, "loader": "bpy_server",
                   "filepaths": {"articulation": [str(source)]}},
     ).split_by_cls()
-    loader = RigDatasetModule(predict_dataset_config=config, predict_transform=transform,
-                              tokenizer=tokenizer, process_fn=model._process_fn,
-                              ).predict_dataloader()["articulation"]
-    _await_helper(helper, BPY_SERVER)
-    batch = next(iter(loader))
+    loader = RigDatasetModule(
+        predict_dataset_config=config,
+        predict_transform=Transform.parse(**model.transform_config["predict_transform"]),
+        tokenizer=state["tokenizer"], process_fn=model._process_fn,
+    ).predict_dataloader()["articulation"]
     batch = {key: value.to("cuda") if isinstance(value, torch.Tensor) else value
-             for key, value in batch.items()}
+             for key, value in next(iter(loader)).items()}
     # Full prediction: the input character has no skeleton yet.
     batch.pop("skeleton_tokens", None)
     batch.pop("skeleton_mask", None)
     batch["generate_kwargs"] = dict(GENERATE)
-    print(f"[rig] ready: {time.monotonic() - started:.1f}s", flush=True)
+    return batch
+
+
+def run(state: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    import torch
+
+    source, output = args.input.resolve(), args.output.resolve()
+    started = time.monotonic()
+    torch.cuda.reset_peak_memory_stats()
+    if state["helper"].poll() is not None:
+        state["helper"] = _start_helper(state["checkout"])
+        _await_helper(state["helper"], state["address"])
+    batch = _batch(state, source)
     asset, failure = None, ""
     for attempt in range(SAMPLE_ATTEMPTS):
-        _seed(seed + attempt)
+        _seed(args.seed + attempt)
         began = time.monotonic()
         try:
-            result = model.predict_step(batch, skeleton_tokens=None, make_asset=True)
+            result = state["model"].predict_step(batch, skeleton_tokens=None, make_asset=True)
             asset = result["results"][0].asset
             # The helper's coordinates: x to the character's left, up is -y.
             map_humanoid(skeleton([(x, z, -y) for x, y, z in asset.joints], asset.parents))
@@ -143,35 +185,10 @@ def rig(checkpoint: Path, source: Path, output: Path, helper: subprocess.Popen,
     if failure:
         raise RuntimeError(f"No usable rig in {SAMPLE_ATTEMPTS} samples: {failure}")
     output.parent.mkdir(parents=True, exist_ok=True)
-    result = _helper_call(BPY_SERVER, "transfer", dict(
+    result = _helper_call(state["address"], "transfer", dict(
         source_asset=asset, target_path=asset.path, export_path=str(output),
         group_per_vertex=4))
     if result != "ok" or not output.is_file():
         raise RuntimeError(f"Rig export failed: {result}")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--checkout", type=Path, required=True)
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--seed", type=int, required=True)
-    args = parser.parse_args()
-    _seed(args.seed)
-    checkout = args.checkout.resolve()
-    paths = args.checkpoint.resolve(), args.input.resolve(), args.output.resolve()
-    sys.path.insert(0, str(checkout))
-    os.environ["BPY_PORT"] = str(_free_port())  # Read by the library and its helper.
-    os.chdir(checkout)  # The library resolves its bundled configs relative to the checkout.
-    # The helper imports Blender while this process loads the model.
-    helper = subprocess.Popen([sys.executable, str(checkout / "bpy_server.py")], cwd=checkout)
-    try:
-        rig(*paths, helper, args.seed)
-    finally:
-        helper.kill()
-        helper.wait(timeout=30)
-
-
-if __name__ == "__main__":
-    main()
+    return {"seconds": round(time.monotonic() - started, 3), "samples": attempt + 1,
+            "bones": len(asset.joints)}

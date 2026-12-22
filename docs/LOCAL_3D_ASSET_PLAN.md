@@ -360,10 +360,23 @@ creation (interview → image → mesh → animation review) and its preview wer
 removed; the section "Unity RPG versus existing character preview" above
 describes that removed code.
 
+**2026-12-22, characters that can be rigged:** the rig model refused characters whose
+picture showed a stand, held props, a long robe or several figures. Character pictures
+now use `pose: "standing"` (DreamShaper repaints a drawn mannequin at strength 0.85) and
+matching wording. Eight new characters: 16 of 16 rig samples accepted; one refused mesh
+made from an old picture had 2 of 16. Limit: characters stand alike, with empty hands and
+no long robes. The rig and motion models stay loaded in one resident worker
+(`visual_workers/animation_worker.py`), so their load (54 s for the rig model) is paid
+once, not per character. Cancelling a job no longer stops a worker other jobs still use.
+The retarget now turns each arm and leg bone's rest to the source's T-pose direction
+first; before, every clip bent the arms behind the body, because characters rest with
+their arms down. It fails a clip whose limbs are more than 5 degrees off the motion.
+Built-player run (new world, 9 models, 3 animated): region ready in 664 s including one
+repeated object, then travel to a newly written neighbour.
+
 **2026-11-29, speed-ups 1 and 2 below (resident workers, job graphs):** done.
 DreamShaper, TripoSG and TRELLIS run as resident workers (weights loaded once,
-killed on cancel/timeout, reloaded for the next job); TripoSR and animation stay
-per-job. Jobs carry priorities and dependencies (`input_job`), batches run as one
+killed on cancel/timeout, reloaded for the next job); TripoSR stays per-job. Jobs carry priorities and dependencies (`input_job`), batches run as one
 graph, and `orchestrator/scheduler.py` decides parallelism through admission
 (policy in `docs/ORCHESTRATOR_SERVICE.md`). The game submits one graph per region
 at blocking priority. Built-player smoke, new world seed 7777: 8 models in 969.7 s

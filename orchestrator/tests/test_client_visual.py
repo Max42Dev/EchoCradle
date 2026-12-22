@@ -195,10 +195,17 @@ def test_deadline_not_capped_at_120_and_shared_across_requests(make_client, monk
     monkeypatch.setattr(client, "_response", response)
     start = time.monotonic()
     invoke(client, "image", negative_prompt="blur", deadline_ms=3_600_000)
-    assert service.spec["negative_prompt"] == "blur"
+    assert service.spec["negative_prompt"] == "blur" and "pose" not in service.spec
     assert service.spec["deadline_ms"] == 3_600_000
     assert len(set(deadlines)) == 1
     assert 3599 < deadlines[0] - start <= 3601
+
+
+def test_image_pose_is_sent_only_when_asked_for(make_client) -> None:
+    service = VisualService()
+    client = make_client(service)
+    invoke(client, "image", pose="standing")
+    assert service.spec["pose"] == "standing"
 
 
 @pytest.mark.parametrize("changes", [

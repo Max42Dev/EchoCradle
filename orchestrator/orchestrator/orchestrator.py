@@ -459,11 +459,12 @@ class ModelOrchestrator:
             return getattr(host.backend, method)(*args, pipeline_id=host.pipeline_id, **kwargs)
 
     def generate_image(self, text: str, output: Path, *, seed: int,
-                       negative_prompt: str = "",
+                       negative_prompt: str = "", pose: str | None = None,
                        should_stop: Callable[[], bool] | None = None,
                        ticket: Ticket | None = None) -> Path:
         return self._visual_call("image", "generate_image", text, output, seed=seed,
-                                 negative_prompt=negative_prompt, should_stop=should_stop,
+                                 negative_prompt=negative_prompt, pose=pose,
+                                 should_stop=should_stop,
                                  ticket=ticket)
 
     def generate_3d(self, image: Path, output: Path, *, seed: int, subject: str,

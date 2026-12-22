@@ -266,7 +266,9 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
   sooner. Running jobs are never interrupted; no job is skipped or dropped. One
   model instance runs one job at a time, or its pipeline's `parallel_jobs` at once:
   Dust objects 5 (model slots), TripoSG 2 (one infers on the GPU while the other's
-  CPU finish step runs in its own process), animation 3 (separate processes).
+  CPU finish step runs in its own process), animation 3 (one resident worker keeps the
+  rig and motion models loaded and serves the jobs in turn, while their Blender steps
+  run side by side in processes of their own).
   `model_busy` waits do not hold back other roles. Each role has its own executor, so different stages
   overlap whenever runtime admission says they fit. An `image_to_3d` job's
   `subject` picks its role: `object` -> `object_3d`, `living` -> `image_to_3d`.
@@ -275,9 +277,7 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
   waiting `hold_after` (300 s) also later jobs of its own priority, so it cannot
   starve. A model with a running job is never evicted.
 * Memory is decided from numbers only: each pipeline's expected peak and resident
-  VRAM/RAM against what is free now. Jobs of one loaded model share its peak; a
-  pipeline with `memory_per_job` (animation) is charged its peak for every running
-  job, so as many run at once as fit. Work that must leave room for interactive
+  VRAM/RAM against what is free now. Jobs of one loaded model share its peak. Work that must leave room for interactive
   models also leaves the RAM they booked but have not touched yet (a split LLM's
   experts are mapped file pages that enter RAM on first use).
 * Models load ahead: when nothing lacks memory, the model of a job whose

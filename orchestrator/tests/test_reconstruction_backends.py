@@ -84,7 +84,8 @@ def git(heads: dict[str, str], dirty: str = ""):
 def packaged(backend, tmp_path, monkeypatch, resident):
     """The fake 0110 deployment plus TripoSG and TRELLIS keys, files and pinned snapshots.
 
-    Both packaged backends have their (stand-in) resident workers loaded.
+    Both packaged backends and the animation chain have their (stand-in) resident workers
+    loaded.
     """
     support = replace(visual.BIREFNET, code_sha256=tuple(
         (name, FIXTURE_SHA256) for name, _ in visual.BIREFNET.code_sha256))
@@ -115,6 +116,7 @@ def packaged(backend, tmp_path, monkeypatch, resident):
     deployed = VisualBackend(backend.config_path)
     for pipeline_id in (TRIPOSG, TRELLIS):
         deployed.open_worker("image_to_3d", pipeline_id)
+    deployed.open_worker("animate_3d", visual.ANIMATION)
     yield deployed
     for pipeline_id in list(deployed.workers):
         deployed.close_worker(pipeline_id)
@@ -363,7 +365,7 @@ def test_animation_bridges_normalised_character_before_rigging(packaged, runner,
     bridge = commands[0]
     assert any(arg.endswith("character_bridge.py") for arg in bridge)
     bridged = Path(bridge[bridge.index("--output") + 1])
-    rig = next(c for c in commands if any(a.endswith("rig_worker.py") for a in c))
+    rig = next(c for c in commands if "rig" in c)
     assert rig[rig.index("--input") + 1] == str(bridged)
     # The bridged mesh is Z-up like TripoSR, so the chain keeps its proven orientation.
     inspect = next(c for c in commands if any(a.endswith("inspect_render.py") for a in c))
