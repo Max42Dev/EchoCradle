@@ -106,20 +106,22 @@ namespace EchoCradle.Rpg
                     SceneAssetJob job = jobs[i];
                     var item = new Pending { Job = job, Asset = new GeneratedSceneAsset { ImagePipelineId = _imagePipelineId } };
                     pending.Add(item);
+                    // Readable in the service log's timeline; the index keeps it unique.
+                    string name = WorldRepository.SlugId("asset" + i, job.Request.DisplayName, i + 1);
                     if (job.AnimateOnly)
                     {
                         // The static mesh is stored already: animate an uploaded copy.
                         string uploaded = await _client.UploadModelAsync(job.InputGlb, token);
                         uploads.Add(uploaded);
-                        item.AnimationRef = "asset" + i + "-animation";
+                        item.AnimationRef = name + "-animation";
                         graph.Add(new OrchestratorBatchJob(item.AnimationRef, "animate_3d", priority, new JObject
                         {
                             ["seed"] = job.Seed, ["deadline_ms"] = AnimationDeadlineMs, ["input_artifact_id"] = uploaded
                         }));
                         continue;
                     }
-                    item.ImageRef = "asset" + i + "-picture";
-                    item.MeshRef = "asset" + i + "-mesh";
+                    item.ImageRef = name + "-picture";
+                    item.MeshRef = name + "-mesh";
                     graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, PictureSpec(job)));
                     graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", priority, new JObject
                     {
@@ -127,7 +129,7 @@ namespace EchoCradle.Rpg
                         ["subject"] = OrchestratorSubjects.Wire(SubjectOf(job.Request.Kind))
                     }, inputJob: item.ImageRef));
                     if (!job.Animate) continue;
-                    item.AnimationRef = "asset" + i + "-animation";
+                    item.AnimationRef = name + "-animation";
                     graph.Add(new OrchestratorBatchJob(item.AnimationRef, "animate_3d", priority, new JObject
                     {
                         ["seed"] = job.Seed, ["deadline_ms"] = AnimationDeadlineMs

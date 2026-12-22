@@ -6,12 +6,15 @@ CPU-only STT/TTS, DreamShaper and TripoSG workers.
 """
 from __future__ import annotations
 
+import json
+import logging
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
+from orchestrator import service_log
 from orchestrator.admission import AdmissionError, RuntimeAdmission
 from orchestrator.storage import ManagedStorage
 from test_resolution import config, pipeline
@@ -417,3 +420,15 @@ def test_a_voice_job_waits_for_running_work_instead_of_evicting_the_llm(rig):
         picture.release()
     assert r.run("tts") == []  # The picture is done: there is room.
     assert llm.loaded_model_id is not None
+
+
+def test_loads_and_evictions_are_recorded_for_the_timeline(rig, caplog):
+    r = rig({"image": (3, 3, 0, 0), "image_to_3d": (9, 9, 0, 0)}, vram=10, ram=32)
+    with caplog.at_level(logging.INFO, logger="orchestrator.admission"):
+        r.run("image")
+        r.run("image_to_3d")
+    events = [json.loads(record.getMessage().removeprefix(service_log.MARK))
+              for record in caplog.records if record.getMessage().startswith(service_log.MARK)]
+    assert [(event["event"], event["role"]) for event in events] == [
+        ("load", "image"), ("loaded", "image"), ("unload", "image"),
+        ("load", "image_to_3d"), ("loaded", "image_to_3d")]

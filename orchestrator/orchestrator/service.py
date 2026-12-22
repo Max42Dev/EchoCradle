@@ -41,6 +41,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from orchestrator import service_log
 from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
 from orchestrator.config import PARALLEL_JOBS_LIMIT, ConfigurationError, OrchestratorConfig
@@ -1177,6 +1178,8 @@ class _Runtime:
         job.phase = entry.phase
         if pending:
             job.wait = {"reason": "dependency", "jobs": sorted(pending)}
+        service_log.record(log, "queued", job=job.id[:8], ref=spec.ref, role=job.key,
+                        kind=spec.kind, priority=spec.priority)
 
     def batch_snapshot(self, batch: _Batch) -> dict[str, Any]:
         jobs = [self.jobs[identifier] for identifier in batch.job_ids
@@ -1249,6 +1252,7 @@ class _Runtime:
             "DEADLINE_EXCEEDED" if deadline else "CANCELLED",
             "Job deadline exceeded." if deadline else "Job was cancelled.", 409,
         ).body(job.id)["error"]
+        self._record_end(job)
         session = self.sessions.get(job.spec.session_id or "")
         if session and session.connection:
             for pending in list(session.connection.pending.values()):
@@ -1274,6 +1278,7 @@ class _Runtime:
         code = "DEPENDENCY_CANCELLED" if cause.state == "cancelled" else "DEPENDENCY_FAILED"
         job.error = _IntegrationError(code, 409, {"dependency_job_id": cause.id}).body(
             job.id)["error"]
+        self._record_end(job)
         self._notify_soon(job)
 
     def _notify_soon(self, job: _Job) -> None:
@@ -1653,10 +1658,13 @@ class _Runtime:
         if (job is None or job.state != "queued" or phase not in QUEUED_PHASES
                 or (job.phase, job.wait) == (phase, wait)):
             return
-        job.phase, job.wait = phase, wait
+        was, job.phase, job.wait = job.wait or {}, phase, wait
         job.revision += 1
-        if job.spec.priority == "interactive":
-            log.info("Interactive job %s (%s) waits: %s", job.id, job.role, wait)
+        # The amounts change with every snapshot; a new line only for a new reason.
+        if wait and any(wait.get(key) != was.get(key) for key in ("reason", "resource")):
+            service_log.record(log, "wait", job=job.id[:8], **{
+                key: wait.get(key) for key in ("reason", "resource", "required_gib",
+                                               "available_gib")})
         self._notify_soon(job)
 
     def _rejected(self, identifier: str, error: BaseException) -> None:
@@ -1669,8 +1677,14 @@ class _Runtime:
             job.input_pcm = None
             job.input_visual = job.input_images = None
             job.revision += 1
+            self._record_end(job)
             self._notify_soon(job)
         self._finished(identifier, ok=False)
+
+    @staticmethod
+    def _record_end(job: _Job) -> None:
+        service_log.record(log, "end", job=job.id[:8], state=job.state,
+                        error=(job.error or {}).get("code"))
 
     def _preempt(self, entry: Any) -> bool:
         """Scheduler thread: abort a background job's model load (nothing produced yet);
@@ -1740,6 +1754,7 @@ class _Runtime:
         job.state = "running"
         job.phase, job.wait = "running", None
         job.revision += 1
+        service_log.record(log, "start", job=job.id[:8])
         native: asyncio.Future[Any] | None = None
         preempted = False
         try:
@@ -1751,6 +1766,7 @@ class _Runtime:
             def loaded(job: _Job = job) -> None:
                 job.ready_at = time.monotonic()
                 job.deadline = job.ready_at + job.spec.deadline_ms / 1000
+                service_log.record(log, "ready", job=job.id[:8])
 
             ticket.on_loaded = loaded
             job.ticket = ticket
@@ -1789,6 +1805,7 @@ class _Runtime:
                 job.state = "succeeded"
                 job.completed = time.monotonic()
                 job.revision += 1
+                self._record_end(job)
                 if name == "visual":
                     self._deliver(job)
                 if name == "text" and job.spec.streaming:
@@ -1809,6 +1826,7 @@ class _Runtime:
                 job.error = error.body(job.id)["error"]
                 job.completed = time.monotonic()
                 job.revision += 1
+                self._record_end(job)
                 await self.notify(job, "error", {"error": job.error})
         finally:
             job.ticket = None
@@ -1820,7 +1838,7 @@ class _Runtime:
                 job.state, job.phase, job.wait = "queued", "queued", None
                 job.started_at = job.ready_at = None
                 job.deadline = math.inf
-                log.info("Requeued background job %s after preempting its load", job.id)
+                service_log.record(log, "wait", job=job.id[:8], reason="preempted")
             elif preempted:
                 self.cancel_job(job)  # Cancelled while its load was being preempted.
             if requeued:
@@ -2263,23 +2281,20 @@ def main(argv: list[str] | None = None) -> int:
             "loggers": {"uvicorn": {"handlers": ["default"], "level": "INFO",
                                      "propagate": False}},
         }
-        diagnostic_path = os.environ.get("ECHOCRADLE_SERVICE_LOG")
-        if diagnostic_path:
-            # Trusted launcher environment only; never accept a request-supplied path.
-            # Capture jobs and memory decisions, not access/native logs, headers, bodies
-            # or environment.
-            logging_config["formatters"]["diagnostic"] = {
-                "()": _ServiceLogFormatter, "token": token,
+        # Trusted launcher environment only; never accept a request-supplied path.
+        log_path = Path(os.environ.get("ECHOCRADLE_SERVICE_LOG") or service_log.new_log_path())
+        # Capture jobs and memory decisions, not access/native logs, headers, bodies
+        # or environment.
+        logging_config["formatters"]["service"] = {"()": _ServiceLogFormatter, "token": token}
+        logging_config["handlers"]["service"] = {
+            "class": "logging.FileHandler", "filename": str(log_path.resolve()),
+            "mode": "a", "encoding": "utf-8", "errors": "backslashreplace",
+            "formatter": "service",
+        }
+        for name in (log.name, "orchestrator.admission"):
+            logging_config["loggers"][name] = {
+                "handlers": ["default", "service"], "level": "INFO", "propagate": False,
             }
-            logging_config["handlers"]["diagnostic"] = {
-                "class": "logging.FileHandler", "filename": str(Path(diagnostic_path).resolve()),
-                "mode": "a", "encoding": "utf-8", "errors": "backslashreplace",
-                "formatter": "diagnostic",
-            }
-            for name in (log.name, "orchestrator.admission"):
-                logging_config["loggers"][name] = {
-                    "handlers": ["default", "diagnostic"], "level": "INFO", "propagate": False,
-                }
         server = uvicorn.Server(uvicorn.Config(
             app, host="127.0.0.1", port=port, workers=1, access_log=False,
             ws_max_size=JSON_LIMIT, ws_max_queue=4, ws_per_message_deflate=False,

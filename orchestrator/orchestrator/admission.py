@@ -14,6 +14,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Iterator
 
+from . import service_log
 from .errors import OrchestratorError
 from .placement import MIN_EXPERT_CACHE_GIB
 from .resolution import HardwareSnapshot, ResolvedConfiguration, _budget
@@ -459,6 +460,7 @@ class RuntimeAdmission:
 
     def _evict(self, other: str) -> None:
         self._unload(other)
+        service_log.record(log, "unload", role=other)
         self.evictions.append(other)
         self._changed()
 
@@ -503,6 +505,7 @@ class RuntimeAdmission:
                     self.hosts[role].vram_budget_gib = self._allotted.get(role, self._cap(role))
                 ticket._load_running = True
                 began = self._clock()
+                service_log.record(log, "load", role=role)
             try:
                 stop = ticket.should_stop
                 if stop is not None:
@@ -515,6 +518,7 @@ class RuntimeAdmission:
                 with self._condition:
                     self._loading.discard(role)
                     ticket._load_running = False
+                    service_log.record(log, "load_failed", role=role)
                     self._unload(role, force=True)
                     if ticket.preloading:
                         self._changed()
@@ -529,6 +533,7 @@ class RuntimeAdmission:
                 with self._condition:
                     self._loading.discard(role)
                     ticket._load_running = False
+                    service_log.record(log, "load_failed", role=role)
                     self._unload(role, force=True)
                     self._changed()
                     preempted = ticket._preempted
@@ -543,6 +548,7 @@ class RuntimeAdmission:
                 now = self._clock()
                 self.load_seconds[role] = round(now - began, 3)
                 self.loads += 1
+                service_log.record(log, "loaded", role=role)
                 self._last_used[role] = now
                 self._changed()
             return

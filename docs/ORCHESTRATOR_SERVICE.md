@@ -319,10 +319,14 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
   model is loaded): the Unity client never abandons a queued or loading job locally
   (e.g. a chat reply waiting behind a background 3D model or a cold LLM); each HTTP
   call has its own short bound, callers cancel.
-* Diagnostics: with `ECHOCRADLE_SERVICE_LOG` set (trusted launcher environment)
-  the service log records every admission (priority, role, evicted models) and
-  each wait reason of an interactive job; `ECHOCRADLE_TEXT_DEBUG_DIR` appends the
-  text server (Strata) log of every start.
+* Diagnostics: every run writes `%LOCALAPPDATA%\EchoCradle\logs\service-<time>.log`
+  (the newest 20 are kept; `ECHOCRADLE_SERVICE_LOG` in the trusted launcher environment
+  names another file). It records every admission and VRAM change, and one `timeline`
+  JSON line whenever a job is queued, waits (with the reason), starts, has its model and
+  ends, and whenever a model is loaded or evicted; never prompts. Print the newest run
+  as a timeline from `orchestrator/` with `../.venv/Scripts/python.exe -m
+  orchestrator.timeline`. `ECHOCRADLE_TEXT_DEBUG_DIR` appends the text server (Strata)
+  log of every start.
 * Admission evicts idle models outside the protected set that hold the short
   resource (a VRAM shortage never unloads CPU-only STT/TTS): idle visual
   workers first, then interactive models, models queued work needs last; among
