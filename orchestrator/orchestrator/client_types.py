@@ -156,7 +156,7 @@ class TextRound:
     reasoning: str
     tool_calls: tuple[ToolCallRequest, ...]
     finish_reason: str | None
-    #: llama-server timings (prompt_n, prompt_ms, predicted_n, predicted_ms, ...).
+    #: Text engine timings (prompt_n, prompt_ms, predicted_n, predicted_ms, ...).
     timings: Mapping[str, Any] | None = None
 
     def as_message(self) -> dict[str, Any]:

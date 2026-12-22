@@ -246,7 +246,7 @@ class JobSpec:
     the caller runs them and submits the next round with the whole history: the
     round's assistant message (``tool_calls`` as returned, ``reasoning``) and one
     ``tool`` message per call (``tool_call_id``; text, or text and image parts).
-    Keep the same ``conversation_id`` so its slot's cache serves the history.
+    Keep the same ``conversation_id`` for every round.
     ``parallel_tool_calls`` lets the model request several calls per round.
     ``reasoning_budget`` (tokens, any text job) replaces the reasoning mode's
     thinking allowance for a call that thinks.

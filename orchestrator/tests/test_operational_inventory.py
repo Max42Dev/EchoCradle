@@ -5,17 +5,18 @@ import json
 
 import pytest
 
-from orchestrator.catalog import Catalog, Modality
+from orchestrator.catalog import Modality
 from orchestrator.config import CAPABILITIES
 from orchestrator.configuration import ConfigurationFacade
 from orchestrator.pipelines import PipelineCatalog
 from orchestrator.resolution import HardwareSnapshot, ResolutionError, resolve_configuration
 from orchestrator.visual_deployment import VISUAL_PIPELINES
 from test_resolution import config, hardware, pipeline
+from text_models import small_catalog
 
 
 def test_all_prior_text_and_speech_models_are_operational_choices() -> None:
-    inventory = Catalog.default()
+    inventory = small_catalog()
     catalog = PipelineCatalog.default(inventory)
     for model in inventory:
         if model.modality not in (Modality.TEXT, Modality.TTS, Modality.STT):
@@ -29,7 +30,7 @@ def test_all_prior_text_and_speech_models_are_operational_choices() -> None:
             assert not entry.distribution_eligible
             assert entry.audit_warnings and entry.audit_reasons
             assert not entry.stack_complete
-            # llama.cpp text preallocates its device memory; speech is CPU-only.
+            # The text engine preallocates its device memory; speech is CPU-only.
             assert entry.resident_vram_gib == (entry.peak_vram_gib if device == "cuda"
                                                else None)
             # A VRAM/RAM split holds its RAM share for the whole session.
@@ -99,7 +100,7 @@ def test_default_catalog_enables_all_roles_and_resolution_reports_selected_audit
 def test_facade_can_preview_and_save_local_choices_with_audit_warnings(
     tmp_path, identifier,
 ) -> None:
-    catalog = PipelineCatalog.default()
+    catalog = PipelineCatalog.default(small_catalog())
     entry = catalog.get(identifier)
     catalog = PipelineCatalog(
         [entry], capabilities={role: role == entry.capability for role in CAPABILITIES},
@@ -128,8 +129,7 @@ def test_missing_evidence_and_unknown_residency_warn_without_blocking() -> None:
                     audit_warnings=("Unreviewed local deployment",))
     assert entry.eligible and not entry.distribution_eligible
     result = resolve_configuration(config(), hardware(), PipelineCatalog([entry]))
-    # Resolution adds the configured slot count (resources.text_slots) for the host.
-    assert result.selections["agentic"] == replace(entry, adapter_options={"slots": 5})
+    assert result.selections["agentic"] == entry
     assert "local: Unreviewed local deployment" in result.warnings
     assert "local: Complete transitive stack has not been audited" in result.warnings
     assert "local: Missing exact EU/commercial/anonymous evidence: local" in result.warnings

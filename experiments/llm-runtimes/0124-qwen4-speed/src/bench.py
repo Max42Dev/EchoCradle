@@ -38,6 +38,7 @@ CATALOG = json.loads((REPO / "orchestrator/orchestrator/catalog.json").read_text
 PARAMS = TextModelParams.parse(next(
     m for m in CATALOG["models"] if m["id"] == "qwen4-35b-a3b-ud-q4kxl")["params"])
 PORT = 18124
+TIMEOUT_S = 180
 BASE = f"http://127.0.0.1:{PORT}"
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 
@@ -80,7 +81,7 @@ def call(messages: list[dict[str, Any]], *, slot: int, max_tokens: int, reasonin
     out: dict[str, Any] = {"text": "", "reasoning": "", "calls": {}, "timings": {},
                            "first_s": None, "text_s": None, "finish": None}
     began = time.perf_counter()
-    with urllib.request.urlopen(request, timeout=1200) as response:
+    with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
         for raw in response:
             line = raw.decode("utf-8").strip()
             if not line.startswith("data:") or line == "data: [DONE]":
@@ -170,8 +171,13 @@ class Suite:
                  tools=used, **extra)
 
     def structured(self, step: str, concept: str) -> None:
-        result = call(game.region_messages(concept), slot=0, max_tokens=1536, temperature=0.7,
-                      schema=game.REGION_SCHEMA)
+        try:
+            result = call(game.region_messages(concept), slot=0, max_tokens=1536, temperature=0.7,
+                          schema=game.REGION_SCHEMA)
+        except RuntimeError as error:  # Strata refuses an answer that is not valid JSON
+            self.rows.append({"step": step, "ok": False, "error": str(error)})
+            print(step, error, flush=True)
+            return
         try:
             ok = set(json.loads(result["text"])) == set(game.REGION_SCHEMA["properties"])
         except ValueError:
@@ -275,6 +281,29 @@ def command(args: argparse.Namespace) -> list[str]:
     return cmd + args.extra
 
 
+def attach(args: argparse.Namespace) -> None:
+    """The same suite on a server that is already up; it is left running."""
+    suite, peak, low_ram, stop = Suite(), [0], [ram_available_gib()], threading.Event()
+
+    def sample() -> None:
+        while not stop.wait(1.0):
+            peak[0] = max(peak[0], vram_mib())
+            low_ram[0] = min(low_ram[0], ram_available_gib())
+
+    threading.Thread(target=sample, daemon=True).start()
+    out: dict[str, Any] = {"name": args.name, "ram_before_gib": round(low_ram[0], 2)}
+    try:
+        suite.run(args.full, args.sweep)
+        suite.stress(args.stress)
+    except Exception as error:  # noqa: BLE001 - a crash is a result
+        out["error"] = f"{type(error).__name__}: {error}"
+        print(out["error"], flush=True)
+    stop.set()
+    out |= {"vram_peak_mib": peak[0], "ram_low_gib": round(low_ram[0], 2), "rows": suite.rows}
+    (HERE / "results" / f"{args.name}.json").write_text(json.dumps(out, indent=1), "utf-8")
+    print(f"peak {peak[0]} MiB (all programs), RAM free low {low_ram[0]:.2f} GiB")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--name", required=True)
@@ -288,8 +317,13 @@ def main() -> None:
     parser.add_argument("--sweep", action="store_true",
                         help="only the chats and the script edit (~2 min), for flag sweeps")
     parser.add_argument("--stress", type=int, default=0, help="extra 22k prompts at the end")
+    parser.add_argument("--attach", type=int, default=0, metavar="PID",
+                        help="measure the server already running on the port (Strata)")
     parser.add_argument("extra", nargs="*")
     args = parser.parse_args()
+    if args.attach:
+        attach(args)
+        return
     idle = vram_mib()
     if idle > 1500:
         raise SystemExit(f"GPU busy: {idle} MiB in use")

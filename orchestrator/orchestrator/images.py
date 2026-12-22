@@ -11,13 +11,13 @@ Inside the orchestrator (TextHost, ``ModelOrchestrator``, Python tools) an image
 part carries its bytes: ``{"type": "image", "data": <bytes>}``. The service
 resolves its wire references (``artifact_id`` / ``job``) to that form.
 
-Every image is checked here before it reaches llama.cpp (Golden Rule 5: input
+Every image is checked here before it reaches the text engine (Golden Rule 5: input
 from callers and tools is untrusted): PNG or JPEG by magic bytes (the media type
 is sniffed, never trusted from a header), bounded bytes, a parseable header with
 bounded dimensions; PNGs get the full chunk/CRC/zlib check of
 :func:`orchestrator.visual.validate_visual`. Never a URL: images are bytes only,
-so nothing is ever fetched. WebP is not accepted: llama.cpp b13007 rejects lossy,
-lossless and extended WebP alike ("Failed to load image", exp. 0117).
+so nothing is ever fetched. WebP is not accepted: the text engine's
+image decoder does not reliably read it.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ class ImageInput:
         return f"data:{self.media_type};base64,{base64.b64encode(self.data).decode('ascii')}"
 
     def openai_part(self) -> dict[str, Any]:
-        """llama-server's OpenAI-compatible image content part (a data URI, never a URL)."""
+        """The OpenAI-compatible image content part (a data URI, never a URL)."""
         return {"type": "image_url", "image_url": {"url": self.data_uri()}}
 
 
@@ -152,11 +152,11 @@ def resolved_part(part: Any) -> ImageInput:
 def openai_messages(
     messages: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[ImageInput]]:
-    """In-process messages -> llama-server messages, plus their validated images.
+    """In-process messages -> server messages, plus their validated images.
 
     String content passes through; a list of ``text``/``image`` parts becomes
     OpenAI parts (images as data URIs). Images are valid in user and tool messages
-    (llama-server renders a tool message's images inside the tool response, exp.
+    (the server renders a tool message's images inside the tool response, exp.
     0117). An assistant message of a caller's own agent loop carries its
     ``tool_calls`` as ``{"id", "name", "arguments"}`` (arguments: the model's JSON
     text) and its thinking as ``reasoning``; both become their OpenAI form.
@@ -191,7 +191,7 @@ def openai_messages(
 
 
 def _openai_assistant(message: dict[str, Any]) -> dict[str, Any]:
-    """An agent-loop assistant message in llama-server's chat form."""
+    """An agent-loop assistant message in the server's chat form."""
     result: dict[str, Any] = {"role": "assistant", "content": message.get("content") or None}
     if message.get("reasoning"):
         result["reasoning_content"] = message["reasoning"]
@@ -227,7 +227,7 @@ def tool_message(call_id: str, result: Any, *, vision: bool,
                  budget: list[int]) -> dict[str, Any]:
     """The tool message for one tool result; returned images become image parts.
 
-    llama-server b13007 accepts image parts inside a ``tool`` message and Qwen4's
+    The text server accepts image parts inside a ``tool`` message and Qwen4's
     template renders them inside the tool response (exp. 0117). ``budget`` is a
     one-element list holding how many more images this request may carry; it is
     decremented. Images that cannot be shown (a model without vision, an invalid

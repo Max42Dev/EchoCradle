@@ -310,17 +310,6 @@ def _placed(pipeline: PipelineDescriptor, vram_gib: float,
     )
 
 
-def _with_slots(pipeline: PipelineDescriptor, slots: int) -> PipelineDescriptor:
-    """The text pipeline with the configured slot count (``resources.text_slots``):
-    the host starts that many llama-server slots, and a placement profile costs
-    their per-slot state."""
-    placement = pipeline.placement
-    return replace(
-        pipeline, placement=replace(placement, slots=slots) if placement else None,
-        adapter_options={**pipeline.adapter_options, "slots": slots},
-    )
-
-
 def _place(selected: tuple[PipelineDescriptor, ...], residency: str,
            budget: ResourceBudget,
            caps: Mapping[str, float] | None = None) -> tuple[PipelineDescriptor, ...]:
@@ -424,8 +413,6 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
         if not eligible:
             raise ResolutionError(f"No eligible pipeline for {role}", code="NO_ELIGIBLE_PIPELINE",
                                   reasons={k: list(v) for k, v in excluded.items()})
-        if role == "agentic":
-            eligible = [_with_slots(p, config.resources.text_slots) for p in eligible]
         candidates[role] = tuple(sorted(eligible, key=lambda p: (-ranks[p.id], p.id)))
         roles.append(role)
 

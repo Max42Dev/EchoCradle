@@ -27,8 +27,9 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
   model of a job whose dependencies are all running is loaded meanwhile (``warm``), so
   its load overlaps the work before it (a mesh model beside the picture it waits for).
   Only into free memory beside every reservation, except that for a blocking job it may
-  evict what that job would evict a moment later: idle models no queued or running job
-  needs. The load gives way (it is aborted) when a job of higher priority lacks memory
+  evict idle models no queued or running job needs, but never an interactive one: the
+  text model takes minutes to reload, and a moment later the job may fit beside it. The
+  load gives way (it is aborted) when a job of higher priority lacks memory
   or interactive models are about to be restored.
 * Interactive models (LLM, TTS, STT) stay loaded during play: while one is resident,
   a *background* job must fit beside its workspace and may never evict it (a reload
@@ -564,7 +565,7 @@ class Scheduler:
             try:
                 if not self._provisioned(role):
                     continue
-                ticket = (self._ahead(role, (), tuple(sorted(needed - {role})))
+                ticket = (self._ahead(role, (), tuple(sorted((needed | self.interactive) - {role})))
                           if role in evicting else
                           self._ahead(role, tuple(sorted(self.interactive)), None))
             except AdmissionError:

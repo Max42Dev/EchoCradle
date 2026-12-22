@@ -55,10 +55,9 @@ Explicit CLI paths override environment paths; otherwise packaged JSON is used.
 Configuration is trusted local operator input, never a job field or model output.
 Overrides replace the complete file and require a service restart.
 
-The default native runtime is pinned in `orchestrator/runtimes.json` to llama.cpp
-`b13603`, variant `win-cuda-12.4-x64`. Unified startup publishes executable and DLLs
-to `models/runtime-llama.cpp-b13603-win-cuda-12.4-x64/`; it passes this managed path
-to the text host instead of the host's direct-call version/variant lookup.
+The text engine Strata is pinned in `orchestrator/runtimes.json`. Unified startup
+publishes it to `models/runtime-strata-0.1.89-win-cuda13-x64/` and passes this managed
+path to the text host.
 Old flat version directories are not automatically adopted. Missing deployments
 are queued only after eligible resolution, on startup or demand as configured.
 See [configuration details](../orchestrator/README.md#external-model-and-runtime-configuration).
@@ -171,8 +170,8 @@ Only these fields are accepted; `kind` is required:
 | `max_tokens` | 512; integer 1..32,768 (reasoning plus answer tokens). Prompt + `max_tokens` + 256 must fit the call's context window (`CONTEXT_LIMIT`). |
 | `temperature` | `null` = the model's catalog sampling default for the reasoning mode (0.7 if none); else a finite number 0..2, which overrides it. |
 | `reasoning` | `off`; text only. `off`, `low` or `high`, identical for every model: the catalog maps it to the model's control (`reasoning_effort`, `enable_thinking`, or `none` = ignored) and sampling set. Reasoning text never appears in results or deltas. |
-| `context_window` | `null` = the model's configured `context`; text only. Integer 512..1,048,576 tokens the call needs; above the model's `max_context` fails `CONTEXT_LIMIT`. A larger window restarts `llama-server` with a bigger power-of-two n_ctx (never shrinks per call). |
-| `conversation_id` | `null` = a one-shot call; text only. 1..64 characters `[A-Za-z0-9_.:-]` naming the conversation or agent loop the call continues (an NPC ID, a UUID). Each conversation keeps its own llama-server slot (`resources.text_slots`, default 5: one for one-shots, four for conversations), so the next call with the same ID only processes the new messages. When all conversation slots are taken, the least recently used conversation gives up its slot and waits in the host-RAM prompt cache. All slots share one KV pool: when their histories together exceed it, idle slots lose their cache (the call still succeeds). Not the socket `session_id` (a transport, renewed per tool set). See exp. 0118. |
+| `context_window` | `null` = the model's configured `context`; text only. Integer 512..1,048,576 tokens the call needs; above the model's `max_context` fails `CONTEXT_LIMIT`. A larger window restarts the text engine with a bigger power-of-two context (never shrinks per call). |
+| `conversation_id` | `null` = a one-shot call; text only. 1..64 characters `[A-Za-z0-9_.:-]` naming the conversation or agent loop the call continues (an NPC ID, a UUID). It is a label: the text engine recognises a conversation by its text and only processes the new messages (512 MiB of kept conversations). Not the socket `session_id` (a transport, renewed per tool set). |
 | `tools` | Optional; text only. At most 16 function declarations (as in a session's tools). Makes the job ONE model round of a caller-run agent loop: the result's `tool_calls` are returned, not executed. Not combinable with `max_rounds`, `tool_timeout_ms` or `json_schema`. |
 | `parallel_tool_calls` | Optional boolean of a job with `tools`: whether the model may request several calls in one round. |
 | `reasoning_budget` | Optional; text only. Integer 0..32,768: the thinking tokens a call that thinks gets, replacing the reasoning mode's allowance (`low` 2,048). Counts toward the context window like the allowance; a call with `reasoning: off` still does not think. |
@@ -204,7 +203,7 @@ There are **no `input`, `output`, `seed`, `model_id` or speaker job fields**,
 and session `delivery_mode` is removed. Unknown fields are rejected, not translated.
 Text results contain `text` and `calls`; a job with `tools` returns `text`,
 `reasoning`, `tool_calls` (`[{id, name, arguments}]`), `finish_reason` and
-`timings` (llama-server's `prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, ...)
+`timings` (the engine's `prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, ...)
 instead. TTS results contain
 `artifact_id`, `sample_rate`, `sample_count`, `sha256`; STT results contain `text`.
 Each text call record contains `id` (model-call identity, possibly null),
@@ -219,12 +218,10 @@ tool execution, image pruning) submits one text job with `tools` per model round
 The service returns the model's tool calls; the caller runs them and submits the
 next round with the whole history: the previous round's assistant message
 (`tool_calls` exactly as returned, plus `reasoning`) and one `tool` message per
-call. Every round names the same `conversation_id`, so its slot still holds the
-history and only the new messages are processed. Tool results may carry images
+call. The engine still holds the history, so only the new messages are processed. Tool results may carry images
 (`{"type": "image", "artifact_id": ...}` parts in the `tool` message); a request
 holds at most 64 images, so a long loop drops or replaces old ones itself.
-Rounds of different conversations (a main agent and a sub-agent) keep separate
-slots. Jobs of the text model still run one at a time.
+Jobs of the text model run one at a time.
 
 ```python
 history = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": TASK}]

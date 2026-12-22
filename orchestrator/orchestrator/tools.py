@@ -2,7 +2,7 @@
 
 A *tool* is a small, typed capability the LLM may invoke mid-turn instead of
 guessing. The orchestrator exposes them in the OpenAI ``tools`` format, which
-llama.cpp understands, and executes the calls the model asks for.
+the text engine understands, and executes the calls the model asks for.
 
 The first concrete tool is :class:`JsonConfigTool`: a generic writer for a JSON
 document validated against a schema. It is deliberately not specific to any one

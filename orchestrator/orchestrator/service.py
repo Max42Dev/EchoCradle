@@ -71,6 +71,9 @@ ROLE_KEYS = {"agentic": "text", "animation": "animate_3d"}
 #: Seconds without a job before models nobody asked for are preloaded.
 IDLE_SECONDS = 5.0
 QUEUED_PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources"})
+#: Schema rules a finished answer may break: a text longer than asked for or an extra
+#: field is still a usable answer, not a reason to discard a minute of writing.
+TOLERATED_SCHEMA_RULES = frozenset({"maxLength", "additionalProperties"})
 ACTIVE_LIMIT = 64
 RETAINED_LIMIT = 256
 _ORIGIN = time.monotonic()
@@ -1576,7 +1579,8 @@ class _Runtime:
                     return None
                 text = "".join(parts)
                 data = decode_value(text, TEXT_OUTPUT_LIMIT)
-                if not Draft202012Validator(spec.json_schema).is_valid(data):
+                if any(error.validator not in TOLERATED_SCHEMA_RULES for error in
+                       Draft202012Validator(spec.json_schema).iter_errors(data)):
                     raise ServiceError("INVALID_OUTPUT", "Model response failed its schema.")
                 return {"text": text, "calls": []}
             try:

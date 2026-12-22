@@ -83,9 +83,9 @@ class Modality(str, Enum):
 class FileRole(str, Enum):
     """What one file of a multi-file model is for."""
 
-    #: The file a host loads (llama.cpp ``-m``; for split GGUFs the first split).
+    #: The file a host loads (for split GGUFs the first split).
     MODEL = "model"
-    #: Vision projector (llama.cpp ``--mmproj``).
+    #: Vision projector.
     MMPROJ = "mmproj"
     #: Supporting file found by the host next to the model (e.g. later GGUF splits).
     PART = "part"
@@ -166,8 +166,7 @@ class ModelDescriptor:
     #: available. Still selectable; remove it once the named alternative is
     #: supported by the game.
     removal_flag: str = ""
-    #: Text models that may split between VRAM and system RAM (MoE expert
-    #: offload). None keeps the model fully on the GPU at ``vram_gb``.
+    #: VRAM/RAM costs of a text model whose experts live in RAM (see ``placement``).
     placement: TextPlacement | None = None
 
     def __post_init__(self) -> None:
@@ -188,8 +187,7 @@ class ModelDescriptor:
         if not self.downloads:
             if self.url is None:
                 raise ValueError("A model needs a url or a list of downloads")
-            if "vision" in self.params or (self.placement is not None
-                                           and self.placement.vision_vram_gib > 0):
+            if "vision" in self.params:
                 raise ValueError("Only models with an mmproj file declare vision")
             validate_pinned_url(self.url, self.revision)
             return
@@ -210,16 +208,13 @@ class ModelDescriptor:
             raise ValueError("Multi-file models need exactly one model file and "
                              "at most one mmproj file")
         # A model sees images iff it ships a projector; then its image token
-        # parameters and (for placement models) the projector's VRAM are declared.
+        # parameters are declared.
         vision = FileRole.MMPROJ in roles
         if vision and self.modality is not Modality.TEXT:
             raise ValueError("Only text models may have an mmproj file")
         if vision != ("vision" in self.params):
             raise ValueError("Text models declare params.vision exactly when they have "
                              "an mmproj file")
-        if self.placement is not None and vision != (self.placement.vision_vram_gib > 0):
-            raise ValueError("Placement models declare vision_vram_gib exactly when they "
-                             "have an mmproj file")
 
     @property
     def vision(self) -> bool:

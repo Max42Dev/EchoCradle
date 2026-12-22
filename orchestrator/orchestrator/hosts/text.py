@@ -1,32 +1,21 @@
-"""Text host: drives an OpenAI-compatible chat endpoint.
+"""Text host: runs the agentic model on the Strata engine (exp. 0124).
 
-The design doc standardises on **llama.cpp ``llama-server``** (router mode) and
-keeps Ollama as an optional convenience front-end (exp. 0101). Both speak the
-same ``/v1/chat/completions`` API, so this host is written against that
-interface and does not care which one is behind it.
+Strata serves an OpenAI-compatible chat API. Every routed expert of the MoE model stays
+locked in RAM; the VRAM above the fixed base (``PlacementPlan.expert_cache_gib``) caches the
+ones used most. The host owns the server process: it prepares the engine's view of the model
+once, starts the server, waits for ``/health``, and stops it on unload.
 
-The host owns the server process lifecycle: it downloads the llama.cpp binary
-and the GGUF on demand, starts ``llama-server``, waits for ``/health``, and
-stops it on unload. Structured output uses ``response_format`` with a JSON
-schema, because LLM output is untrusted (Golden Rule 5).
+Structured output names the JSON schema in ``response_format``; Strata puts it into the
+prompt, so the caller still validates the answer (Golden Rule 5).
 
-Every call names its reasoning mode and, optionally, the context window it
-needs (see :mod:`orchestrator.text_params`). n_ctx (per slot) only grows: a
-call needing more than the running n_ctx restarts the server with a larger
-power-of-two bucket (bounded by the model's ``max_context``) once in-flight
-calls have finished.
+Every call names its reasoning mode and, optionally, the context window it needs (see
+:mod:`orchestrator.text_params`). The window only grows: a call needing more than the
+running one restarts the server with a larger power-of-two bucket (bounded by the model's
+``max_context``) once in-flight calls have finished.
 
-Prompt caching is tied to conversations (exp. 0118). The server runs ``slots``
-slots (``resources.text_slots``, default 5) over ONE unified KV pool of n_ctx
-tokens (no extra KV VRAM; a hybrid model adds its small recurrent state per
-slot). Slot 0 runs one-shot calls. A call that names a ``conversation_id`` runs
-in that conversation's own slot, whose KV cache still holds it, so a turn
-processes only its new tokens (~1 s instead of ~30 s for a 9.5k-token history on
-the L4). Conversations get slots 1..slots-1; when all are taken, the least
-recently used conversation gives up its slot. When the slots together exceed
-the pool, llama-server drops idle slots' KV (the call still succeeds). A slot
-whose content is replaced is saved to the host-RAM prompt cache and restored
-from it when its prompt returns.
+One request runs at a time (the orchestrator runs one text job at once). Strata finds a
+conversation it has seen by its text and keeps parked conversations in RAM, so a turn that
+continues one processes only its new tokens.
 
 A caller that runs its own agent loop sends one model round at a time
 (:meth:`TextHost.chat_round`): the round returns the model's tool calls without
@@ -41,48 +30,36 @@ import http.client
 import json
 import logging
 import os
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
-import zipfile
-from collections import OrderedDict
 from contextlib import closing, contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from orchestrator.catalog import FileRole, ModelDescriptor
+from orchestrator.catalog import FileRole
 from orchestrator.hosts.base import HostError
 from orchestrator.images import (IMAGES_LIMIT, ImageError, ImageInput, estimate_tokens,
                                  openai_messages, tool_message)
-from orchestrator.paths import model_store_dir
 from orchestrator.placement import TextPlacement
-from orchestrator.runtimes import RuntimeCatalog, RuntimeDescriptor
 from orchestrator.store import InstalledModel
 from orchestrator.text_params import TextModelParams, context_bucket
 
 log = logging.getLogger(__name__)
 
-#: llama-server slot of one-shot calls; conversations use the slots after it.
-ONE_SHOT_SLOT = 0
-#: Slots when the caller names none (``resources.text_slots``).
-DEFAULT_SLOTS = 5
-#: Host-RAM prompt cache cap (MiB). Qwen4 entries with 2 checkpoints: ~0.45 GiB per
-#: 9.5k-token conversation, ~0.2 GiB per one-shot; 2 GiB kept two alternating NPC
-#: conversations and four one-shots restorable (exp. 0118). Placement
-#: ``host_ram_gib`` includes it.
-PROMPT_CACHE_MIB = 2048
-#: Context checkpoints per slot: a hybrid (recurrent) model reuses a prefix only
-#: from a checkpoint, and a conversation turn needs only the latest one (at the end
-#: of the previous prompt). Each costs the ~63 MiB recurrent state in every saved
-#: prompt-cache entry, so 8 made one conversation fill a 1 GiB cache (exp. 0118).
-CONTEXT_CHECKPOINTS = 2
+#: Parked conversations (part of the placement's ``host_ram_gib``).
+CONVERSATION_CACHE_MIB = 512
+#: The prompt path keeps converted dense weights in VRAM (part of ``gpu_base_vram_gib``).
+PROMPT_WEIGHT_CACHE_MIB = 1536
+#: Engine 0.1.89 crashes on prompts longer than one chunk in this path (Strata #10724).
+ENGINE_ENV = {"STRATA_PREFILL_LAYER_MAJOR": "0",
+              "STRATA_PF_W8A8_CACHE_MIB": str(PROMPT_WEIGHT_CACHE_MIB)}
+#: Seconds without a sign of life after which Strata restarts its engine.
+ENGINE_SILENCE_S = 120
 
 
 class ContextLimitError(HostError):
@@ -104,7 +81,7 @@ class ImageInputError(HostError):
 
 
 class TextHost:
-    """Runs a GGUF chat model behind ``llama-server``."""
+    """Runs a split MoE GGUF chat model behind Strata's server."""
 
     modality = "text"
 
@@ -113,45 +90,32 @@ class TextHost:
         *,
         port: int = 8080,
         base_url: str | None = None,
-        n_gpu_layers: int = 99,
         context: int = 4096,
         max_context: int | None = None,
-        startup_timeout_s: float = 180.0,
+        startup_timeout_s: float = 600.0,
         binary_dir: Path | None = None,
-        runtime: RuntimeDescriptor | None = None,
-        provision_on_load: bool = True,
         main_gpu: int | None = None,
         placement: TextPlacement | None = None,
         vram_budget_gib: float | None = None,
-        slots: int = DEFAULT_SLOTS,
     ) -> None:
-        if type(slots) is not int or slots < 2:
-            raise ValueError("slots must be an integer of at least 2")
-        #: When ``base_url`` is set the host talks to an *external* server
-        #: (e.g. a running Ollama) and never spawns a process.
+        #: When ``base_url`` is set the host talks to an *external* server and never
+        #: spawns a process.
         self.base_url = base_url.rstrip("/") if base_url else None
         self.port = port
-        self.n_gpu_layers = n_gpu_layers
-        #: The window of a call that names none, and n_ctx at load.
+        #: The window of a call that names none, and the server's at load.
         self.default_context = context
-        #: n_ctx of the running server (grows on demand, reset on load).
+        #: Window of the running server (grows on demand, reset on load).
         self.context = context
         #: Optional external bound on the model's ``max_context`` (placement/memory).
         self.context_bound = max_context
+        #: Reading and locking 20 GiB of experts takes over three minutes on a slow disk.
         self.startup_timeout_s = startup_timeout_s
-        self.runtime = runtime if runtime is not None else RuntimeCatalog.default().get("llama.cpp")
-        self.provision_on_load = provision_on_load
         self.main_gpu = main_gpu
-        #: VRAM/RAM split profile (costing this host's slots) and the resolved
-        #: device VRAM it may use.
-        self.placement = replace(placement, slots=slots) if placement else None
+        #: VRAM/RAM costs of the model and the resolved device VRAM it may use.
+        self.placement = placement
         self.vram_budget_gib = vram_budget_gib
-        self.binary_dir = binary_dir or self.runtime.cache_dir(model_store_dir())
-        #: llama-server ``-np``: slot 0 for one-shots, the rest one conversation each.
-        self.slots = slots
-        #: conversation_id -> slot, least recently used first.
-        self._conversations: OrderedDict[str, int] = OrderedDict()
-        self._slot_lock = threading.Lock()
+        #: The provisioned Strata runtime (engine and server).
+        self.binary_dir = binary_dir
         self._process: subprocess.Popen | None = None
         self._model: InstalledModel | None = None
         # In-flight calls hold a lease; a context restart waits for them to finish
@@ -170,32 +134,6 @@ class TextHost:
     def vision(self) -> bool:
         """True when the loaded model sees images (its catalog entry ships an mmproj)."""
         return self._model is not None and _sees_images(self._model)
-
-    def slot(self, conversation_id: str | None) -> int | None:
-        """The slot a call runs in (``id_slot``); ``None`` for an external server.
-
-        One-shots use :data:`ONE_SHOT_SLOT`. A conversation keeps its slot while
-        it is among the ``slots - 1`` most recently used; a new conversation takes
-        a free slot, else the least recently used conversation's (whose cache then
-        waits in the RAM prompt cache).
-        """
-        if self.base_url is not None:
-            return None
-        if conversation_id is None:
-            return ONE_SHOT_SLOT
-        with self._slot_lock:
-            slot = self._conversations.get(conversation_id)
-            if slot is not None:
-                self._conversations.move_to_end(conversation_id)
-                return slot
-            taken = set(self._conversations.values())
-            free = [n for n in range(1, self.slots) if n not in taken]
-            if free:
-                slot = free[0]
-            else:
-                _, slot = self._conversations.popitem(last=False)
-            self._conversations[conversation_id] = slot
-            return slot
 
     def reasoning_allowance(self, reasoning: str | None, budget: int | None = None) -> int:
         """Thinking tokens a call with ``reasoning`` gets on top of its ``max_tokens``.
@@ -218,7 +156,7 @@ class TextHost:
                    for image in images)
 
     def _messages(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-        """Caller messages as llama-server messages; returns them and the image count.
+        """Caller messages as server messages; returns them and the image count.
 
         Image parts (``{"type": "image", "data": <bytes>}``) are validated and sent
         as data URIs; a model without a projector rejects them.
@@ -250,15 +188,12 @@ class TextHost:
         self._stop_process()
         self._model = None
 
-    def ram_used_gib(self) -> float | None:
-        """RAM the loaded server holds now: a split's experts are file pages that enter
-        RAM as requests first touch them, long after the load (None: unknown)."""
-        process = self._process
-        counters = _memory_counters(process.pid) if process is not None else None
-        return counters[0] / 2 ** 30 if counters is not None else None
-
     def _stop_process(self) -> None:
         if self._process is not None:
+            if sys.platform == "win32" and type(self._process.pid) is int:
+                # The engine is a child of the server: end both.
+                subprocess.run(["taskkill", "/PID", str(self._process.pid), "/T", "/F"],
+                               capture_output=True, check=False)
             self._process.terminate()
             try:
                 self._process.wait(timeout=15)
@@ -287,12 +222,12 @@ class TextHost:
         return window
 
     def ensure_context(self, window: int) -> None:
-        """Make the running server's n_ctx cover ``window``; it never shrinks.
+        """Make the running server's window cover ``window``; it never shrinks.
 
-        A larger window restarts llama-server with the next power-of-two bucket
+        A larger window restarts the server with the next power-of-two bucket
         (clamped to :attr:`max_context`) after in-flight calls finish; calls that
         arrive meanwhile wait. If the larger server cannot start, the previous
-        n_ctx is restored and a ``HostError`` raised. An external server
+        window is restored and a ``HostError`` raised. An external server
         (``base_url``) manages its own context and is never restarted.
         """
         maximum = self.max_context
@@ -323,7 +258,7 @@ class TextHost:
                         self.unload()
                         raise
                     raise HostError(
-                        f"llama-server could not grow its context to {target}: {exc}"
+                        f"Strata could not grow its context to {target}: {exc}"
                     ) from exc
                 except BaseException:
                     self.unload()
@@ -356,7 +291,7 @@ class TextHost:
         return _parse_params(self._model.descriptor.params)
 
     def __del__(self) -> None:
-        """Safety net: never leave a llama-server holding VRAM."""
+        """Safety net: never leave a server holding VRAM."""
         try:
             self.unload()
         except Exception:  # noqa: BLE001 - interpreter shutdown
@@ -381,7 +316,7 @@ class TextHost:
         declared control (template kwargs) and picks its sampling set; an explicit
         ``temperature`` overrides the set's. ``max_tokens`` is the answer's budget:
         a reasoning call gets its mode's thinking allowance on top, and
-        llama-server ends thinking once the allowance is spent
+        the server ends thinking once the allowance is spent
         (``reasoning_budget_tokens``), so thinking never leaves the answer empty.
         ``reasoning_budget`` replaces the mode's allowance (see
         :meth:`reasoning_allowance`).
@@ -401,9 +336,6 @@ class TextHost:
         template_kwargs = params.template_kwargs(mode)
         if template_kwargs:
             payload["chat_template_kwargs"] = template_kwargs
-        slot = self.slot(conversation_id)
-        if slot is not None:
-            payload["id_slot"] = slot
         return payload
 
     def chat(
@@ -560,8 +492,7 @@ class TextHost:
         come back as assistant messages with their ``tool_calls`` (``arguments``
         exactly as returned) and ``reasoning_content``, followed by one ``tool``
         message per call (``tool_call_id``; content text or text and image parts).
-        With the same ``conversation_id`` every round, the conversation's slot
-        still holds the history and only the new messages are processed.
+        The server still holds the history, so only the new messages are processed.
 
         Returns ``{"text", "reasoning", "tool_calls": [{"id", "name",
         "arguments"}], "finish_reason", "timings"}``; ``arguments`` is the
@@ -824,7 +755,7 @@ class TextHost:
                 return full_text, calls
 
             # Execute the round's tool calls, then let the model continue. The
-            # round's reasoning goes back with it (llama-server round-trips
+            # round's reasoning goes back with it (the server round-trips
             # reasoning_content into the template); it never joins the text.
             assistant: dict[str, Any] = {
                 "role": "assistant",
@@ -947,9 +878,12 @@ class TextHost:
                         if body == "[DONE]":
                             break
                         try:
-                            yield json.loads(body)
+                            chunk = json.loads(body)
                         except json.JSONDecodeError:
                             continue
+                        if isinstance(chunk, dict) and chunk.get("error"):
+                            raise HostError(f"text model failed: {chunk['error']}")
+                        yield chunk
                 finally:
                     finished.set()
                     if watcher is not None:
@@ -1003,167 +937,109 @@ class TextHost:
             raise HostError(f"cannot reach {self._base()}: {exc}") from exc
 
     def _start_server(self, model: InstalledModel) -> None:
-        exe = self._ensure_binary()
-        # Split GGUFs: -m gets the first split; llama.cpp finds the rest beside it.
-        gguf = model.role_file(FileRole.MODEL)
-        if gguf is None or not gguf.is_file():
-            raise HostError(f"GGUF not found for {model.descriptor.id}: {gguf}")
-
-        cmd = [
-            str(exe),
-            "-m",
-            str(gguf),
-            "--port",
-            str(self.port),
-            "-ngl",
-            str(self.n_gpu_layers),
-            "-c",
-            str(self.context),
-            # A one-shot slot and conversation slots sharing ONE KV pool of n_ctx
-            # tokens: any may use the whole window, the KV VRAM stays that of one
-            # slot (+0.07 GiB recurrent state per slot on Qwen4). Idle slots stay
-            # in the pool (default would save and clear them on every new task).
-            "-np",
-            str(self.slots),
-            "--kv-unified",
-            "--no-cache-idle-slots",
-            # Thinking always goes to reasoning_content, never into content.
-            "--reasoning-format",
-            "deepseek",
-            # Bound host RAM: llama-server's prompt cache defaults to 8 GiB and
-            # fills it within ~80k tokens (exp. 0115); placement host_ram_gib
-            # includes this cap.
-            "--cache-ram",
-            str(PROMPT_CACHE_MIB),
-            "--ctx-checkpoints",
-            str(CONTEXT_CHECKPOINTS),
-            "--host",
-            "127.0.0.1",
-            # --jinja enables the model's own chat template, which is required
-            # for native tool calling and for reasoning models to behave.
-            "--jinja",
-        ]
-        placement_flags = self._placement_flags()
-        cmd.extend(placement_flags)
-        cmd.extend(self._vision_flags(model))
-        if self.main_gpu is not None:
-            # A resolved portfolio belongs to ONE device, never pooled GPUs.
-            cmd.extend(["--split-mode", "none", "--main-gpu", str(self.main_gpu)])
-        log = _debug_log()
-        if log is not None:
-            # Timestamped load/request log (diagnosing slow reloads, exp. 0119).
-            cmd.append("--log-timestamps")
-            log.write(f"# {time.strftime('%Y-%m-%dT%H:%M:%S')} {subprocess.list2cmdline(cmd)}\n"
-                      .encode())
-            log.flush()
+        engine, script = self._runtime_file("strata.exe"), self._runtime_file("serve/server.py")
+        control = script.parents[1]
+        shard, table = model.role_file(FileRole.MODEL), model.role_file(FileRole.PART)
+        for path in (shard, table):
+            if path is None or not path.is_file():
+                raise HostError(f"GGUF not found for {model.descriptor.id}: {path}")
+        dense, pack = self._prepare_model(control, shard)
+        config = pack / "server.json"
+        config.write_text(json.dumps(self._server_config(
+            model, engine, control, table, dense, pack), indent=1), encoding="utf-8")
+        home = pack / "home"
+        home.mkdir(exist_ok=True)
+        output = _debug_log()
         try:
             self._process = subprocess.Popen(
-                cmd,
-                cwd=str(exe.parent),
-                stdout=log if log is not None else subprocess.DEVNULL,
-                stderr=subprocess.STDOUT if log is not None else subprocess.DEVNULL,
-            )
+                [str(control / "python/python.exe"), str(script), "--engine", "strata",
+                 "--config", str(config), "--host", "127.0.0.1", "--port", str(self.port),
+                 "--offline", "--no-api-key"],
+                cwd=str(control),
+                env={**os.environ, "STRATA_HOME": str(home), "STRATA_DATA_DIR": str(home),
+                     "STRATA_OFFLINE": "1", "PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1"},
+                stdout=output if output is not None else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT)
         finally:
-            if log is not None:
-                log.close()  # The child holds its own handle.
+            if output is not None:
+                output.close()  # The child holds its own handle.
         self._wait_for_health()
-        if "--load-mode" not in placement_flags:
-            # mmap loading keeps the file pages of weights already copied to VRAM
-            # resident (~15 GiB at a 18/40 split, exp. 0115). Trim them to the
-            # standby list: RAM is available again, reloads stay fast.
-            _trim_working_set(self._process.pid)
 
-    def _vision_flags(self, model: InstalledModel) -> list[str]:
-        """The vision projector of a model that ships one (catalog ``mmproj``).
+    def _runtime_file(self, name: str) -> Path:
+        found = next(self.binary_dir.rglob(name), None) if self.binary_dir else None
+        if found is None:
+            raise HostError(f"Managed text runtime is not ready: {name} is missing")
+        return found
 
-        On the GPU whenever the model is: on the L4 a 1024x768 image took 3.2 s of
-        prompt processing with the projector on the GPU and 26 s on the CPU
-        (exp. 0117); its VRAM is the catalog ``vision_vram_gib`` (placement) or part
-        of ``vram_gb``. ``--image-max-tokens`` caps each image's tokens (larger
-        images are downscaled), which bounds the image token estimate and the
-        projector's compute buffer.
-        """
-        if not _sees_images(model):
-            return []
-        projector = model.role_file(FileRole.MMPROJ)
-        if projector is None or not projector.is_file():
-            raise HostError(f"vision projector not found for {model.descriptor.id}: {projector}")
-        vision = _parse_params(model.descriptor.params).vision
-        assert vision is not None  # The catalog requires params.vision with an mmproj.
-        return ["--mmproj", str(projector),
-                "--mmproj-offload" if self.n_gpu_layers > 0 else "--no-mmproj-offload",
-                "--image-max-tokens", str(vision.max_image_tokens)]
+    def _prepare_model(self, control: Path, shard: Path) -> tuple[Path, Path]:
+        """The engine's view of the model, made once (~30 s, 3.5 GB) beside the shard."""
+        dense, pack = shard.with_name("strata-dense.gguf"), shard.with_name("strata-pack")
+        # The last file the preparation writes: an interrupted one starts over.
+        if not (pack / "native_experts.txt").is_file():
+            result = subprocess.run(
+                [str(control / "python/python.exe"), "-I",
+                 str(Path(__file__).with_name("strata_prepare.py")),
+                 str(control), str(shard), str(dense), str(pack)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+            if result.returncode:
+                raise HostError("Strata could not prepare the model: "
+                                f"{(result.stdout + result.stderr)[-600:]}")
+        return dense, pack
 
-    def _placement_flags(self) -> list[str]:
-        """Where weights live: VRAM, or split with system RAM for placement profiles."""
-        if self.n_gpu_layers <= 0:
-            return []
-        if self.placement is None:
-            # Full GPU offload copies weights to VRAM; skip redundant RAM mmap pages.
-            return ["--load-mode", "none"]
-        if self.vram_budget_gib is None:
-            raise HostError("Placement-aware text model needs the resolved VRAM budget")
-        # Same pure split the resolver costed and admission reserved; a context
-        # grown past the default keeps the budget and moves more experts to RAM.
+    def _server_config(self, model: InstalledModel, engine: Path, control: Path, table: Path,
+                       dense: Path, pack: Path) -> dict[str, Any]:
+        if self.placement is None or self.vram_budget_gib is None:
+            raise HostError("The text model needs a placement profile and the resolved "
+                            "VRAM budget")
+        # The same pure plan the resolver costed and admission reserved; a window grown
+        # past the default keeps the budget and shrinks the expert cache instead.
         plan = self.placement.plan(self.vram_budget_gib,
                                    max(0, self.context - self.default_context))
         if not plan.fits_vram:
-            raise HostError(f"Text model needs {plan.vram_gib:.2f} GiB VRAM even with every "
-                            f"expert in RAM; budget is {self.vram_budget_gib:.2f} GiB")
-        return plan.server_args()
+            raise HostError(f"Text model needs {plan.vram_gib:.2f} GiB VRAM; "
+                            f"budget is {self.vram_budget_gib:.2f} GiB")
+        config: dict[str, Any] = {
+            "exe": str(engine), "cwd": str(control), "tokenizer": str(pack / "tokenizer"),
+            "model_name": model.descriptor.id, "arch": "qwen4exp",
+            "log": str(pack / "home" / "engine.log"), "lib_dirs": [], "port": self.port,
+            "drafting": "off", "gpu": self.main_gpu or 0, "gpus_asked": True,
+            "open_browser": False, "engine_silence_s": ENGINE_SILENCE_S, "env": ENGINE_ENV,
+            "args": ["--pack", str(pack), "--native", str(dense),
+                     "--native-dense-gguf", str(dense), "--ple-gguf", str(table),
+                     "--expert-profile", str(pack / "expert-profile.bin"),
+                     "--expert-cache", str(self.placement.cached_experts(plan)),
+                     "--prefill", "4096", "--kv", "int8", "--spec", "2",
+                     "--conversation-cache-mib", str(CONVERSATION_CACHE_MIB),
+                     "--max-context", str(self.context)]}
+        if _sees_images(model):
+            projector = model.role_file(FileRole.MMPROJ)
+            if projector is None or not projector.is_file():
+                raise HostError(f"vision projector not found for {model.descriptor.id}: "
+                                f"{projector}")
+            vision = _parse_params(model.descriptor.params).vision
+            assert vision is not None  # The catalog requires params.vision with an mmproj.
+            config["args"].append("--vision")
+            # On the CPU: 9 s for a picture, but no VRAM taken from the game. "elastic": it
+            # starts with a picture and stops 120 s after the last one (1 GiB of RAM).
+            config["vision"] = {
+                "exe": str(engine.with_name("strata-vision.exe")), "mmproj": str(projector),
+                "model": str(dense), "gpu": False, "elastic": True,
+                "max_tokens": vision.max_image_tokens,
+                "threads": 4}
+        return config
 
     def _wait_for_health(self) -> None:
-        """Wait until the server answers. A cold model reads for minutes from a slow or
-        shared disk, so only a load without any progress for ``startup_timeout_s`` fails."""
-        progress: tuple[int, int] | None = None
         deadline = time.monotonic() + self.startup_timeout_s
         while time.monotonic() < deadline:
-            counters = _memory_counters(self._process.pid) if self._process is not None else None
-            if counters is not None and counters != progress:
-                progress, deadline = counters, time.monotonic() + self.startup_timeout_s
             if self._process is not None and self._process.poll() is not None:
-                raise HostError(
-                    f"llama-server exited with code {self._process.returncode}"
-                )
+                raise HostError(f"Strata exited with code {self._process.returncode}")
             try:
                 with urllib.request.urlopen(f"{self._base()}/health", timeout=2) as r:
                     if r.status == 200:
                         return
             except (urllib.error.URLError, OSError):
                 time.sleep(0.5)
-        raise HostError(f"llama-server made no progress for {self.startup_timeout_s}s while loading")
-
-    def _ensure_binary(self) -> Path:
-        """Download and extract llama-server if it is not already present."""
-        cached = next((path for path in self.binary_dir.rglob(self.runtime.executable)
-                       if path.is_file() and path.stat().st_size > 0), None)
-        if cached is not None:
-            return cached
-        if not self.provision_on_load:
-            raise HostError("Managed text runtime is not ready; provisioning must finish first")
-        # Publish only after *all* archives succeed. An executable extracted
-        # before a failed CUDA dependency download must not count as installed.
-        self.binary_dir.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=".runtime-", dir=self.binary_dir.parent,
-        ) as temporary:
-            staged = Path(temporary) / "payload"
-            staged.mkdir()
-            for url in self.runtime.archives:
-                archive = Path(temporary) / Path(url).name
-                _download(url, archive)
-                with zipfile.ZipFile(archive) as zf:
-                    zf.extractall(staged)
-                archive.unlink()
-            found = next((path for path in staged.rglob(self.runtime.executable)
-                          if path.is_file() and path.stat().st_size > 0), None)
-            if found is None:
-                raise HostError(f"{self.runtime.executable} not found after extraction")
-            relative = found.relative_to(staged)
-            if self.binary_dir.is_dir():
-                shutil.rmtree(self.binary_dir)
-            staged.replace(self.binary_dir)
-        return self.binary_dir / relative
+        raise HostError(f"Strata was not ready within {self.startup_timeout_s:.0f} s")
 
 
 def _sees_images(model: InstalledModel) -> bool:
@@ -1178,91 +1054,15 @@ def _parse_params(params: dict[str, Any]) -> TextModelParams:
         raise HostError(f"invalid text model params: {exc}") from exc
 
 
-#: Directory for llama-server logs (opt-in, like ``ECHOCRADLE_VISUAL_DEBUG_DIR``).
+#: Directory for the server's log (opt-in, like ``ECHOCRADLE_VISUAL_DEBUG_DIR``).
 DEBUG_DIR_ENV = "ECHOCRADLE_TEXT_DEBUG_DIR"
 
 
 def _debug_log() -> Any:
-    """An append handle on ``$ECHOCRADLE_TEXT_DEBUG_DIR/llama-server.log``, or ``None``."""
+    """An append handle on ``$ECHOCRADLE_TEXT_DEBUG_DIR/strata-server.log``, or ``None``."""
     root = os.environ.get(DEBUG_DIR_ENV)
     if not root:
         return None
     path = Path(root).resolve()
     path.mkdir(parents=True, exist_ok=True)
-    return (path / "llama-server.log").open("ab")
-
-
-def _memory_counters(pid: int) -> tuple[int, int] | None:
-    """(RAM bytes process ``pid`` holds now, mapped file pages included; its page faults
-    so far, which rise while it reads mapped weights), or None when unknown."""
-    if sys.platform != "win32" or type(pid) is not int:
-        return None
-    import ctypes
-    from ctypes import wintypes
-
-    class Counters(ctypes.Structure):
-        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD),
-                    *((name, ctypes.c_size_t) for name in (
-                        "peak_working_set", "working_set", "peak_paged", "paged",
-                        "peak_nonpaged", "nonpaged", "pagefile", "peak_pagefile"))]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p,
-                                                 wintypes.DWORD)
-    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    process_query_limited_information = 0x1000
-    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
-    if not handle:
-        return None
-    try:
-        counters = Counters(cb=ctypes.sizeof(Counters))
-        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-            return None
-        return counters.working_set, counters.faults
-    finally:
-        kernel32.CloseHandle(handle)
-
-
-def _trim_working_set(pid: int) -> None:
-    """Best effort: move a process's resident pages to the OS standby list."""
-    if sys.platform != "win32" or type(pid) is not int:
-        return
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel32.SetProcessWorkingSetSize.argtypes = (wintypes.HANDLE, ctypes.c_size_t,
-                                                  ctypes.c_size_t)
-    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    process_set_quota, process_query_information = 0x0100, 0x0400
-    handle = kernel32.OpenProcess(process_set_quota | process_query_information, False, pid)
-    if not handle:
-        log.warning("cannot open llama-server %s to trim its working set", pid)
-        return
-    try:
-        unlimited = ctypes.c_size_t(-1).value
-        if not kernel32.SetProcessWorkingSetSize(handle, unlimited, unlimited):
-            log.warning("trimming llama-server %s working set failed: %s",
-                        pid, ctypes.get_last_error())
-    finally:
-        kernel32.CloseHandle(handle)
-
-
-def _download(url: str, dest: Path) -> None:
-    part = dest.with_suffix(dest.suffix + ".part")
-    try:
-        with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as out:
-            length = response.headers.get("Content-Length")
-            shutil.copyfileobj(response, out, length=1 << 20)
-            done = out.tell()
-            if done == 0 or (length is not None and done != int(length)):
-                raise HostError(f"empty or incomplete download for {url}")
-        part.replace(dest)
-    except (OSError, ValueError, urllib.error.URLError) as exc:
-        raise HostError(f"download failed for {url}: {exc}") from exc
-    finally:
-        part.unlink(missing_ok=True)
+    return (path / "strata-server.log").open("ab")

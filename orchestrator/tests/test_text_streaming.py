@@ -20,6 +20,7 @@ import pytest
 from orchestrator.hosts.base import HostError
 from orchestrator.hosts.text import TextHost
 from orchestrator.tools import ToolRegistry, ToolSpec
+from text_models import SMALL
 
 
 class _EchoTool:
@@ -72,7 +73,7 @@ def _registry() -> ToolRegistry:
 def test_horizon_template_options_apply_without_mutating_catalog() -> None:
     from orchestrator.catalog import Catalog
 
-    model = Catalog.default().get("k2-horizon-7b-q4km")
+    model = SMALL["k2-horizon-7b-q4km"]
     host = TextHost(base_url="http://fake")
     host._model = types.SimpleNamespace(descriptor=model)
     payload = host._payload([], max_tokens=32, temperature=0, stream=True)

@@ -270,7 +270,7 @@ def placed_rig(rig, cap: float, *, vram: float, ram: float = 64, others=None):
 def test_split_loads_with_less_vram_instead_of_waiting_forever(rig):
     # Exp. 0120: the split was planned for 15.242 GiB, the live budget stayed at 15.235.
     from test_placement import PROFILE
-    r = placed_rig(rig, cap=15.0, vram=14.0)  # The full split needs 14.9 GiB.
+    r = placed_rig(rig, cap=15.0, vram=14.0)  # The full split needs 15 GiB.
     ticket = r.admission.admit("agentic")
     try:
         assert ticket.vram_budget_gib is not None and ticket.vram_budget_gib < 15.0
@@ -280,7 +280,7 @@ def test_split_loads_with_less_vram_instead_of_waiting_forever(rig):
     host = r.hosts["agentic"]
     assert host.launched_with == ticket.vram_budget_gib
     assert host.vram <= 14.0
-    assert PROFILE.plan(host.launched_with).cpu_moe_layers > PROFILE.plan(15.0).cpu_moe_layers
+    assert PROFILE.plan(host.launched_with).expert_cache_gib < PROFILE.plan(15.0).expert_cache_gib
 
 
 def test_idle_models_are_evicted_before_the_split_shrinks(rig):
@@ -309,18 +309,3 @@ def test_cpu_only_role_is_not_held_back_by_a_loading_gpu_model(rig):
         speech.release()
     finally:
         llm.release()
-
-
-def test_background_work_leaves_the_ram_a_loaded_split_has_not_touched_yet(rig):
-    from test_placement import PROFILE
-    r = placed_rig(rig, cap=15.0, vram=40, ram=100, others={"image": (1, 1, 10, 0)})
-    r.run("agentic")
-    host, booked = r.hosts["agentic"], PROFILE.plan(15.0).ram_gib
-    r.ram = 12.0 + host.ram  # 12 GiB free now; the split still grows by what it booked and has not touched.
-    host.ram_used_gib = lambda: booked - 1.0
-    r.admission.admit("image", reserve=("agentic",)).release()
-    host.ram_used_gib = lambda: booked - 3.0
-    with pytest.raises(AdmissionError) as error:
-        r.admission.admit("image", reserve=("agentic",), protected=("agentic",))
-    assert error.value.resource == "ram" and error.value.reserved_gib == pytest.approx(3.0)
-    r.admission.admit("image", protected=("agentic",)).release()  # Nothing reserved.

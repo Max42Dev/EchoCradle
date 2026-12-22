@@ -10,22 +10,29 @@ from orchestrator.catalog import Catalog
 from orchestrator.hosts.base import HostError
 from orchestrator.hosts.text import TextHost
 from orchestrator.store import InstalledModel
+from text_models import SMALL
 
 
 @pytest.fixture
 def model(tmp_path: Path) -> InstalledModel:
     path = tmp_path / "model.gguf"
     path.touch()
-    return InstalledModel(Catalog.default().get("granite-4.2-8b-q4km"), path)
+    return InstalledModel(SMALL["granite-4.2-8b-q4km"], path)
 
 
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TextHost:
-    monkeypatch.setattr(
-        "orchestrator.hosts.text._download",
-        Mock(side_effect=AssertionError("downloads are forbidden")),
-    )
-    return TextHost(binary_dir=tmp_path, startup_timeout_s=0)
+    for path in ("strata.exe", "serve/server.py"):
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).touch()
+    (tmp_path / "strata-pack").mkdir()
+    (tmp_path / "strata-pack/native_experts.txt").touch()  # Already prepared.
+    monkeypatch.setattr(InstalledModel, "role_file",
+                        lambda self, role: tmp_path / f"{role.value}.gguf")
+    for role in ("model", "part", "mmproj"):
+        (tmp_path / f"{role}.gguf").touch()
+    return TextHost(binary_dir=tmp_path, startup_timeout_s=0, vram_budget_gib=9.5,
+                    placement=Catalog.default().get("qwen4-35b-a3b-ud-q4kxl").placement)
 
 
 def test_load_commits_only_after_startup(
@@ -61,9 +68,7 @@ def test_failed_load_cleans_up_and_same_model_can_retry(
     host: TextHost, model: InstalledModel, monkeypatch: pytest.MonkeyPatch,
     failure: str,
 ) -> None:
-    executable = host.binary_dir / "llama-server.exe"
-    ensure = Mock(return_value=executable)
-    monkeypatch.setattr(host, "_ensure_binary", ensure)
+    engine = host.binary_dir / "strata.exe"
     process = Mock()
     process.poll.return_value = 1 if failure == "exit" else None
     process.returncode = 1
@@ -71,7 +76,7 @@ def test_failed_load_cleans_up_and_same_model_can_retry(
     monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
     error_type: type[BaseException] = HostError
     if failure == "binary":
-        ensure.side_effect = HostError("binary unavailable")
+        engine.unlink()
     elif failure == "missing":
         model.path.unlink()
     elif failure == "spawn":
@@ -94,7 +99,7 @@ def test_failed_load_cleans_up_and_same_model_can_retry(
     else:
         process.terminate.assert_not_called()
 
-    ensure.side_effect = None
+    engine.touch()
     spawn.side_effect = None
     model.path.touch()
     monkeypatch.setattr(host, "_wait_for_health", Mock())
@@ -108,13 +113,12 @@ def test_failed_replacement_unloads_old_process_and_kills_stalled_startup(
     host: TextHost, model: InstalledModel, monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    old_model = InstalledModel(Catalog.default().get("granite-4.2-3b-q4km"), tmp_path)
+    old_model = InstalledModel(SMALL["granite-4.2-3b-q4km"], tmp_path)
     old_process = Mock()
     host._model = old_model
     host._process = old_process
     process = Mock()
-    process.wait.side_effect = [subprocess.TimeoutExpired("llama-server", 15), None]
-    monkeypatch.setattr(host, "_ensure_binary", Mock(return_value=tmp_path / "server.exe"))
+    process.wait.side_effect = [subprocess.TimeoutExpired("strata", 15), None]
 
     def spawn(*args: object, **kwargs: object) -> Mock:
         old_process.terminate.assert_called_once_with()
@@ -124,7 +128,7 @@ def test_failed_replacement_unloads_old_process_and_kills_stalled_startup(
         return process
 
     monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
-    with pytest.raises(HostError, match="made no progress"):
+    with pytest.raises(HostError, match="not ready"):
         host.load(model)
 
     assert host.loaded_model_id is None

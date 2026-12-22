@@ -7,20 +7,15 @@ import io
 import tarfile
 import threading
 import urllib.error
-import zipfile
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from orchestrator.catalog import Catalog, Modality, ModelDescriptor
+from orchestrator.catalog import Modality, ModelDescriptor
 from orchestrator.errors import ModelDownloadError
-from orchestrator.hosts.base import HostError
-from orchestrator.hosts.text import TextHost, _download
 from orchestrator.probe import ProbeReport
-from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.service import ServiceConfig, StoreWriterLock, _Runtime
 from orchestrator.service_protocol import JobSpec
 from orchestrator.store import ModelStore
@@ -199,64 +194,31 @@ def test_model_credentials_and_insecure_urls_are_rejected_before_network(
     fetch.assert_not_called()
 
 
-@pytest.mark.parametrize("kind", ["model", "runtime"])
 @pytest.mark.parametrize("body,length", [(b"", "0"), (b"short", "10"), (b"x", "invalid")])
 def test_failed_download_never_publishes_and_cleans_temporary_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str, body: bytes, length: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: bytes, length: str,
 ) -> None:
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: Response(body, length))
     destination = tmp_path / "cached"
     destination.write_bytes(b"previous")
-    with pytest.raises((ModelDownloadError, HostError)):
-        if kind == "model":
-            ModelStore(tmp_path)._fetch_file("https://example.invalid/x", destination, "x", None)
-        else:
-            _download("https://example.invalid/x", destination)
+    with pytest.raises(ModelDownloadError):
+        ModelStore(tmp_path)._fetch_file("https://example.invalid/x", destination, "x", None)
     assert destination.read_bytes() == b"previous"
     assert not destination.with_suffix(".part").exists()
 
 
-@pytest.mark.parametrize("kind", ["model", "runtime"])
 def test_download_is_anonymous_and_does_not_retry_with_credentials(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "must-not-be-used")
     url = "https://huggingface.co/example/model/resolve/0123456789abcdef/model.bin"
     fetch = Mock(side_effect=urllib.error.HTTPError(url, 401, "gated", {}, None))
     monkeypatch.setattr("urllib.request.urlopen", fetch)
-    with pytest.raises((ModelDownloadError, HostError)):
-        if kind == "model":
-            ModelStore(tmp_path).ensure(model(url=url))
-        else:
-            _download(url, tmp_path / "runtime.zip")
+    with pytest.raises(ModelDownloadError):
+        ModelStore(tmp_path).ensure(model(url=url))
     fetch.assert_called_once()
     assert fetch.call_args.args == (url,)
     assert not list(tmp_path.glob("*.part"))
-
-
-def test_runtime_dependency_failure_cannot_leave_false_cached_executable(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    runtime = replace(RuntimeCatalog.default().get("llama.cpp"), archives=(
-        "https://example.invalid/server.zip", "https://example.invalid/dependency.zip",
-    ))
-    calls = []
-
-    def download(url: str, destination: Path) -> None:
-        calls.append(url)
-        if url.endswith("dependency.zip"):
-            raise HostError("dependency failed")
-        with zipfile.ZipFile(destination, "w") as archive:
-            archive.writestr(runtime.executable, b"executable")
-
-    monkeypatch.setattr("orchestrator.hosts.text._download", download)
-    host = TextHost(runtime=runtime, binary_dir=tmp_path / "runtime")
-    for _ in range(2):
-        with pytest.raises(HostError, match="dependency failed"):
-            host._ensure_binary()
-        assert not host.binary_dir.exists()
-        assert not list(tmp_path.glob(".runtime-*"))
-    assert calls == list(runtime.archives) * 2
 
 
 def test_model_archive_failure_does_not_publish_partial_install(

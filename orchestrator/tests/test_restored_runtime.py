@@ -20,13 +20,14 @@ from orchestrator.pipelines import PipelineCatalog, PipelineDescriptor
 from orchestrator.runtimes import RuntimeCatalog, RuntimeDescriptor
 from orchestrator.store import ModelStore
 from test_resolution import hardware
+from text_models import SMALL
 
 
 @pytest.fixture
 def restored(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", Mock(side_effect=AssertionError("No network")))
     runtime = RuntimeDescriptor(
-        "llama.cpp", "b13603", "win-cuda-12.4-x64", "llama-server.exe",
+        "strata", "0.1.89", "win-cuda13-x64", "strata.exe",
         ("https://example.invalid/b13603/runtime.zip",),
         archive_sha256=("a" * 64,), archive_size_bytes=(650_000_000,),
         installed_size_bytes=14,
@@ -51,8 +52,8 @@ def test_prior_binary_is_reused_readonly_without_archive_hash_or_adoption(restor
     assert assets.ready(key)
     report = Mock(side_effect=AssertionError("No installation should run"))
     assert assets.ensure(key, threading.Event(), report) == cached
-    host = TextHost(runtime=runtime, binary_dir=assets.path(runtime), provision_on_load=False)
-    assert host._ensure_binary() == cached / runtime.executable
+    assert TextHost(binary_dir=assets.path(runtime))._runtime_file("strata.exe") == (
+        cached / runtime.executable)
     assert store.storage.snapshot() == before
     preview = store.storage.preview_cleanup((), draft_id="fixture", kinds=("runtime",))
     assert not preview.candidates
@@ -106,12 +107,12 @@ def test_prior_cache_readiness_never_opens_manifest_transaction(restored, monkey
     assert assets.path(runtime) == cached
 
 
-def test_real_constructor_and_start_without_prefetch_reuse_cached_granite(
+def test_real_constructor_and_start_without_prefetch_reuse_the_cached_model(
     restored, tmp_path, monkeypatch,
 ):
     store, runtime, cached = restored
     payload = b"offline Granite fixture, not inference weights"
-    model = replace(Catalog.default().get("granite-4.2-8b-q4km"),
+    model = replace(SMALL["granite-4.2-8b-q4km"],
                     size_bytes=len(payload), installed_size_bytes=len(payload),
                     sha256=hashlib.sha256(payload).hexdigest())
     inventory = Catalog([model])
@@ -140,8 +141,6 @@ def test_real_constructor_and_start_without_prefetch_reuse_cached_granite(
     try:
         assert isinstance(mo.text, TextHost)
         assert mo.text.binary_dir == cached
-        assert mo.text.n_gpu_layers == 99
-        assert mo.text.provision_on_load is False
         selection = mo.resolved.selections["agentic"]
         assert selection.resident_vram_gib == selection.peak_vram_gib
         assert store.is_installed(model)

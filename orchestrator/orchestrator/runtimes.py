@@ -56,8 +56,8 @@ class RuntimeDescriptor:
             filename = Path(parsed.path).name
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username
                     or parsed.password or parsed.query or parsed.fragment
-                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip", filename)):
-                raise ValueError("Runtime archives must be HTTPS ZIP URLs without credentials")
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(zip|tar\.gz)", filename)):
+                raise ValueError("Runtime archives must be HTTPS ZIP or tar.gz URLs without credentials")
             if filename in filenames:
                 raise ValueError("Runtime archive filenames must be unique")
             filenames.add(filename)

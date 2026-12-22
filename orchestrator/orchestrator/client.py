@@ -766,7 +766,7 @@ class ServiceClient:
         ``round.as_message()`` and one ``{"role": "tool", "tool_call_id", "content"}``
         message per call (content: text, or text and image parts; in-process image
         parts ``{"type": "image", "data": bytes}`` are uploaded). Keep the same
-        ``conversation_id`` for every round so its slot's cache serves the history.
+        ``conversation_id`` for every round.
         ``reasoning_budget`` replaces the reasoning mode's thinking allowance;
         ``parallel_tool_calls`` lets the model request several calls per round."""
         _cancellation(cancellation)
@@ -1452,7 +1452,7 @@ class ServiceClient:
     def _terminate_tree(self) -> None:
         process = self._process
         if self._windows_job is not None:
-            self._windows_job.close()  # Includes llama descendants even after parent exit.
+            self._windows_job.close()  # Includes engine descendants even after parent exit.
             self._windows_job = None
         elif process is not None and os.name != "nt":
             try:

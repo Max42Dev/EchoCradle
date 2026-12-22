@@ -13,7 +13,6 @@ import base64
 import json
 import struct
 import zlib
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -25,12 +24,12 @@ from orchestrator.catalog import Catalog
 from orchestrator.hosts.text import ImageInputError, TextHost
 from orchestrator.images import (IMAGE_BYTES_LIMIT, IMAGES_LIMIT, ImageError, estimate_tokens,
                                  inspect_image, openai_messages, tool_message)
-from orchestrator.placement import TextPlacement
 from orchestrator.service import ServiceConfig, _Artifact, _Job, _Runtime
 from orchestrator.service_protocol import BatchSpec, JobSpec, ServiceError
 from orchestrator.store import InstalledModel
 from orchestrator.tools import ToolRegistry, ToolSpec
 from service_fakes import context_window, facade, reasoning_allowance
+from text_models import SMALL
 
 QWEN4 = "qwen4-35b-a3b-ud-q4kxl"
 
@@ -222,7 +221,7 @@ def test_batch_image_refs_must_name_earlier_jobs() -> None:
 
 def host_for(model_id: str, tmp_path: Path) -> TextHost:
     host = TextHost(base_url="http://127.0.0.1:9")  # External: no process, no restarts.
-    host._model = InstalledModel(Catalog.default().get(model_id), tmp_path)
+    host._model = InstalledModel(SMALL.get(model_id) or Catalog.default().get(model_id), tmp_path)
     return host
 
 
@@ -317,27 +316,6 @@ def test_tool_images_reach_a_text_only_model_as_a_note(tmp_path: Path) -> None:
         replies)
     host.chat_with_tools([user({"type": "text", "text": "Render it."})], render_registry())
     assert "cannot see images" in json.loads(sent[1]["messages"][-1]["content"])["images"]
-
-
-# -- projector placement -------------------------------------------------------
-
-
-def test_projector_vram_is_part_of_the_split() -> None:
-    placement = Catalog.default().get(QWEN4).placement
-    assert placement is not None and placement.vision_vram_gib == 1.25
-    without = replace(placement, vision_vram_gib=0.0)
-    assert placement.full_vram_gib == pytest.approx(without.full_vram_gib + 1.25)
-    # The L4 budget of exp. 0116 (15.88 GiB): two more expert layers move to RAM.
-    plan, before = placement.plan(15.884), without.plan(15.884)
-    assert (before.cpu_moe_layers, plan.cpu_moe_layers) == (18, 20)
-    assert plan.vram_gib <= 15.884 and plan.vram_gib == pytest.approx(15.728, abs=0.01)
-    assert TextPlacement.from_dict(placement.to_dict()) == placement
-    assert "vision_vram_gib" not in without.to_dict()
-
-
-def test_catalog_full_gpu_vram_includes_the_projector() -> None:
-    model = Catalog.default().get(QWEN4)
-    assert model.vram_gb == pytest.approx(model.placement.full_vram_gib, abs=0.05)
 
 
 # -- service ---------------------------------------------------------------------

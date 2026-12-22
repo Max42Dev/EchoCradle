@@ -16,6 +16,7 @@ from orchestrator.resolution import HardwareSnapshot, ResolutionError
 from orchestrator.store import InstalledModel, ModelStore
 from orchestrator.storage import ManagedStorage
 from test_resolution import config, hardware, pipeline
+from text_models import small_catalog
 
 
 @pytest.fixture
@@ -30,7 +31,7 @@ def factory(tmp_path):
             pipeline("voice-fixture", "tts", 0),
             pipeline("ears-fixture", "stt", 0),
         ]
-        source = Catalog.default()
+        source = small_catalog()
         templates = {"agentic": "granite-4.2-8b-q4km", "tts": "kokoro-en-v0_19",
                      "stt": "sensevoice-small"}
         models = [replace(source.get(templates[p.capability]), id=p.model_ids[0],
@@ -537,26 +538,6 @@ def test_dependency_failure_surfaces_structured_error_without_native_load(factor
     assert error.value.code == "PROVISIONING_FAILED"
     assert error.value.resource == "dependency"
     mo.text.load.assert_not_called()
-
-
-def test_cpu_selection_applies_zero_offload_and_managed_only_binary(monkeypatch, tmp_path):
-    import orchestrator.orchestrator as module
-    source = Catalog.default().get("granite-4.2-8b-q4km")
-    model = replace(source, id="text-fixture")
-    entry = replace(pipeline("text-fixture", vram=0),
-                    adapter_options={"n_gpu_layers": 99})
-    constructor = Mock(return_value=Mock(loaded_model_id=None))
-    monkeypatch.setattr(module, "TextHost", constructor)
-    store = ModelStore(tmp_path / "cache")
-    try:
-        mo = ModelOrchestrator(config=config(), catalog=Catalog([model]), store=store,
-                               report=hardware(), pipeline_catalog=PipelineCatalog([entry]),
-                               resolved_path=tmp_path / "resolved.json")
-        assert constructor.call_args.kwargs["n_gpu_layers"] == 0
-        assert constructor.call_args.kwargs["provision_on_load"] is False
-        mo.stop()
-    finally:
-        store.close()
 
 
 @pytest.mark.parametrize("residency", ["resident", "staged"])

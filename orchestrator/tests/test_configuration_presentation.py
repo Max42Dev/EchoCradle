@@ -15,6 +15,7 @@ from orchestrator.configuration_gui import (
 )
 from orchestrator.pipelines import PipelineCatalog
 from orchestrator.resolution import GPUDevice, HardwareSnapshot
+from text_models import small_catalog
 
 
 def variant(identifier: str, eligible: bool, peak: float | None = 4.5) -> dict[str, Any]:
@@ -55,7 +56,7 @@ def test_model_selector_prefixes_size_and_sorts_by_name() -> None:
 
 
 def test_budget_cards_identify_all_resident_and_independent_staged_loads() -> None:
-    catalog = PipelineCatalog.default()
+    catalog = PipelineCatalog.default(small_catalog())
     # Use synthetic copies of eligible entries so this tests presentation only.
     from dataclasses import replace
 
@@ -322,7 +323,7 @@ def test_resource_budget_facade_values_presented_without_recalculation(native_wi
 
 def test_preview_text_explains_resource_infeasibility() -> None:
     catalog = PipelineCatalog([
-        PipelineCatalog.default().get("granite-4.2-8b-q4km:cuda"),
+        PipelineCatalog.default(small_catalog()).get("granite-4.2-8b-q4km:cuda"),
     ])
     draft = OrchestratorConfig().to_dict()
     draft["pipelines"] = {"agentic": "granite-4.2-8b-q4km:cuda"}
@@ -404,8 +405,8 @@ def test_selection_preview_updates_scheduled_and_remaining_vram(native_window: A
     )
     draft = OrchestratorConfig().to_dict()
     draft["resources"].update({"game_vram_reserve_gib": 0, "vram_safety_margin_fraction": 0})
-    low = PipelineCatalog.default().get("granite-4.2-8b-q4km:cuda")
-    high = PipelineCatalog.default().get("qwen3-8b-q4km:cuda")
+    low = PipelineCatalog.default(small_catalog()).get("granite-4.2-8b-q4km:cuda")
+    high = PipelineCatalog.default(small_catalog()).get("qwen3-8b-q4km:cuda")
     catalog = PipelineCatalog([low, high])
     facade = ConfigurationFacade(catalog)
     window.facade = facade

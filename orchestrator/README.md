@@ -21,7 +21,7 @@ See [service usage](../docs/SERVICE_USAGE.md) for exact commands and wire fields
 | Area | State |
 |---|---|
 | Catalog, probe, joint resolver, managed store | Implemented; resource costs remain provisional |
-| Text host (llama.cpp) | Selectable; not distribution-cleared |
+| Text host (Strata) | Selectable; not distribution-cleared |
 | Speech hosts (sherpa-onnx TTS + online/offline STT) | Selectable; not distribution-cleared; final service STT only |
 | Remote tools | ✅ arbitrary validated function declarations; implementations stay client-side |
 | Image / 3D / animation | CPU placeholders always; cached visual workers when deployed |
@@ -29,7 +29,7 @@ See [service usage](../docs/SERVICE_USAGE.md) for exact commands and wire fields
 | REST jobs/artifacts + JSON WebSocket; Python client | ✅ bounded first slice implemented |
 | Unity client / interview prototype | ✅ typed jobs/tool outcomes; offline boundary tests pass |
 | Binary WebSocket PCM / credits | ⬜ not yet |
-| Text/speech weights + llama.cpp provisioning | Background queue after resolution |
+| Text/speech weights + Strata provisioning | Background queue after resolution |
 | Visual stack provisioning | Not implemented |
 | Server history / delivery reconciliation | ⬜ not yet (delivery ledger exists in Python experiment client) |
 | Joint resolution/admission | Resident all-selected or staged independent load estimates, fixed pins, pressure-driven inactive eviction, live memory rechecks and leases |
@@ -73,12 +73,12 @@ restart after editing them. Invalid overrides fail rather than silently revertin
 
 Copy the complete default file before editing; overrides replace it, not merge it.
 To update a model, edit its descriptor and obtain matching complete-stack audit
-evidence; preferences cannot clear it. To update llama.cpp, edit the pinned
+evidence; preferences cannot clear it. To update Strata (or the llama.cpp that Dust uses), edit the pinned
 `version`, archive URLs, aligned `archive_sha256` and `archive_size_bytes` together,
 plus `variant` if the hardware build changes.
 Do not select `latest`: runtime compatibility must be tested before deployment.
 
-All eight packaged text URLs identify immutable reviewed revisions and carry
+The packaged text model URLs identify immutable reviewed revisions and carry
 publisher SHA-256s and exact published byte sizes. `ModelStore` enforces supplied
 digests/sizes before publication; `RuntimeAssets` applies the aligned runtime
 archive metadata through that downloader before publishing the complete runtime.
@@ -87,10 +87,8 @@ coverage. This fixes text/runtime artifact binding, not complete-stack eligibili
 or proof that old extracted caches match publisher archives.
 
 Unified startup publishes owned runtime binaries under
-`models/runtime-<runtime-id>-<version>-<variant>/`. The direct text host's default
-lookup is `models/<runtime-id>/<version>/<variant>/`; unified startup passes its
-managed path explicitly. Existing flat `models/llama.cpp/<build>/` caches are not
-automatically adopted. After eligible resolution, missing deployments including
+`models/runtime-<runtime-id>-<version>-<variant>/`. The text host gets this path from the service.
+After eligible resolution, missing deployments including
 companion DLL archives are staged and verified before publication.
 
 These files are trusted operator configuration: runtime archives contain native
@@ -109,7 +107,7 @@ python -m pip install -e ".\orchestrator[speech]" # + sherpa-onnx, numpy, soundd
 python -m pip install -e ".\orchestrator[all,dev]" # service + text + speech + tests
 ```
 
-Installing dependencies does not fetch weights or llama.cpp. After audited
+Installing dependencies does not fetch weights or Strata. After audited
 resolution, startup queues installation in the background; no default stack passes
 today. Run `python -m orchestrator.configuration_gui` or installed
 `echocradle-config` (Tcl/Tk required) without Unity/service/inference/downloads.
@@ -262,7 +260,7 @@ request ──► provisioning queue ──► admission + leases ──► host
 | `provisioning.py`, `admission.py`, `storage.py` | priority installation, resource admission, ownership/leases/cleanup |
 | `tools.py` | generic tools the model can call (JSON config read/write) |
 | `streaming.py` | the incremental sentence splitter (LLM → TTS bridge) |
-| `hosts/text.py` | llama.cpp `llama-server` lifecycle and chat |
+| `hosts/text.py` | Strata server lifecycle and chat |
 | `hosts/speech.py` | sherpa-onnx TTS, streaming and offline STT |
 | `orchestrator.py` | synchronous in-process host facade |
 | `service_protocol.py` | exact bounded JobSpec, envelopes and validated tool declarations |
@@ -305,7 +303,7 @@ complete-stack eligibility or player acceptance evidence.
 ## Known limitations
 
 - **One model per selected host.** Joint portfolio selection/admission does not
-  implement llama.cpp multi-model router residency.
+  keep two text models loaded.
 - **Default pipelines are not distribution-cleared.** Joint resolution/admission
   runs them but cannot manufacture audit evidence or measured costs. Existing caches are not
   automatically adopted for deletion; eviction requires ownership and no leases.
@@ -317,7 +315,7 @@ complete-stack eligibility or player acceptance evidence.
   model's catalog `reasoning.default`: `low` for the Qwen reasoning models
   (Qwen4-35B-A3B, Qwen3-8B), `off` elsewhere; an explicit `off` always disables
   thinking. `max_tokens` is the answer's budget: a thinking call gets a per-mode
-  allowance on top (`low` 2048, `high` 8192 tokens) and llama-server ends thinking
+  allowance on top (`low` 2048, `high` 8192 tokens) and the engine ends thinking
   there (per-request `reasoning_budget_tokens`), so thinking never leaves the answer
   empty. The service's context check counts the allowance, so a `high` call needs a
   window with room for it. Each catalog text model declares `reasoning.control`
@@ -338,5 +336,5 @@ complete-stack eligibility or player acceptance evidence.
   does not expose partials from online recognizers either.
 - **Native crash risk.** Text/TTS/STT lanes are serialized threads, not isolated
   supervised hosts; native speech failure can terminate the entire service.
-- **`llama-server` is spawned per text model.** Router mode (multi-model
-  residency) is not wired up yet.
+- **JSON answers are checked, not forced.** Strata follows a `json_schema` by prompt and
+  prefix only; the service validates every answer.

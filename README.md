@@ -42,7 +42,7 @@ pipelines are operationally eligible, while **none is cleared for distribution**
 under the [complete-stack audit](docs/PIPELINE_ELIGIBILITY.md#operational-vs-distribution-eligibility);
 audit findings surface as resolution warnings.
 
-The runtime uses llama.cpp and sherpa-onnx, not the vision table's Ollama authoring
+The runtime uses Strata (text), llama.cpp (Dust 3D objects) and sherpa-onnx, not the vision table's Ollama authoring
 stack. One [startup configuration](docs/ORCHESTRATOR_CONFIGURATION.md) controls
 pipeline selection, resource reserves, background provisioning and managed cache
 policy. Run `python -m orchestrator.configuration_gui` (or installed

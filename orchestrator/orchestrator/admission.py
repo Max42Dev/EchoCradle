@@ -87,8 +87,7 @@ class RuntimeAdmission:
     game reserve and safety margin must cover the request's peak (minus its measured
     resident share when loaded), the remaining workspace of every active job (a full
     peak while that job's model is still loading), and the workspace of every
-    *resident* role in ``reserve``, plus the RAM such a role has booked but not touched
-    yet (a split's experts are mapped file pages). Unknown residency is never credited.
+    *resident* role in ``reserve``. Unknown residency is never credited.
     All jobs of a role share its one workspace (the peak covers every parallel job).
     Eviction unloads a loaded inactive model outside ``protected`` that holds the
     short resource (order: ``_victims``) and re-measures; nothing is evicted when
@@ -101,8 +100,8 @@ class RuntimeAdmission:
 
     Placement-aware models (an MoE LLM split between VRAM and RAM) are re-planned at
     every load: the resolver's split is the upper bound; when evicting idle models
-    cannot make that fit, the load gets the VRAM that is free now (more expert layers
-    in RAM, slower but available) as long as RAM allows it.
+    cannot make that fit, the load gets the VRAM that is free now (a smaller expert
+    cache, slower but available).
     """
 
     def __init__(self, resolved: ResolvedConfiguration, storage: ManagedStorage,
@@ -225,16 +224,6 @@ class RuntimeAdmission:
             else 0)
         return max(0.0, vram), max(0.0, ram)
 
-    def _growth(self, role: str) -> float:
-        """RAM a loaded split has booked but not touched yet (0 when unknown)."""
-        used = getattr(self.hosts[role], "ram_used_gib", None)
-        if used is None or self._cap(role) is None or role in self._loading:
-            return 0.0
-        held = used()
-        plan = self.resolved.selections[role].placement.plan(
-            self._allotted.get(role, self._cap(role)))
-        return max(0.0, plan.ram_gib - held) if held is not None else 0.0
-
     def _check_budget(self, role: str, reserve: Iterable[str] = ()) -> None:
         if role in self._active:
             # Another job of the role (or a reentrant call) already reserved the
@@ -260,7 +249,6 @@ class RuntimeAdmission:
             if (other == role or other not in self._leases or other in self._loading
                     or other not in self.resolved.selections):
                 continue
-            reserved_ram += self._growth(other)
             if other not in self._active:  # An active job's workspace is counted above.
                 extra = self._workspace(other)
                 reserved_vram, reserved_ram = reserved_vram + extra[0], reserved_ram + extra[1]
@@ -370,7 +358,7 @@ class RuntimeAdmission:
     SHRINK_HEADROOM_GIB = 0.25
 
     def _shrink(self, role: str, reserve: Iterable[str], shortfall: float) -> None:
-        """Re-plan an unloaded split for the VRAM free now (more experts in RAM).
+        """Re-plan an unloaded split for the VRAM free now (a smaller expert cache).
 
         Raises the original shortage when no smaller split fits VRAM and RAM."""
         pipeline = self.resolved.selections[role]

@@ -71,6 +71,43 @@ def test_inference_accepts_admitted_schema_roots(schema: dict, output: str) -> N
         dispose(service)
 
 
+REGION = {
+    "type": "object", "required": ["name", "npcs"], "additionalProperties": False,
+    "properties": {
+        "name": {"type": "string", "maxLength": 5},
+        "npcs": {"type": "array", "maxItems": 1, "items": {
+            "type": "object", "required": ["goal"], "additionalProperties": False,
+            "properties": {"goal": {"type": "string", "maxLength": 5}}}}},
+}
+
+
+@pytest.mark.parametrize("output,accepted", [
+    ('{"name":"far too long","npcs":[{"goal":"also too long"}]}', True),
+    ('{"name":"ok","note":"extra","npcs":[{"goal":"ok","note":"extra"}]}', True),
+    ('{"name":"far too long"}', False),
+    ('{"name":7,"npcs":[]}', False),
+    ('{"name":"ok","npcs":[{"goal":"a"},{"goal":"b"}]}', False),
+    ('{"name":"ok","npcs":[{"goal":"ok"}]', False),
+])
+def test_long_texts_and_extra_fields_do_not_discard_an_answer(output: str, accepted: bool) -> None:
+    service = runtime()
+    service.loop = asyncio.new_event_loop()
+    service.facade = facade(text=SimpleNamespace(loaded_model_id="offline",
+        context_window=context_window, reasoning_allowance=reasoning_allowance,
+        _post=lambda *args: {"tokens": [1]},
+        stream_chat=lambda *args, **kwargs: iter([output]),
+    ))
+    job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "json_schema": REGION}))
+    try:
+        if accepted:
+            assert service.infer(job, FakeTicket("agentic")) == {"text": output, "calls": []}
+        else:
+            with pytest.raises(ServiceError):
+                service.infer(job, FakeTicket("agentic"))
+    finally:
+        dispose(service)
+
+
 @pytest.mark.parametrize("temperature", [10**400, -(10**400), float("inf"), float("nan"), True])
 def test_numeric_validation_is_public(temperature: object) -> None:
     with pytest.raises(ServiceError) as caught:

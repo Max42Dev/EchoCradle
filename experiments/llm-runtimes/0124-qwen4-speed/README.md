@@ -48,3 +48,46 @@ One change per step; each is compared with the step before it.
 No faster at writing by itself, but every later step was measured on it (expert cache that is filled
 at load). The Windows crash reported for ~20k prompts (llama.cpp #33871, about half of the
 tries on b13024) did not appear in four 22k prompts.
+
+### 2. Strata 0.1.89 instead of llama.cpp: kept, llama.cpp removed for text
+
+Same GGUF, one request at a time, all 20 GiB of experts locked in RAM, spare VRAM as their
+cache. `orchestrator/hosts/strata_prepare.py` makes the 3.5 GB of extra files Strata needs
+(its own setup would write 27 GB).
+
+| | llama.cpp b13603 (33 layers) | Strata |
+| --- | --- | --- |
+| VRAM peak, side test | 9.2 GB | 10.7 GB uncapped, 9.1 GB after a live shrink |
+| Writing, chat / script edit | 21.4 / 20.6 tok/s | 52 / 85-102 tok/s |
+| Reading, chat | 153 tok/s | 480-500 tok/s |
+| Reading 9k / 22k tokens | 186 / 183 tok/s | 224 cold, 1253 repeated / 423 tok/s |
+| Quiz | 9-10 of 10 | 9 of 10 |
+| Load | 9-14 s warm, 1-3.5 min cold | 180-215 s always (disk: 125 MB/s) |
+| RAM left free, no game running | 5.8 GiB | 3.4-4.3 GiB, 2.4 beside the picture model |
+| Region JSON fits the game's schema | enforced | 1 of 6 |
+
+- Live VRAM (`POST /v1/vram`): shrinks in < 0.1 s, grows in 0.5 s, 39-45 tok/s at the smallest cache.
+- Three requests at once: 50 tok/s together, but a single chat drops to 29-45 tok/s.
+- Images work with the reader on the CPU (8.8 s for the first).
+- `--mmap-experts` (experts in Windows' file cache): 25-28 tok/s, so the locked RAM is the gain.
+- Prompts over 4096 tokens crash the engine and it then hangs, unless
+  `STRATA_PREFILL_LAYER_MAJOR=0` is set (Strata #10724).
+- `src/in_orchestrator.py` (real orchestrator, game settings): 48-51 tok/s; Qwen4 stayed loaded
+  beside a DreamShaper picture and a Dust object.
+
+Real game (`0120-qwen4-real-game/src/run_quick.sh`, one saved world, one missing 3D object
+on entering and one on travelling):
+
+| | first run | with the two fixes |
+| --- | --- | --- |
+| Entering the world | 434 s | 307 s, 204 s of it waiting for Qwen4 to load |
+| Travel, one new object | 317 s (Qwen4 thrown out, reloaded) | 102 s (Qwen4 stayed) |
+| NPC answers | 9 s | 10.2 / 6.8 / 5.0 s |
+| Lowest free RAM | 0.9 GiB | 1.6 GiB while loading, 2.8 GiB in play |
+
+Fixes: the picture reader runs only while pictures are read (1 GiB of RAM), and loading a 3D
+model ahead of its job never evicts the text model.
+
+Costs of the change: every load takes 200-300 s; Windows grew its swap file from 12 to
+20 GB; TripoSG and the animation models need more RAM than is left (8.5 and 7 GiB), so new
+characters still evict Qwen4 behind a loading screen on a 32 GB PC.

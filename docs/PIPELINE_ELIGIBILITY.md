@@ -19,7 +19,7 @@ not exclude a pipeline; they are carried into the resolved configuration as
 warnings. Consequences:
 
 - `{}`, blank or missing/default configuration **resolves** when the hardware
-  fits. On a 22.5 GiB NVIDIA L4 (2026-11-28) it selected Granite 4.2 8B (CUDA),
+  fits. On a 22.5 GiB NVIDIA L4 (2026-11-28) it selected the text model (CUDA),
   Kokoro, SenseVoice, DreamShaper-8, `placeholder-box:cpu` and
   `placeholder-motion:cpu`. Failures are resource or capability errors
   (`INSUFFICIENT_RESOURCES`, `UNSUPPORTED_CAPABILITY`); `NO_ELIGIBLE_PIPELINE`
@@ -50,11 +50,6 @@ The Piper voice flags are provisional and still under review.
 | `piper-en-lessac-medium` | Voice derived from a research-only dataset | `kokoro-en-v0_19` (Apache-2.0) |
 
 
-`qwen2.5-3b-instruct-q4km` is not flagged: its weights are public, and its
-non-commercial Qwen Research License is acceptable while the game may be free.
-Revisit it if the game ever earns money (ads, paid extras, store sales);
-`granite-4.2-3b-q4km` (Apache-2.0) is the same-size alternative.
-
 `sensevoice-small` is not flagged: its custom FunASR licence publishes the weights
 and permits use, copying, modification and sharing with attribution, which meets
 the open-weight goal. Other models declare Apache-2.0/MIT weights. The remaining audit items for them
@@ -82,18 +77,14 @@ runtime/auxiliary evidence. Unknown or incomplete evidence fails closed.
 
 ### Primary models
 
-All eight exact GGUF revision URLs and all existing speech download URLs returned
+The exact GGUF revision URLs and all existing speech download URLs returned
 **anonymous HEAD 200** (following redirects). None of their payload bodies were
 downloaded. Full revision URLs, observed sizes, API sources, publisher SHA-256s
 where available, and explicit caveats are in the evidence JSON.
 
 | Inventory entry | Finding | Complete pipeline |
 |---|---|---|
-| Qwen2.5 1.5B, 7B, 14B Q4_K_M | Original Apache-2.0 license texts reviewed; quantizer metadata declares same license | Excluded: deployment/runtime closure |
-| **Qwen2.5 3B Q4_K_M** | **Inventory Apache-2.0 label is wrong. Qwen Research License 2(a): noncommercial only; 2(b): request commercial license** | Excluded: substantive license restriction, plus deployment blockers |
-| Granite 4.2 3B / 8B Q4_K_M | Official original/GGUF cards declare Apache-2.0; original explicitly permits commercial use and links the license text | Excluded: deployment/runtime closure |
-| Qwen3 8B Q4_K_M | Original Apache-2.0 license text and GGUF license metadata reviewed | Excluded: deployment/runtime closure |
-| K2 Horizon 7B Q4_K_M | Official cards declare Apache-2.0; base/provenance and full attribution review not completed | Excluded: incomplete evidence, not a demonstrated EU ban |
+| Qwen4 35B-A3B UD-Q4_K_XL | Apache-2.0 declared by the original and the quantizer | Excluded: deployment/runtime closure |
 | Whisper base.en, full precision | Upstream explicitly releases code **and weights** MIT; sherpa conversion source exists; exact published archive ID known | Excluded: shared runtime, VAD provenance, artifact binding |
 | Kokoro English v0.19 | Current upstream weights Apache-2.0; existing cached archive has Apache license; exact v0.19 voice bank/data not completely traced | Excluded: voice/data provenance and linked runtime obligations |
 | Piper Amy low | Card says dataset license “See URL”, points to mimic3, and says fine-tuned from Ryan | Excluded: no demonstrated exact voice grant/provenance; MIT engine label insufficient |
@@ -110,43 +101,32 @@ already been legally adjudicated. SenseVoice's current custom terms permit
 use/copy/modify/share with attribution and include conduct-based termination;
 this audit does not incorrectly call those current terms noncommercial.
 
-## Text: actual llama.cpp binary dependency chain
+## Text: Strata
 
-`TextHost` uses local loopback HTTP and starts `llama-server` with `--jinja`.
-`n_gpu_layers` defaults to **99** in the host. The unified orchestrator passes
-**0** for CPU selections, the CUDA adapter's layer count otherwise, and the
-selected pipeline's context limit (4096 or 8192). Direct host callers must supply
-their own matching settings; the host does not resolve pipeline metadata itself.
+`TextHost` starts the Strata server (`strata.exe` plus the control archive's
+`serve/server.py`) on local loopback HTTP. The pinned archives, sizes and SHA-256 values
+are in `orchestrator/runtimes.json`; the project is MIT-licensed (GitHub API, 2026-12-22).
+The licences of the DLLs inside the engine archive (CUDA 13 runtime) were not reviewed.
+On the first load the host prepares the GGUF once (~4.5 GB beside the model).
 
-A text model may declare a catalog `placement` profile (`orchestrator/placement.py`)
-so that it can share VRAM and system RAM: non-expert weights, KV and compute
-buffers stay on the GPU, and the routed MoE experts of the first `N` layers go
-to RAM. Models without a profile stay fully on the GPU, as before. The model
-gets one adaptive `:cuda` pipeline. Resolution reprices the selected row for
-the device's AI VRAM budget: in staged mode that is the whole budget, in
-resident mode it is what the other selections leave. Resolution also checks
-the RAM that the split needs. The split is planned 0.5 GiB below that budget
-(`PLACEMENT_HEADROOM_GIB`): the live budget drifts by MiBs, and exp. 0120 saw a
-split planned for exactly 15.242 GiB never load again beside 15.235 GiB free.
-Admission re-plans at every load: the resolved split is the upper bound; when
-evicting idle models cannot make it fit, the load gets the VRAM free now (more
-expert layers in RAM, slower) if RAM allows it, instead of waiting. `TextHost`
-gets the budget admission chose (`vram_budget_gib`, initially
-`adapter_options.vram_budget_gib`) and computes the same `N`. It launches with
-`--fit off --n-cpu-moe N` and `--override-tensor <pattern>=CPU` for the
-host-only tensors. It uses `--load-mode none` only when everything is on the
-GPU; otherwise it keeps the default mmap, which lazily read host tables need.
-These flags were verified against b13603.
+The model's catalog `placement` profile (`orchestrator/placement.py`) says what must stay
+in VRAM; all experts stay in RAM and the rest of the VRAM budget caches the recently used
+ones. Resolution also checks the RAM. The cache is planned 0.5 GiB below the budget
+(`PLACEMENT_HEADROOM_GIB`), because the live budget drifts by MiBs. Admission re-plans at
+every load: when evicting idle models cannot make the plan fit, the load gets the VRAM
+free now (a smaller cache, slower) instead of waiting.
 
-Both CPU and CUDA variants currently provision **the same** two archives:
+## Dust: actual llama.cpp binary dependency chain
+
+Only the Dust object worker uses llama.cpp (`llama-server`, installed by
+`python -m orchestrator.worker_setup`). It provisions two archives:
 
 | b13603 artifact | GitHub asset ID | Observed bytes |
 |---|---:|---:|
 | `llama-b13603-bin-win-cuda-12.4-x64.zip` | 921170638 | 407689742 |
 | `cudart-llama-bin-win-cuda-12.4-x64.zip` | 921161706 | 391443627 |
 
-The Git tag resolves to **`a46f1ce769784e8af245f5d3cd2b3c600991c33f`** (2026-12-22;
-expert cache with warm-up, exp. 0124). The cudart archive is byte-identical to the one
+The Git tag resolves to **`a46f1ce769784e8af245f5d3cd2b3c600991c33f`** (2026-12-22). The cudart archive is byte-identical to the one
 audited for b11471, so its component findings carry over; of the llama.cpp/LLVM
 OpenMP closure only the versions were re-read (LLVM OpenMP is now 22.1.8).
 Both archive API entries publish SHA-256 values (recorded verbatim in JSON),

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
-import zipfile
+import tarfile
+import threading
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -11,9 +13,11 @@ from unittest.mock import Mock
 import pytest
 
 from orchestrator.catalog import Catalog, Modality
-from orchestrator.hosts.text import TextHost
+from orchestrator.deployment import RuntimeAssets
 from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.service import ServiceConfig, _Runtime
+from orchestrator.storage import ManagedStorage
+from orchestrator.store import ModelStore
 
 
 def write_runtime(path: Path, **changes: object) -> Path:
@@ -28,10 +32,10 @@ def write_runtime(path: Path, **changes: object) -> Path:
 
 
 def test_packaged_runtime_is_pinned() -> None:
-    runtime = RuntimeCatalog.default().get("llama.cpp")
-    assert runtime.version == "b13603"
-    assert runtime.variant == "win-cuda-12.4-x64"
-    assert len(runtime.archives) == 2
+    engine, dust = (RuntimeCatalog.default().get(name) for name in ("strata", "llama.cpp"))
+    assert (engine.version, engine.variant) == ("0.1.89", "win-cuda13-x64")
+    assert (dust.version, dust.variant) == ("b13603", "win-cuda-12.4-x64")
+    assert all(len(r.archives) == len(r.archive_sha256) == 2 for r in (engine, dust))
 
 
 def test_runtime_override_precedence(monkeypatch, tmp_path: Path) -> None:
@@ -40,9 +44,6 @@ def test_runtime_override_precedence(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("ECHOCRADLE_RUNTIME_CONFIG", str(environment))
     assert RuntimeCatalog.default().get("llama.cpp").version == "b12345"
     assert RuntimeCatalog.default(explicit).get("llama.cpp").version == "b54321"
-    host = TextHost(base_url="http://fake")
-    assert host.runtime.version == "b12345"
-    assert host.binary_dir.parts[-3:] == ("llama.cpp", "b12345", "win-cpu-x64")
 
 
 def test_invalid_override_does_not_fall_back(monkeypatch, tmp_path: Path) -> None:
@@ -98,34 +99,36 @@ def test_cache_isolated_by_version_and_variant(tmp_path: Path) -> None:
     assert runtime.cache_dir(tmp_path) != replace(runtime, variant="win-cpu-x64").cache_dir(tmp_path)
 
 
-def test_provisioning_uses_configured_archives_and_executable(monkeypatch, tmp_path: Path) -> None:
-    runtime = RuntimeCatalog.from_json(write_runtime(tmp_path / "config.json")).get("llama.cpp")
-    downloads = []
+def _tarred_runtime(tmp_path: Path, monkeypatch, *names: str) -> tuple[RuntimeAssets, str]:
+    runtime = RuntimeCatalog.from_json(write_runtime(
+        tmp_path / "config.json", archives=["https://example.com/engine.tar.gz"])).get("llama.cpp")
+    store = ModelStore(tmp_path / "store", storage=ManagedStorage(tmp_path / "store",
+                                                                  min_free_gib=0))
 
-    def download(url: str, destination: Path) -> None:
-        downloads.append(url)
-        with zipfile.ZipFile(destination, "w") as archive:
-            archive.writestr("nested/custom-server.exe", b"test executable")
+    def fetch(url: str, destination: Path, *args: object, **kwargs: object) -> None:
+        with tarfile.open(destination, "w:gz") as archive:
+            for name in names:
+                member = tarfile.TarInfo(name)
+                member.size = 4
+                archive.addfile(member, io.BytesIO(b"data"))
 
-    monkeypatch.setattr("orchestrator.hosts.text._download", download)
-    host = TextHost(runtime=runtime, binary_dir=tmp_path / "binaries")
-    assert host._ensure_binary().name == "custom-server.exe"
-    assert downloads == list(runtime.archives)
-    assert not list(host.binary_dir.glob("*.zip"))
-    host._ensure_binary()
-    assert downloads == list(runtime.archives)
+    monkeypatch.setattr(store, "_fetch_file", fetch)
+    return RuntimeAssets(store, RuntimeCatalog([runtime])), RuntimeAssets.identity(runtime)
 
 
-def test_cached_host_reuses_nonempty_binary(monkeypatch, tmp_path: Path) -> None:
-    runtime = RuntimeCatalog.from_json(write_runtime(tmp_path / "config.json")).get("llama.cpp")
-    download = Mock()
-    monkeypatch.setattr("orchestrator.hosts.text._download", download)
-    host = TextHost(runtime=runtime, binary_dir=tmp_path / "binaries")
-    host.binary_dir.mkdir()
-    executable = host.binary_dir / runtime.executable
-    executable.write_bytes(b"test executable")
-    assert host._ensure_binary() == executable
-    download.assert_not_called()
+def test_a_tarred_runtime_is_installed(monkeypatch, tmp_path: Path) -> None:
+    assets, identity = _tarred_runtime(tmp_path, monkeypatch, "engine/custom-server.exe")
+    assets.ensure(identity, threading.Event(), lambda progress: None)
+    assert assets.ready(identity)
+    assets.store.close()
+
+
+def test_a_tarred_runtime_cannot_leave_its_folder(monkeypatch, tmp_path: Path) -> None:
+    assets, identity = _tarred_runtime(tmp_path, monkeypatch, "custom-server.exe", "../evil.txt")
+    with pytest.raises(tarfile.OutsideDestinationError):
+        assets.ensure(identity, threading.Event(), lambda progress: None)
+    assert not assets.ready(identity) and not list(tmp_path.rglob("evil.txt"))
+    assets.store.close()
 
 
 def test_model_catalog_override_precedence(monkeypatch, tmp_path: Path) -> None:

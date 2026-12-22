@@ -132,10 +132,9 @@ def test_catalog_inventory_restores_operations_without_distribution_approval() -
     # Visual worker rows depend on this machine's deployment (TRELLIS is never set up).
     assert all(p.eligible for p in catalog if p.adapter != "visual-worker")
     assert not any(p.distribution_eligible for p in catalog)
-    gpu = catalog.get("granite-4.2-8b-q4km:cuda")
+    gpu = catalog.get("qwen4-35b-a3b-ud-q4kxl:cuda")
     assert gpu.devices == ("cuda",)
     assert gpu.peak_vram_gib > 0
-    assert gpu.adapter_options["n_gpu_layers"] == 99
     assert not any(p.capability == "agentic" and "cpu" in p.devices for p in catalog)
     assert "silero-vad" in catalog.get("whisper-base-en:cpu").asset_ids
     assert gpu.eligibility_reasons == ()

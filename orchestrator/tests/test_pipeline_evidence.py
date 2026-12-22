@@ -8,6 +8,7 @@ import pytest
 from orchestrator import pipelines
 from orchestrator.catalog import Catalog
 from orchestrator.pipelines import PipelineCatalog
+from text_models import SMALL
 
 
 def test_every_inventory_model_has_descriptor_bound_audit() -> None:
@@ -27,15 +28,14 @@ def test_every_inventory_model_has_descriptor_bound_audit() -> None:
 
 def test_primary_license_approval_does_not_approve_native_stack() -> None:
     catalog = PipelineCatalog.default()
-    for model_id in ("qwen2.5-1.5b-instruct-q4km", "granite-4.2-8b-q4km",
-                     "qwen3-8b-q4km", "whisper-base-en"):
+    for model_id in ("qwen4-35b-a3b-ud-q4kxl", "whisper-base-en"):
         device = "cpu" if model_id == "whisper-base-en" else "cuda"
         pipeline = catalog.get(f"{model_id}:{device}")
         assert pipeline.eligibility_evidence[0].verified
         assert not pipeline.stack_complete
         assert pipeline.eligible
         assert not pipeline.distribution_eligible
-        # llama.cpp preallocates its device memory: resident equals the peak.
+        # The text engine preallocates its device memory: resident equals the peak.
         assert pipeline.resident_vram_gib == (pipeline.peak_vram_gib
                                               if device == "cuda" else None)
         assert "unmeasured" in pipeline.workload_limits["resource_profile"]
@@ -52,24 +52,13 @@ def test_non_open_models_are_flagged_but_still_selectable() -> None:
             assert any(w.startswith("Flagged for removal") for w in pipeline.audit_warnings)
 
 
-def test_qwen_3b_research_license_overrides_wrong_inventory_label() -> None:
-    model = Catalog.default().get("qwen2.5-3b-instruct-q4km")
-    assert not model.shippable
-    assert model.license == "Qwen Research License"
-    pipeline = PipelineCatalog.default().get(f"{model.id}:cuda")
-    assert not pipeline.eligibility_evidence[0].eu_commercial
-    assert pipeline.eligible
-    assert not pipeline.distribution_eligible
-    assert any("Research License" in reason for reason in pipeline.audit_reasons)
-
-
 @pytest.mark.parametrize("changes", [
     {"url": "https://example.invalid/replacement.gguf"},
     {"params": {"context": 32768}},
     {"files": ("replacement.onnx",)},
 ])
 def test_same_id_cannot_inherit_evidence_for_changed_deployment(changes) -> None:
-    original = Catalog.default().get("granite-4.2-8b-q4km")
+    original = SMALL["granite-4.2-8b-q4km"]
     inventory = Catalog([replace(original, **changes)])
     pipeline = PipelineCatalog.default(inventory).get(f"{original.id}:cuda")
     assert not pipeline.eligibility_evidence
@@ -80,14 +69,13 @@ def test_same_id_cannot_inherit_evidence_for_changed_deployment(changes) -> None
 
 def test_agentic_text_uses_cuda_deployment_only() -> None:
     catalog = PipelineCatalog.default()
-    cuda = catalog.get("granite-4.2-8b-q4km:cuda")
-    assert "cuda-12.4" in cuda.asset_ids[1]
-    assert cuda.adapter_options["n_gpu_layers"] == 99
+    cuda = catalog.get("qwen4-35b-a3b-ud-q4kxl:cuda")
+    assert cuda.asset_ids[1] == "runtime:strata:0.1.89:win-cuda13-x64"
     assert not any(p.capability == "agentic" and "cpu" in p.devices for p in catalog)
-    model = Catalog.default().get("granite-4.2-8b-q4km")
+    model = Catalog.default().get("qwen4-35b-a3b-ud-q4kxl")
     evidence = cuda.eligibility_evidence[0]
-    assert model.url == evidence.download_source
-    assert f"/resolve/{evidence.revision}/" in model.url
+    assert model.source_url == evidence.download_source
+    assert f"/resolve/{evidence.revision}/" in model.source_url
     assert not any("floating" in reason for reason in cuda.audit_reasons)
     assert cuda.eligible
     assert not cuda.distribution_eligible  # Pinning does not clear the complete stack.

@@ -323,7 +323,7 @@ class PipelineCatalog:
         Visual cache readiness is checked by provisioning, not catalog discovery.
         """
         audit = _load_evidence()
-        runtime = RuntimeCatalog.default().get("llama.cpp")
+        runtimes = RuntimeCatalog.default()
         entries = []
         for model in catalog if catalog is not None else Catalog.default():
             modality = model.modality.value
@@ -331,6 +331,7 @@ class PipelineCatalog:
                 continue
             capability = "agentic" if modality == "text" else modality
             text = modality == "text"
+            runtime = runtimes.get("strata") if text else None
             runtime_id = (f"runtime:{runtime.id}:{runtime.version}:{runtime.variant}"
                           if text else "runtime:sherpa-onnx")
             assets = (model.id, runtime_id)
@@ -360,8 +361,8 @@ class PipelineCatalog:
                     )
             if text:
                 warnings.append(
-                    "Native binary closure/notice delivery not fully audited: llama.cpp, "
-                    "LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies"
+                    "Native binary closure/notice delivery not fully audited: Strata, "
+                    "its bundled Python packages and CUDA cuBLAS"
                 )
             else:
                 warnings.extend((
@@ -375,23 +376,18 @@ class PipelineCatalog:
                 warnings.insert(0, f"Flagged for removal (not open source): {model.removal_flag}")
             for device in (("cuda",) if text else ("cpu",)):
                 cuda_ram = min(model.ram_gb, 2.0) if text and device == "cuda" else model.ram_gb
-                # llama.cpp allocates weights, KV cache and compute buffers when the
-                # server starts; a request allocates no further device memory (L4,
-                # 2026-11-29, granite-4.2-8b q4km ctx 4096: 6.3 GiB resident, +2 MiB
-                # during a 200-token chat). Resident therefore equals the peak.
+                # The engine allocates everything when it starts: resident equals the peak.
                 cuda_resident = model.vram_gb if text and device == "cuda" else None
                 resident_ram = None
                 limits: dict[str, Any] = {}
                 if model.placement is not None:
-                    # One adaptive pipeline, not :cuda/:hybrid twins: equal quality
-                    # would make the resolver prefer the lower-VRAM twin even on a
-                    # GPU that holds everything. Full-GPU costs here; resolution
-                    # re-costs it for the device budget. Host buffers are also
-                    # allocated at startup, so resident RAM equals the peak.
+                    # Costs with every expert cached in VRAM; resolution re-costs the
+                    # pipeline for the device budget. RAM is locked at startup too, so
+                    # resident RAM equals the peak.
                     full = model.placement.plan(model.placement.full_vram_gib)
                     cuda_resident = full.vram_gib
                     cuda_ram = resident_ram = full.ram_gib
-                    limits["placement"] = "adaptive: MoE experts offload to RAM when VRAM is short"
+                    limits["placement"] = "adaptive: experts in RAM, spare VRAM caches them"
                 entries.append(PipelineDescriptor(
                     id=f"{model.id}:{device}", capability=capability,
                     model_ids=(model.id,), asset_ids=assets,
@@ -400,7 +396,7 @@ class PipelineCatalog:
                     resident_vram_gib=cuda_resident, peak_ram_gib=cuda_ram,
                     resident_ram_gib=resident_ram, placement=model.placement,
                     quality=model.quality, devices=(device,),
-                    adapter="llama.cpp" if text else "sherpa-onnx",
+                    adapter="strata" if text else "sherpa-onnx",
                     stack_complete=False, audit_warnings=tuple(dict.fromkeys(warnings)),
                     eligibility_evidence=evidence,
                     workload_limits={
@@ -414,7 +410,6 @@ class PipelineCatalog:
                            if text else {}),
                         **limits,
                     },
-                    adapter_options={"n_gpu_layers": 0 if device == "cpu" else 99} if text else {},
                     label=f"{model.family} / {model.id} ({device})",
                 ))
         # Discover trusted local metadata only. Never construct a host or claim that

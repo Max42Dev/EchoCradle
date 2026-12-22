@@ -20,6 +20,7 @@ from orchestrator.visual_deployment import (
     visual_backend, visual_config_path,
 )
 from test_resolution import config, hardware, pipeline
+from text_models import SMALL
 
 
 def visual_pipeline(role: str, pipeline_id: str | None = None):
@@ -44,7 +45,7 @@ def visual_factory(tmp_path, monkeypatch):
         if text:
             entry = pipeline("text-fixture", vram=2)
             entries.append(entry)
-            descriptor = replace(Catalog.default().get("granite-4.2-8b-q4km"),
+            descriptor = replace(SMALL["granite-4.2-8b-q4km"],
                                  id="text-fixture")
             catalog = Catalog([descriptor])
             host = Mock(loaded_model_id=None, base_url=None, _process=None)

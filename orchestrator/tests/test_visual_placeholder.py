@@ -26,6 +26,7 @@ from orchestrator.visual_placeholder import (
     extract_embedded_png,
     render_labeled_png,
 )
+from text_models import SMALL, small_catalog
 
 
 def test_clean_label_strips_reference_prefixes_and_bounds_length() -> None:
@@ -71,7 +72,7 @@ def test_placeholder_backend_roundtrips_valid_png_static_glb_and_animated_glb(
 def test_placeholder_pipelines_are_zero_vram_and_do_not_unload_text_host(
     tmp_path: Path,
 ) -> None:
-    inventory = PipelineCatalog.default()
+    inventory = PipelineCatalog.default(small_catalog())
     for role, pid in PLACEHOLDER_PIPELINES.items():
         descriptor = inventory.get(pid)
         assert descriptor.capability == role
@@ -79,7 +80,7 @@ def test_placeholder_pipelines_are_zero_vram_and_do_not_unload_text_host(
         assert descriptor.peak_vram_gib == 0.0
         assert descriptor.devices == ("cpu",)
 
-    text_model = Catalog.default().get("granite-4.2-8b-q4km")
+    text_model = SMALL["granite-4.2-8b-q4km"]
     catalog = Catalog([text_model])
     sub_inventory = PipelineCatalog([
         inventory.get("granite-4.2-8b-q4km:cuda"),
@@ -135,7 +136,7 @@ def test_placeholder_pipelines_are_zero_vram_and_do_not_unload_text_host(
         out_glb = mo.generate_3d(out_img, tmp_path / "relic.glb", seed=7, subject="living")
         out_anim = mo.animate_3d(out_glb, tmp_path / "relic_anim.glb", seed=7)
         assert out_anim.is_file()
-        # Crucially, placeholder CPU visual generation must NEVER unload llama-server!
+        # Crucially, placeholder CPU visual generation must NEVER unload the text model!
         text_host.unload.assert_not_called()
         assert text_host.loaded_model_id == "granite-4.2-8b-q4km"
     finally:

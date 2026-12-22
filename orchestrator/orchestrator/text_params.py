@@ -17,15 +17,14 @@ which sampling set to use::
 
 ``vision`` is declared exactly by models with a vision projector (catalog ``mmproj``
 download): ``patch_px`` is the image side in pixels that one token covers and
-``max_image_tokens`` the per-image cap the server enforces (llama.cpp
-``--image-max-tokens``); together they bound an image's prompt tokens
+``max_image_tokens`` the per-image cap the server enforces; together they bound an image's prompt tokens
 (:func:`orchestrator.images.estimate_tokens`).
 
 Reasoning controls:
 
 * ``reasoning_effort`` -- ``chat_template_kwargs.reasoning_effort`` gets the mode
   verbatim (``off``/``low``/``high``) and ``enable_thinking`` agrees with it:
-  llama-server injects ``enable_thinking=true`` otherwise, and Qwen4's template
+  the server injects ``enable_thinking=true`` otherwise, and Qwen4's template
   rejects that next to ``reasoning_effort=off`` (exp. 0115, HTTP 500).
 * ``enable_thinking`` -- ``chat_template_kwargs.enable_thinking`` is ``False`` for
   ``off`` and ``True`` for ``low``/``high`` (no gradation).
@@ -50,13 +49,13 @@ from typing import Any, Mapping
 
 REASONING_MODES = ("off", "low", "high")
 REASONING_CONTROLS = ("reasoning_effort", "enable_thinking", "none")
-#: OpenAI-compatible and llama.cpp sampling fields a catalog set may carry.
+#: Sampling fields a catalog set may carry.
 SAMPLING_KEYS = frozenset({
     "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty",
     "repeat_penalty",
 })
 #: Thinking tokens a reasoning call gets on top of its ``max_tokens`` (which stays
-#: the answer's budget); llama-server ends thinking there (per-request
+#: the answer's budget); the engine ends thinking there (per-request
 #: ``reasoning_budget_tokens``), so thinking never eats the answer. Exp. 0115:
 #: JSON at ``low`` thought ~1.3k tokens, at ``high`` ~2.2k (8.2k chars ran out at 2048).
 #: Exp. 0117 (b13007): unbounded ``low`` spent all 1500 tokens thinking and answered

@@ -30,6 +30,7 @@ from orchestrator.store import InstalledModel
 from orchestrator.text_params import DEFAULT_TEMPERATURE, TextModelParams, context_bucket
 from orchestrator.tools import ToolRegistry, ToolSpec
 from service_fakes import context_window, facade, reasoning_allowance
+from text_models import SMALL
 
 #: The ready-to-paste shape for a reasoning_effort model (Qwen4-35B-A3B card values).
 QWEN4_PARAMS = {
@@ -116,7 +117,7 @@ def test_batch_text_jobs_carry_the_same_options() -> None:
 
 def test_every_catalog_text_model_declares_the_new_shape() -> None:
     controls = {}
-    for model in Catalog.default().by_modality(Modality.TEXT):
+    for model in [*SMALL.values(), *Catalog.default().by_modality(Modality.TEXT)]:
         params = TextModelParams.parse(model.params)
         # Small dense models stay bounded; Qwen4's hybrid attention has a small KV cache.
         bound = 262144 if model.id == "qwen4-35b-a3b-ud-q4kxl" else 16384
@@ -156,7 +157,7 @@ def test_malformed_text_params_are_rejected(params: dict) -> None:
 def test_load_rejects_old_ad_hoc_params(tmp_path: Path) -> None:
     from dataclasses import replace
 
-    descriptor = replace(Catalog.default().get("granite-4.2-8b-q4km"),
+    descriptor = replace(SMALL["granite-4.2-8b-q4km"],
                          params={"context": 8192, "enable_thinking": False})
     host = TextHost(base_url="http://fake")
     with pytest.raises(HostError, match="invalid text model params"):
@@ -194,7 +195,7 @@ def test_reasoning_effort_control_passes_the_mode(reasoning: str, expected: str)
 
 @pytest.mark.parametrize("reasoning,enabled", [("off", False), ("low", True), ("high", True)])
 def test_enable_thinking_control_maps_to_a_switch(reasoning: str, enabled: bool) -> None:
-    model = Catalog.default().get("k2-horizon-7b-q4km")
+    model = SMALL["k2-horizon-7b-q4km"]
     payload = _host(model.params)._payload([], max_tokens=8, temperature=None,
                                            reasoning=reasoning)
     assert payload["chat_template_kwargs"] == {
@@ -206,7 +207,7 @@ def test_enable_thinking_control_maps_to_a_switch(reasoning: str, enabled: bool)
 
 @pytest.mark.parametrize("reasoning", ["off", "low", "high"])
 def test_models_without_reasoning_ignore_the_mode(reasoning: str) -> None:
-    model = Catalog.default().get("qwen2.5-7b-instruct-q4km")
+    model = SMALL["qwen2.5-7b-instruct-q4km"]
     payload = _host(model.params)._payload([], max_tokens=8, temperature=None,
                                            reasoning=reasoning)
     assert "chat_template_kwargs" not in payload
@@ -239,7 +240,7 @@ def test_missing_on_set_falls_back_to_off_set() -> None:
 
 def test_catalog_reasoning_defaults() -> None:
     defaults = {model.id: TextModelParams.parse(model.params).reasoning_default
-                for model in Catalog.default().by_modality(Modality.TEXT)}
+                for model in [*SMALL.values(), *Catalog.default().by_modality(Modality.TEXT)]}
     low = {"qwen4-35b-a3b-ud-q4kxl", "qwen3-8b-q4km"}
     assert {i for i, mode in defaults.items() if mode == "low"} == low
     assert all(mode == "off" for i, mode in defaults.items() if i not in low)
@@ -280,14 +281,14 @@ def test_high_gets_the_largest_allowance() -> None:
 
 
 def test_models_without_reasoning_get_no_allowance() -> None:
-    host = _host(Catalog.default().get("qwen2.5-7b-instruct-q4km").params)
+    host = _host(SMALL["qwen2.5-7b-instruct-q4km"].params)
     payload = host._payload([], max_tokens=64, temperature=None, reasoning="high")
     assert payload["max_tokens"] == 64 and "reasoning_budget_tokens" not in payload
     assert host.reasoning_allowance("high") == 0
 
 
 def test_default_off_models_think_only_when_asked() -> None:
-    host = _host(Catalog.default().get("k2-horizon-7b-q4km").params)
+    host = _host(SMALL["k2-horizon-7b-q4km"].params)
     assert host.reasoning_allowance(None) == 0
     assert host.reasoning_allowance("low") == 2048
 
@@ -400,7 +401,7 @@ def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TextHost, l
     """A host whose server start only records the n_ctx it was started with."""
     path = tmp_path / "model.gguf"
     path.touch()
-    model = InstalledModel(Catalog.default().get("granite-4.2-8b-q4km"), path)
+    model = InstalledModel(SMALL["granite-4.2-8b-q4km"], path)
     host = TextHost(binary_dir=tmp_path, context=8192)
     starts: list[int] = []
 
@@ -513,25 +514,6 @@ def test_external_server_is_never_restarted() -> None:
     host.ensure_context(8192)
     with pytest.raises(ContextLimitError):
         host.ensure_context(8193)
-
-
-def test_server_runs_two_pooled_slots_with_extracted_reasoning(tmp_path: Path,
-                                                              monkeypatch) -> None:
-    path = tmp_path / "model.gguf"
-    path.touch()
-    host = TextHost(binary_dir=tmp_path, context=8192)
-    monkeypatch.setattr(host, "_ensure_binary", Mock(return_value=tmp_path / "llama-server.exe"))
-    monkeypatch.setattr(host, "_wait_for_health", Mock())
-    spawn = Mock(return_value=Mock())
-    monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
-    host.load(InstalledModel(Catalog.default().get("granite-4.2-8b-q4km"), path))
-    host.ensure_context(9000)
-    first, second = (call.args[0] for call in spawn.call_args_list)
-    for cmd, n_ctx in ((first, "8192"), (second, "16384")):
-        assert cmd[cmd.index("-c") + 1] == n_ctx
-        assert cmd[cmd.index("-np") + 1] == "5" and "--kv-unified" in cmd
-        assert cmd[cmd.index("--reasoning-format") + 1] == "deepseek"
-    host.unload()
 
 
 # -- no reasoning leakage ----------------------------------------------------------

@@ -28,7 +28,7 @@ package, so pytest must run from inside `orchestrator/`.
   voice interview, RPG runtime with generated 3D models and animated characters).
   Code in `Assets/Scripts/{Interview,Orchestration,CharacterPreview,Rpg}`.
   Config JSON in `Assets/Data/` (`OrchestratorGame.json` selects pipelines).
-- `orchestrator/` — Python local-model service (llama.cpp, sherpa-onnx, visual
+- `orchestrator/` — Python local-model service (Strata, sherpa-onnx, visual
   workers), REST/WebSocket loopback API used by Unity.
 - `ideas/` — design docs; start at `ideas/model-orchestrator/game_idea/README.md`.
 - `docs/` — implementation status, eligibility audits, setup.

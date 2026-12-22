@@ -21,6 +21,7 @@ from orchestrator.hosts.text import TextHost
 from orchestrator.pipelines import _deployment_fingerprint
 from orchestrator.storage import InstallEstimate
 from orchestrator.store import InstalledModel, ModelStore
+from text_models import SMALL
 
 REVISION = "85a51187d937d87d799be9a10fa30732ee31432c"
 BASE = f"https://huggingface.co/example/Split-GGUF/resolve/{REVISION}"
@@ -100,17 +101,11 @@ def test_descriptor_round_trip_and_shape() -> None:
     assert model.download(FileRole.PART).path.endswith("00002-of-00002.gguf")
 
 
-def test_deployment_fingerprint_covers_downloads_and_keeps_existing_hashes() -> None:
+def test_deployment_fingerprint_covers_downloads() -> None:
     model = _model()
     changed = replace(model, downloads=(*model.downloads[:2],
                                         _file("mmproj-F16.gguf", size_bytes=99)))
     assert _deployment_fingerprint(model) != _deployment_fingerprint(changed)
-    # Single-file descriptors keep their audited fingerprints (no new keys).
-    audit = json.loads((Path(__file__).parents[1] / "orchestrator" /
-                        "pipeline_evidence.json").read_text(encoding="utf-8"))
-    granite = Catalog.default().get("granite-4.2-8b-q4km")
-    assert (_deployment_fingerprint(granite)
-            == audit["models"][granite.id]["descriptor_sha256"])
 
 
 @pytest.mark.parametrize("changes", [
@@ -368,78 +363,13 @@ def test_role_lookup(tmp_path) -> None:
     assert model.role_file("part") == tmp_path / "Q4/Split-Q4-00002-of-00002.gguf"
     without_projector = InstalledModel(_model(downloads=_model().downloads[:2]), tmp_path)
     assert without_projector.role_file("mmproj") is None
-    single = InstalledModel(Catalog.default().get("granite-4.2-8b-q4km"), tmp_path / "w.gguf")
+    single = InstalledModel(SMALL["granite-4.2-8b-q4km"], tmp_path / "w.gguf")
     assert single.role_file("model") == tmp_path / "w.gguf"
     assert single.role_file("mmproj") is None
     archive = InstalledModel(Catalog.default().get("kokoro-en-v0_19"), tmp_path)
     assert archive.role_file("model") is None
     with pytest.raises(ValueError):
         model.role_file("weights")
-
-
-@pytest.mark.parametrize("layout", ["multi", "single", "missing"])
-def test_text_host_passes_the_model_role_file(monkeypatch, tmp_path, layout) -> None:
-    monkeypatch.setattr("orchestrator.hosts.text._download",
-                        Mock(side_effect=AssertionError("downloads are forbidden")))
-    host = TextHost(binary_dir=tmp_path, startup_timeout_s=0)
-    monkeypatch.setattr(host, "_ensure_binary", Mock(return_value=tmp_path / "server.exe"))
-    monkeypatch.setattr(host, "_wait_for_health", Mock())
-    spawn = Mock()
-    monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
-    if layout == "single":
-        expected = tmp_path / "weights.gguf"
-        expected.write_bytes(b"x")
-        model = InstalledModel(Catalog.default().get("granite-4.2-8b-q4km"), expected)
-    else:
-        directory = tmp_path / "split-model"
-        expected = directory / "Q4/Split-Q4-00001-of-00002.gguf"
-        expected.parent.mkdir(parents=True)
-        if layout == "multi":
-            expected.write_bytes(b"x")
-            (directory / "mmproj-F16.gguf").write_bytes(b"p")
-        model = InstalledModel(_model(), directory)
-    if layout == "missing":
-        with pytest.raises(HostError, match="GGUF not found"):
-            host._start_server(model)
-        spawn.assert_not_called()
-        return
-    host._start_server(model)
-    command = spawn.call_args.args[0]
-    assert command[command.index("-m") + 1] == str(expected)
-    if layout == "single":
-        assert "--mmproj" not in command and not host.vision
-        return
-    # A model with a projector loads it on the GPU with the catalog's per-image cap.
-    assert command[command.index("--mmproj") + 1] == str(directory / "mmproj-F16.gguf")
-    assert "--mmproj-offload" in command
-    assert command[command.index("--image-max-tokens") + 1] == "1024"
-
-
-def test_missing_projector_fails_the_load(monkeypatch, tmp_path) -> None:
-    host = TextHost(binary_dir=tmp_path, startup_timeout_s=0, n_gpu_layers=0)
-    monkeypatch.setattr(host, "_ensure_binary", Mock(return_value=tmp_path / "server.exe"))
-    spawn = Mock()
-    monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
-    directory = tmp_path / "split-model"
-    (directory / "Q4").mkdir(parents=True)
-    (directory / "Q4/Split-Q4-00001-of-00002.gguf").write_bytes(b"x")
-    with pytest.raises(HostError, match="vision projector not found"):
-        host._start_server(InstalledModel(_model(), directory))
-    spawn.assert_not_called()
-
-
-def test_cpu_text_model_keeps_its_projector_on_the_cpu(monkeypatch, tmp_path) -> None:
-    host = TextHost(binary_dir=tmp_path, startup_timeout_s=0, n_gpu_layers=0)
-    monkeypatch.setattr(host, "_ensure_binary", Mock(return_value=tmp_path / "server.exe"))
-    monkeypatch.setattr(host, "_wait_for_health", Mock())
-    spawn = Mock()
-    monkeypatch.setattr("orchestrator.hosts.text.subprocess.Popen", spawn)
-    directory = tmp_path / "split-model"
-    (directory / "Q4").mkdir(parents=True)
-    (directory / "Q4/Split-Q4-00001-of-00002.gguf").write_bytes(b"x")
-    (directory / "mmproj-F16.gguf").write_bytes(b"p")
-    host._start_server(InstalledModel(_model(), directory))
-    assert "--no-mmproj-offload" in spawn.call_args.args[0]
 
 
 @pytest.mark.parametrize("changes, message", [
@@ -457,4 +387,4 @@ def test_vision_property_follows_the_projector() -> None:
     assert _model().vision
     assert not _model(downloads=(_file("Q4/Split-Q4-00001-of-00002.gguf"),)).vision
     assert Catalog.default().get("qwen4-35b-a3b-ud-q4kxl").vision
-    assert not Catalog.default().get("granite-4.2-8b-q4km").vision
+    assert not SMALL["granite-4.2-8b-q4km"].vision

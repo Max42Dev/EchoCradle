@@ -17,6 +17,24 @@
                 407689742,
                 391443627
             ]
+        },
+        {
+            "id": "strata",
+            "version": "0.1.89",
+            "variant": "win-cuda13-x64",
+            "executable": "strata.exe",
+            "archives": [
+                "https://github.com/Niko1221/Strata/releases/download/v0.2.37/strata-q4-lite-0.1.89-windows-x86_64-cuda-cuda13.tar.gz",
+                "https://github.com/Niko1221/Strata/releases/download/v0.2.38/strata-control-0.1.90-windows-x86_64.zip"
+            ],
+            "archive_sha256": [
+                "2999584688b54ecb7e81c8f01ee14d7dff57bb29b8242387721cb6ae6c0976cf",
+                "c0f413bd9fbdcb667bf7b19e3c4a9fdba8c4b8e616a0cee4444f024c6a8958cc"
+            ],
+            "archive_size_bytes": [
+                561983608,
+                64075830
+            ]
         }
     ]
 }

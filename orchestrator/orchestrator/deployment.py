@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import tarfile
 import threading
 import zipfile
 from concurrent.futures import CancelledError
@@ -112,7 +113,8 @@ class RuntimeAssets:
                                      total_download if total_download is not None else 0))
 
             for index, url in enumerate(runtime.archives):
-                archive = install.staging / f"archive-{index}.zip"
+                tarred = url.endswith(".tar.gz")
+                archive = install.staging / f"archive-{index}{'.tar.gz' if tarred else '.zip'}"
                 expected = {}
                 if runtime.archive_sha256 and runtime.archive_sha256[index] is not None:
                     expected["expected_sha256"] = runtime.archive_sha256[index]
@@ -121,6 +123,15 @@ class RuntimeAssets:
                 self.store._fetch_file(url, archive, asset_id, progress, **expected)
                 completed += archive.stat().st_size
                 report(AssetProgress("installing"))
+                if tarred:
+                    with tarfile.open(archive) as packed:
+                        for member in packed:
+                            if cancel.is_set():
+                                raise CancelledError()
+                            # The filter refuses links and paths that leave the target.
+                            packed.extract(member, payload, filter="data")
+                    archive.unlink()
+                    continue
                 with zipfile.ZipFile(archive) as zipped:
                     for info in zipped.infolist():
                         if cancel.is_set():

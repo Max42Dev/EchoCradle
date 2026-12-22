@@ -75,7 +75,7 @@ in both directions. No cloud inference or cloud fallback.
   `delivery_mode` were removed outright. Actual `JobSpec` fields
   differ from section 4's proposed request; see the usage document.
 - Three serialized worker lanes (text, TTS, STT) keep blocking host work off the
-  HTTP event loop. Text owns a llama.cpp subprocess; speech uses sherpa-onnx in
+  HTTP event loop. Text owns a Strata subprocess; speech uses sherpa-onnx in
   service threads. **A native speech crash can kill the whole service process**;
   lanes are not supervised host-process isolation.
 - PCM is uploaded/downloaded as bounded **REST artifacts in memory**. There is
@@ -205,8 +205,8 @@ image_to_3d, animation`). Loading runs no inference and never evicts; a model th
 free memory is skipped (`preloads.<kind>.state = "skipped"`) and loads on demand.
 Models other than the interactive ones (LLM, TTS, STT) wait until no job has been
 queued or running for 5 s, so they never compete for the disk with a model a job
-waits for. A llama-server start fails only after 180 s without progress (memory or
-page faults unchanged), not after a fixed time: a cold model takes minutes.
+waits for. Strata reads the whole text model from disk at every start (~200 s for Qwen4
+on the 125 MB/s disk of the test machine); a start fails after 600 s.
 `GET /v1/capabilities` returns `startup.timeline` (milestones, seconds since the
 service started) and `startup.preload` (per-model state and stage times); Unity logs
 both as `TIMING` lines in Player.log.
@@ -314,7 +314,7 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
 * Diagnostics: with `ECHOCRADLE_SERVICE_LOG` set (trusted launcher environment)
   the service log records every admission (priority, role, evicted models) and
   each wait reason of an interactive job; `ECHOCRADLE_TEXT_DEBUG_DIR` appends the
-  llama-server log of every start.
+  text server (Strata) log of every start.
 * Admission evicts idle models outside the protected set that hold the short
   resource (a VRAM shortage never unloads CPU-only STT/TTS): idle visual
   workers first, then interactive models, models queued work needs last; among

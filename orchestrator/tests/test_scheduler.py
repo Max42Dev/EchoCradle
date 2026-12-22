@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from orchestrator.admission import RuntimeAdmission
-from orchestrator.scheduler import Scheduler
+from orchestrator.scheduler import INTERACTIVE_ROLES, Scheduler
 from orchestrator.storage import ManagedStorage
 from test_resolution import config, hardware, pipeline
 
@@ -52,7 +52,7 @@ class Rig:
         self.storage = ManagedStorage(tmp_path, min_free_gib=0)
         self.admission = RuntimeAdmission(
             resolved, self.storage, self.hosts, self.snapshot,
-            lambda role: self.hosts[role].load())
+            lambda role: self.hosts[role].load(), retain=INTERACTIVE_ROLES)
         self.clock = [1000.0]
         self.running: dict[str, object] = {}
         self.failed: dict[str, BaseException] = {}
@@ -620,18 +620,28 @@ def test_a_model_never_loads_ahead_by_eviction_or_beside_too_little_memory(rig):
 
 
 def test_blocking_work_loads_ahead_in_place_of_an_idle_model_nobody_needs(rig):
-    r = rig({"agentic": 5, "image": 3, "image_to_3d": 9, "animation": 4}, total=15,
-            resident={"agentic": 5, "image": 3, "image_to_3d": 5})
+    r = rig({"object_3d": 5, "image": 3, "image_to_3d": 9}, total=15,
+            resident={"object_3d": 5, "image": 3})
+    r.submit("chest", "object_3d")
+    r.finish("chest")
+    r.submit("picture", "image")
+    r.submit("mesh", "image_to_3d", deps=("picture",))
+    assert r.admission.evictions == ["object_3d"] and r.warmed == ["image_to_3d"]
+    r.finish("picture")
+    assert r.started()[-1] == "mesh" and r.hosts["image_to_3d"].loads == 1
+
+
+def test_loading_ahead_never_evicts_the_llm(rig):
+    # Exp. 0124: 3D loading ahead threw out a text model that takes five minutes to reload.
+    r = rig({"agentic": 5, "image": 3, "object_3d": 9}, total=15,
+            resident={"agentic": 5, "image": 3})
     r.submit("campaign", "agentic")
     r.finish("campaign")
     r.submit("picture", "image")
-    r.submit("mesh", "image_to_3d", deps=("picture",))
-    r.submit("moves", "animation", deps=("mesh",))
-    assert r.admission.evictions == ["agentic"] and r.warmed == ["image_to_3d"]
-    r.finish("picture")
-    assert r.started()[-1] == "mesh" and r.hosts["image_to_3d"].loads == 1
-    # The LLM is due back only after the preparation: loading ahead goes on.
-    assert r.warmed == ["image_to_3d", "animation"]
+    r.submit("chest", "object_3d", deps=("picture",))
+    assert r.warmed == [] and r.admission.evictions == []
+    r.finish("picture")  # Now the idle picture model makes the room.
+    assert r.started()[-1] == "chest" and r.admission.evictions == ["image"]
 
 
 def test_loading_ahead_never_evicts_a_model_queued_work_needs(rig):

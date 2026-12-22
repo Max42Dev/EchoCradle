@@ -18,7 +18,8 @@ Git sources are fetched into ``<root>/src`` at ``<key>_upstream_revision``. Wher
 Linux-only builds: FlashAttention, DISO), it is committed on top with a fixed
 identity and date, so the result is the pinned ``<key>_revision``; otherwise the
 upstream commit is the revision. sand3d (Dust's Blender library) is installed into
-``<root>/sand3d-lib``. Model weights are not handled here: they stay in ``--models``.
+``<root>/sand3d-lib``; the llama.cpp build that runs Dust comes from ``runtimes.json`` into
+``--models``. Model weights are not handled here: they stay in ``--models``.
 Rerunning is cheap: finished steps are kept, the lock is re-synced exactly.
 """
 from __future__ import annotations
@@ -30,10 +31,15 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
+from .deployment import RuntimeAssets
+from .errors import OrchestratorError
 from .paths import app_dir
+from .runtimes import RuntimeCatalog
+from .store import ModelStore
 
 ENVIRONMENT = Path(__file__).with_name("visual_workers") / "environment"
 PATCHES = ENVIRONMENT / "patches"
@@ -188,6 +194,18 @@ def sand3d(uv: str, root: Path, revision: str) -> Path:
     return target
 
 
+def dust_runtime(models: Path) -> Path:
+    """The pinned llama.cpp build that runs the Dust model."""
+    runtimes = RuntimeCatalog.default()
+    with ModelStore(models) as store:
+        assets = RuntimeAssets(store, runtimes)
+        identity = assets.identity(runtimes.get("llama.cpp"))
+        if not assets.ready(identity):
+            print("[setup] download llama.cpp", flush=True)
+            assets.ensure(identity, threading.Event(), lambda progress: None)
+        return assets.path(runtimes.get("llama.cpp"))
+
+
 def main(argv: list[str] | None = None) -> int:
     home = app_dir(create=False)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -214,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         for name in RIG_LINKS:
             link_folder(rig / name, models / RIG_WEIGHTS / name)
         sand3d(uv, root, template["sand3d_revision"])
+        dust_runtime(models)
         deployment = render_deployment(template, {
             "workers": str(root), "models": str(models), "blender": str(blender),
             "blender_addons": str(blender_addons(blender))})
@@ -222,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         staged.write_text(json.dumps(deployment, indent=4) + "\n", encoding="utf-8")
         staged.replace(args.output)
         print(f"[setup] wrote {args.output}", flush=True)
-    except (SetupError, OSError, KeyError, json.JSONDecodeError) as exc:
+    except (SetupError, OrchestratorError, OSError, KeyError, json.JSONDecodeError) as exc:
         print(f"[setup] failed: {exc}", file=sys.stderr)
         return 1
     return 0

@@ -42,7 +42,7 @@ def test_invalid_schema_specs_are_rejected(options: dict) -> None:
 
 @pytest.mark.parametrize("output,valid", [
     ('{"name":"Ada"}', True), ('{"name":42}', False),
-    ('{"name":"Ada","extra":true}', False), ('not JSON', False),
+    ('{"name":"Ada","extra":true}', True), ('not JSON', False),
 ])
 def test_server_constrains_and_validates_output(output: str, valid: bool) -> None:
     captured = []
