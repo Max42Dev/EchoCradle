@@ -105,6 +105,18 @@ namespace EchoCradle.Tests
         }
 
         [Test]
+        public void Pictures_AskForTheStandingPose_OnlyForCharactersThatAreRigged()
+        {
+            var npc = new CharacterRecord { Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith" };
+            var beast = new CharacterRecord { Kind = EntityKind.Monster, IsHostile = true, Name = "Eel", Body = BodyShape.Creature };
+            string Pose(AppearanceRequest request) =>
+                (string)OrchestratorSceneAssetGenerator.PictureSpec(new SceneAssetJob(request, 7u, 1))["pose"];
+            Assert.That(Pose(SceneAppearance.ForCharacter(npc, Campaign())), Is.EqualTo("standing"));
+            Assert.That(Pose(SceneAppearance.ForCharacter(beast, Campaign())), Is.Null);
+            Assert.That(Pose(SceneAppearance.ForProp(new PropRecord { Label = "Anvil" }, Campaign())), Is.Null);
+        }
+
+        [Test]
         public void RegionPlan_CoversEveryVisibleEntity_DedupesIdenticalAppearances()
         {
             var repo = new WorldRepository();
@@ -362,7 +374,7 @@ namespace EchoCradle.Tests
             Assert.That(new[] { creatureNpc, creatureMonster }.All(r => r.Kind == AppearanceKind.Creature));
             Assert.That(creatureMonster.Prompt, Does.Contain("creature").And.Not.Contain("standing"));
             Assert.That(creatureMonster.NegativePrompt, Does.Contain("humanoid"));
-            Assert.That(humanMonster.Prompt, Does.Contain("full body character, standing"));
+            Assert.That(humanMonster.Prompt, Does.EndWith(SceneAppearance.CharacterSuffix));
             Assert.That(creatureMonster.Key, Is.Not.EqualTo(SceneAppearance.ForCharacter(
                 Make(EntityKind.Monster, BodyShape.Humanoid, "rust serpent"), Campaign()).Key), "the body shape is part of the key");
 

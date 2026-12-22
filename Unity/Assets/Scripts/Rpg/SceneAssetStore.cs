@@ -159,6 +159,26 @@ namespace EchoCradle.Rpg
             return sha;
         }
 
+        /// <summary>Automated play-tests: gives <paramref name="request"/> the stored model(s) of another appearance.</summary>
+        public bool Reuse(string sourceKey, AppearanceRequest request)
+        {
+            lock (_sync)
+            {
+                if (!_entries.TryGetValue(sourceKey ?? "", out SceneAssetIndexEntry source) ||
+                    source.Status != SceneAssetIndexEntry.StatusReady)
+                    return false;
+                SceneAssetIndexEntry row = Copy(source);
+                row.Key = request.Key;
+                row.Kind = request.Kind.ToString();
+                row.Prompt = request.Prompt;
+                row.NegativePrompt = request.NegativePrompt;
+                row.Seed = request.Seed;
+                _entries[row.Key] = row;
+                WriteIndexLocked();
+                return true;
+            }
+        }
+
         /// <summary>Records a failed attempt; returns the persisted attempt count.</summary>
         public int RecordFailure(AppearanceRequest request, string error)
         {

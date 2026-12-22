@@ -520,11 +520,12 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
-        /// --scene-asset-smoke-quick (about 10 min, needs a loaded save with a travelled exit):
-        /// is the language model loaded during play? No background preparation; chat, then
-        /// travel to an already prepared neighbour with exactly one model dropped, so the
-        /// loading screen generates one model (may evict the LLM) and wakes the LLM before
-        /// play resumes; then chat again. Both replies should come within seconds.
+        /// --scene-asset-smoke-quick (about 10 min): is the language model loaded during play?
+        /// No background preparation; chat, then travel to a neighbour with exactly one model
+        /// missing, so the loading screen generates one model (may evict the LLM) and wakes the
+        /// LLM before play resumes; then chat again. Both replies should come within seconds.
+        /// A loaded save travels to a prepared neighbour; a new game first writes one and shows
+        /// it with this region's models (all but one).
         /// </summary>
         private IEnumerator QuickRun(JObject report, JArray steps)
         {
@@ -563,8 +564,30 @@ namespace EchoCradle.Rpg
                                                                           e.TargetRegionId != repo.CurrentRegion.Id);
             if (exit == null)
             {
-                steps.Add(new JObject { ["step"] = "travel", ["ok"] = false, ["error"] = "no exit to an existing region" });
-                yield break;
+                exit = repo.CurrentRegion.Exits.FirstOrDefault(e => !e.IsLocked && string.IsNullOrEmpty(e.TargetRegionId));
+                if (exit == null)
+                {
+                    steps.Add(new JObject { ["step"] = "travel", ["ok"] = false, ["error"] = "no unlocked exit" });
+                    yield break;
+                }
+                float authorStarted = Time.realtimeSinceStartup;
+                Task<RegionRecord> author = _game.AuthorFrontierForTestAsync(exit);
+                while (!author.IsCompleted) yield return null;
+                steps.Add(new JObject
+                {
+                    ["step"] = "neighbour_written", ["ok"] = !author.IsFaulted && !author.IsCanceled,
+                    ["seconds"] = Math.Round(Time.realtimeSinceStartup - authorStarted, 1),
+                    ["error"] = author.Exception?.GetBaseException().Message
+                });
+                if (author.IsFaulted || author.IsCanceled) yield break;
+                List<AppearanceRequest> stock = RegionAppearancePlan.Build(repo, repo.CurrentRegion.Id).Unique.ToList();
+                foreach (AppearanceRequest request in RegionAppearancePlan.Build(repo, exit.TargetRegionId).Unique)
+                {
+                    if (stock.Any(s => s.Key == request.Key)) continue; // The player, or the same thing here.
+                    AppearanceRequest source = stock.FirstOrDefault(s => s.Kind == request.Kind) ??
+                                               stock.First(s => s.Kind == AppearanceKind.Object);
+                    _game.SceneAssets.ReuseForTest(source.Key, request);
+                }
             }
             AppearanceRequest dropped = RegionAppearancePlan.Build(repo, exit.TargetRegionId).Unique
                 .FirstOrDefault(r => r.Kind == AppearanceKind.Object);

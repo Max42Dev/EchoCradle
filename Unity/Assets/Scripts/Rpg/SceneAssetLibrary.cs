@@ -217,6 +217,9 @@ namespace EchoCradle.Rpg
         /// <summary>Automated play-tests: drop one stored appearance so it is generated again.</summary>
         public void ForgetForTest(string key) => _store?.Forget(key);
 
+        /// <summary>Automated play-tests: show an appearance with the stored model of another one.</summary>
+        public bool ReuseForTest(string sourceKey, AppearanceRequest request) => _store != null && _store.Reuse(sourceKey, request);
+
         /// <summary>True when every appearance of the plan is stored and decoded.</summary>
         public bool IsReady(RegionAppearancePlan plan)
         {

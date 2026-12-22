@@ -44,7 +44,7 @@ namespace EchoCradle.Rpg
     public static class SceneAppearance
     {
         /// <summary>Bump when the prompt template changes; old assets then stop matching.</summary>
-        public const string RecipeVersion = "scene-appearance/v1";
+        public const string RecipeVersion = "scene-appearance/v2";
 
         public const string ObjectSuffix =
             "single object, centered, plain white background, three-quarter view, game asset";
@@ -54,8 +54,10 @@ namespace EchoCradle.Rpg
         public const string ExitSuffix =
             "single structure, centered, plain white background, front view, game asset";
 
+        /// <summary>Free arms and legs and no stand: such a figure can be rigged (see the image job's pose).</summary>
         public const string CharacterSuffix =
-            "full body character, standing, front view, plain white background";
+            "full body fantasy game character, wearing detailed clothes, trousers and boots, standing, legs apart, " +
+            "empty hands, front view, plain white background";
 
         public const string CreatureSuffix =
             "single creature, full body, centered, plain white background, three-quarter view, game asset";
@@ -67,7 +69,9 @@ namespace EchoCradle.Rpg
             "text, watermark, logo, multiple objects, cropped, cut off, people, scenery, landscape, busy background";
 
         public const string CharacterNegative =
-            "text, watermark, logo, multiple people, cropped, cut off, scenery, landscape, busy background";
+            "pedestal, base, stand, platform, weapon, staff, frame, wreath, long robe, skirt, character sheet, " +
+            "multiple people, multiple views, modern clothes, jeans, nude, bare skin, grass, ground, text, watermark, " +
+            "logo, cropped, cut off, scenery, landscape, busy background";
 
         private const int MaxNameChars = 60;
         private const int MaxDetailChars = 140;

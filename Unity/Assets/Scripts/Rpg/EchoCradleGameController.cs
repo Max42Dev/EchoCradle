@@ -1493,6 +1493,10 @@ namespace EchoCradle.Rpg
         /// <summary>"End Talk": the conversation is over (also used by automated play-tests).</summary>
         public void EndConversation() => _activeNpcConversationId = "";
 
+        /// <summary>Automated play-tests: write the region behind a frontier exit without travelling there.</summary>
+        public Task<RegionRecord> AuthorFrontierForTestAsync(RegionExit exit) =>
+            _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, token: _appCts.Token, aheadOfTime: true);
+
         /// <summary>Automated play-tests: travel through an exit through the normal path.</summary>
         public Task TravelThroughExitForTestAsync(string exitId)
         {

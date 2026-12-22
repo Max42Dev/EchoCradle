@@ -22,6 +22,12 @@ namespace EchoCradle.Rpg
     {
         private readonly OrchestratorClient _client;
 
+        /// <summary>
+        /// World texts may use their whole allowance (2048 tokens of thinking plus up to 1536 of
+        /// JSON), which takes about 210 s at the 17 tokens/s Qwen4 reaches on an L4.
+        /// </summary>
+        private const int AuthoringDeadlineMs = 5 * 60 * 1000;
+
         public WorldGenerationCoordinator(OrchestratorClient client)
         {
             _client = client;
@@ -223,7 +229,7 @@ namespace EchoCradle.Rpg
                     };
 
                     JObject data = await _client.StructuredJsonAsync(
-                        messages, schema, maxTokens: 1024, temperature: attempt == 1 ? 0.65f : 0.45f, deadlineMs: GameplayAgentService.LlmDeadlineMs, cancellationToken: token,
+                        messages, schema, maxTokens: 1024, temperature: attempt == 1 ? 0.65f : 0.45f, deadlineMs: AuthoringDeadlineMs, cancellationToken: token,
                         priority: OrchestratorPriority.Blocking)
                         .ConfigureAwait(false);
                     return ParseCampaignFoundationJson(data, worldTheme, seed);
@@ -542,7 +548,7 @@ namespace EchoCradle.Rpg
                     };
 
                     return await _client.StructuredJsonAsync(
-                        messages, schema, maxTokens: 1536, temperature: attempt == 1 ? 0.7f : 0.45f, deadlineMs: GameplayAgentService.LlmDeadlineMs, cancellationToken: token,
+                        messages, schema, maxTokens: 1536, temperature: attempt == 1 ? 0.7f : 0.45f, deadlineMs: AuthoringDeadlineMs, cancellationToken: token,
                         priority: priority)
                         .ConfigureAwait(false);
                 }

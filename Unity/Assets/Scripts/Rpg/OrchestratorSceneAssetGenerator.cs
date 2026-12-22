@@ -58,6 +58,18 @@ namespace EchoCradle.Rpg
             public bool PictureFetched, MeshFetched, Finished;
         }
 
+        /// <summary>A character's picture shows one whole person with free arms and legs, so its model can be rigged.</summary>
+        public static JObject PictureSpec(SceneAssetJob job)
+        {
+            var spec = new JObject
+            {
+                ["text"] = job.Request.Prompt, ["negative_prompt"] = job.Request.NegativePrompt,
+                ["seed"] = job.Seed, ["deadline_ms"] = ImageDeadlineMs
+            };
+            if (job.Request.Kind == AppearanceKind.Character) spec["pose"] = "standing";
+            return spec;
+        }
+
         public async Task GenerateAsync(IReadOnlyList<SceneAssetJob> jobs, Func<SceneAssetOutcome, Task<bool>> onOutcome,
             Action<SceneGraphProgress> onProgress, Func<double> clock, CancellationToken token)
         {
@@ -108,11 +120,7 @@ namespace EchoCradle.Rpg
                     }
                     item.ImageRef = "asset" + i + "-picture";
                     item.MeshRef = "asset" + i + "-mesh";
-                    graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, new JObject
-                    {
-                        ["text"] = job.Request.Prompt, ["negative_prompt"] = job.Request.NegativePrompt,
-                        ["seed"] = job.Seed, ["deadline_ms"] = ImageDeadlineMs
-                    }));
+                    graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, PictureSpec(job)));
                     graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", priority, new JObject
                     {
                         ["seed"] = job.Seed, ["deadline_ms"] = MeshDeadlineMs,
