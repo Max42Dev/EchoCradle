@@ -33,6 +33,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from . import prompts
 from .visual import ResidentWorker, Stop, VisualError, _WindowsJob, _start_resident, _stop
 from .visual_workers import dust_program
 
@@ -43,9 +44,9 @@ SLOT_CONTEXT = 8192
 #: Answer cap per program (what a slot leaves after the prompt).
 MAX_TOKENS = 5632
 #: The model card's request: a system line, a JSON header, then the picture.
-SYSTEM = "You are a Sandflow 3D model."
-HEADER = json.dumps({"task": "generate", "lang": "sand3d", "version": "1.x.x", "form": "parts",
-                     "joints": False}, separators=(",", ":"))
+_REQUEST = prompts.load("object_3d")
+SYSTEM: str = _REQUEST["system"]
+HEADER = json.dumps(_REQUEST["header"], separators=(",", ":"))
 
 
 class DustError(VisualError):

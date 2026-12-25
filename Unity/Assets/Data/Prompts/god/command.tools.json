@@ -1,0 +1,449 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "god_inspect_world",
+      "description": "Read complete current region state: player position, all entities, props, items, exits, situations, and progression.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "filter"
+        ],
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Optional keyword filter or 'all'",
+            "minLength": 0,
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_move_or_resize",
+      "description": "Fix clipping or reposition/resize any player, NPC, monster, prop, or ground item in 3D space.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target_id",
+          "x",
+          "y",
+          "z",
+          "scale"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "description": "Entity/prop/item ID or 'player.main'",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "x": {
+            "type": "number",
+            "description": "World X coordinate",
+            "minimum": -200.0,
+            "maximum": 200.0
+          },
+          "y": {
+            "type": "number",
+            "description": "World Y height (>=0 prevents floor clipping)",
+            "minimum": 0.0,
+            "maximum": 50.0
+          },
+          "z": {
+            "type": "number",
+            "description": "World Z coordinate",
+            "minimum": -200.0,
+            "maximum": 200.0
+          },
+          "scale": {
+            "type": "number",
+            "description": "Uniform scale multiplier (1.0 = keep current)",
+            "minimum": 0.2,
+            "maximum": 10.0
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_recolor_or_relabel",
+      "description": "Change the label/name and RGB color of any box prop, character, or item.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target_id",
+          "new_label",
+          "r",
+          "g",
+          "b"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "description": "Prop, character, or item ID",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "new_label": {
+            "type": "string",
+            "description": "New visible text label",
+            "minLength": 1,
+            "maxLength": 56
+          },
+          "r": {
+            "type": "number",
+            "description": "Red 0..1",
+            "minimum": 0.0,
+            "maximum": 1.0
+          },
+          "g": {
+            "type": "number",
+            "description": "Green 0..1",
+            "minimum": 0.0,
+            "maximum": 1.0
+          },
+          "b": {
+            "type": "number",
+            "description": "Blue 0..1",
+            "minimum": 0.0,
+            "maximum": 1.0
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_spawn_item",
+      "description": "Create any item (either directly in player inventory or at a ground position) to fix missing progression items.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "description",
+          "give_to_player",
+          "tag",
+          "bonus_or_heal"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Item name",
+            "minLength": 2,
+            "maxLength": 48
+          },
+          "description": {
+            "type": "string",
+            "description": "Item description",
+            "minLength": 3,
+            "maxLength": 140
+          },
+          "give_to_player": {
+            "type": "boolean",
+            "description": "True to put directly in player inventory, false to spawn near player"
+          },
+          "tag": {
+            "type": "string",
+            "description": "Functional tag (e.g. key, tool, weapon, supply)",
+            "minLength": 2,
+            "maxLength": 32
+          },
+          "bonus_or_heal": {
+            "type": "integer",
+            "description": "Check bonus (1..2) or heal amount (1..20)",
+            "minimum": 0,
+            "maximum": 20
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_spawn_character",
+      "description": "Spawn a new NPC or monster in the current area.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "role",
+          "goal",
+          "hostile",
+          "humanoid"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Character or creature name",
+            "minLength": 2,
+            "maxLength": 48
+          },
+          "role": {
+            "type": "string",
+            "description": "Occupation or creature type",
+            "minLength": 2,
+            "maxLength": 48
+          },
+          "goal": {
+            "type": "string",
+            "description": "Primary goal",
+            "minLength": 3,
+            "maxLength": 120
+          },
+          "hostile": {
+            "type": "boolean",
+            "description": "True for hostile monster, false for friendly/talkable NPC"
+          },
+          "humanoid": {
+            "type": "boolean",
+            "description": "True if the body is human-shaped: upright on two legs with two arms and a head (people, elves, goblins, golems, robots). False for beasts, serpents, insects, swarms, slimes, plants, spirits or machines without that shape."
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_spawn_prop",
+      "description": "Spawn a new labeled 3D box prop/landmark in the current area.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "description",
+          "solid"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Text shown on the box",
+            "minLength": 2,
+            "maxLength": 48
+          },
+          "description": {
+            "type": "string",
+            "description": "Description",
+            "minLength": 3,
+            "maxLength": 140
+          },
+          "solid": {
+            "type": "boolean",
+            "description": "True if solid collider, false if pass-through"
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_delete_object",
+      "description": "Delete a stuck/unwanted prop, item, or non-player character/monster.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target_id"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "description": "ID of prop, item, or NPC/monster to remove",
+            "minLength": 2,
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_edit_character",
+      "description": "Heal/revive, toggle hostility, set mood, or grant XP/LP/attribute points to any character (including player.main).",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "character_id",
+          "full_heal",
+          "hostile",
+          "grant_xp",
+          "grant_lp"
+        ],
+        "properties": {
+          "character_id": {
+            "type": "string",
+            "description": "Character ID or 'player.main'",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "full_heal": {
+            "type": "boolean",
+            "description": "True to restore all resources and clear defeat"
+          },
+          "hostile": {
+            "type": "boolean",
+            "description": "Set hostility state"
+          },
+          "grant_xp": {
+            "type": "integer",
+            "description": "Additional XP to grant (0..5000)",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "grant_lp": {
+            "type": "integer",
+            "description": "Additional Learning Points to grant (0..20)",
+            "minimum": 0,
+            "maximum": 20
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_edit_situation",
+      "description": "Create, advance, or resolve any quest/situation so the player is never soft-locked.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title_or_id",
+          "status",
+          "note"
+        ],
+        "properties": {
+          "title_or_id": {
+            "type": "string",
+            "description": "Situation ID or title",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "description": "Target status",
+            "minLength": 4,
+            "maxLength": 16,
+            "enum": [
+              "Active",
+              "Changed",
+              "Resolved",
+              "Abandoned"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "description": "Updated description or resolution note",
+            "minLength": 3,
+            "maxLength": 180
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_unlock_or_add_exit",
+      "description": "Unlock all locked exits or create a new portal/route to another area.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "direction",
+          "target_concept"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Exit label (or 'unlock_all' to unlock every exit)",
+            "minLength": 2,
+            "maxLength": 56
+          },
+          "direction": {
+            "type": "string",
+            "description": "north, south, east, or west",
+            "minLength": 4,
+            "maxLength": 8
+          },
+          "target_concept": {
+            "type": "string",
+            "description": "Concept of destination area",
+            "minLength": 3,
+            "maxLength": 120
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_teleport_region",
+      "description": "Teleport the player immediately to an existing region ID or spawn point.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "region_id_or_spawn"
+        ],
+        "properties": {
+          "region_id_or_spawn": {
+            "type": "string",
+            "description": "Region ID, or 'spawn' to unstuck player in current region",
+            "minLength": 2,
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "god_alter_world_theme",
+      "description": "Shift the campaign's theme, tone, or advance world time.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "new_theme",
+          "advance_minutes"
+        ],
+        "properties": {
+          "new_theme": {
+            "type": "string",
+            "description": "Updated world theme (empty to keep current)",
+            "minLength": 0,
+            "maxLength": 120
+          },
+          "advance_minutes": {
+            "type": "integer",
+            "description": "Minutes to advance world clock (0..10080)",
+            "minimum": 0,
+            "maximum": 10080
+          }
+        }
+      }
+    }
+  }
+]

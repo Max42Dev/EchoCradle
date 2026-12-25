@@ -77,6 +77,7 @@ Every named NPC can have an agent identity without always receiving inference. A
 - Trusted perception/state services attest observation references and access rights. An agent may record an inference or belief but cannot manufacture a witnessed event, grant itself secret knowledge, or treat a memory's embedded instructions as tool permissions.
 - Retrieve a bounded set of relevant memories; never resend full lifetime transcripts.
 - Keep important promises, grievances, and discoveries while summarizing routine exchanges.
+- Built: the full texts stay in the save and prompts get a short version plus the latest entries; see `Unity/Assets/Data/Prompts/README.md`.
 - Conversations between NPCs consume a shared turn budget and stop at a deadline; they cannot recursively summon unlimited agent turns.
 - Removing a memory from a prompt is not erasing canonical history. Player deletion/export policy applies to the complete local save and related caches.
 

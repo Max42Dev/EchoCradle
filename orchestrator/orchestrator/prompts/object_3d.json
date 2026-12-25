@@ -1,0 +1,5 @@
+{
+  "note": "The request format Dust was trained on (its model card). Other wording makes worse objects.",
+  "system": "You are a Sandflow 3D model.",
+  "header": {"task": "generate", "lang": "sand3d", "version": "1.x.x", "form": "parts", "joints": false}
+}

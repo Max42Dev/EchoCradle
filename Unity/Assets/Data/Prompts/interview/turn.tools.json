@@ -1,0 +1,27 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "config_set",
+      "description": "Record a confirmed player preference. A correction replaces the previous value. Never invent values. Returns recorded values and missing required fields.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "description": "The configured player preference field to record.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The value supplied or confirmed by the player.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]

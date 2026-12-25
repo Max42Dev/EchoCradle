@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Orchestration;
+using EchoCradle.Prompts;
 using EchoCradle.Rpg;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -50,7 +51,7 @@ namespace EchoCradle.Tests
         {
             var repo = new WorldRepository();
             repo.InitializeNew(new CampaignData { SaveId = "s", Seed = 5u, WorldTheme = "Fen" },
-                WorldGenerationCoordinator.ParseCampaignFoundationJson(new JObject(), "Fen", 5u).manifest, "");
+                WorldGenerationCoordinator.ParseCampaignFoundationJson(new JObject(), "Fen", 5u).Manifest, "");
             current = new RegionRecord { Id = "region.a", Name = "A" };
             repo.Regions["region.a"] = current;
             repo.Regions["region.b"] = new RegionRecord { Id = "region.b", Name = "B" };
@@ -94,7 +95,7 @@ namespace EchoCradle.Tests
             int visibleSituations = repo.DiscoveredSituations().Count;
 
             RegionRecord ahead = await architect.GenerateFrontierRegionAsync(repo, frontier, null, CancellationToken.None,
-                OrchestratorPriority.Background, aheadOfTime: true, sourceRegion: start);
+                OrchestratorPriority.Background, sourceRegion: start);
 
             // Stored exactly like a travelled-to region: linked, saved, back exit to the source.
             Assert.That(frontier.TargetRegionId, Is.EqualTo(ahead.Id));
@@ -115,9 +116,16 @@ namespace EchoCradle.Tests
             Assert.That(repo.IsRegionDiscovered(ahead.Id), Is.False);
             Assert.That(repo.DiscoveredRegions().Select(r => r.Id), Does.Not.Contain(ahead.Id));
             Assert.That(repo.DiscoveredSituations().Count, Is.EqualTo(visibleSituations));
-            JObject narrator = repo.BuildRevealableNarratorView();
-            foreach (SituationRecord sit in repo.Situations.Values.Where(s => s.RegionId == ahead.Id))
-                Assert.That(narrator["situations"].ToString(), Does.Not.Contain(sit.Title));
+            PromptValues narrator = new GameStore(repo).Values(PromptAudience.PlayerFacing);
+            PromptValues author = new GameStore(repo).Values(PromptAudience.Author);
+            Assert.That(author.TryGet("story.hidden", out string hidden) && hidden.Contains(ahead.Name), "The director knows it.");
+            foreach (string name in narrator.Names)
+            {
+                narrator.TryGet(name, out string value);
+                Assert.That(value, Does.Not.Contain(ahead.Name), name);
+                foreach (SituationRecord sit in repo.Situations.Values.Where(s => s.RegionId == ahead.Id))
+                    Assert.That(value, Does.Not.Contain(sit.Title), name);
+            }
             var god = new GodModeAgentService(null, architect);
             JObject inspect = god.ExecuteGodTool(repo, "god_inspect_world", new JObject(), new List<string>());
             Assert.That(inspect["regionsAvailable"].Values<string>(), Does.Not.Contain(ahead.Id));

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using EchoCradle.Orchestration;
+using EchoCradle.Prompts;
 using EchoCradle.Rpg;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -131,12 +132,17 @@ namespace EchoCradle.Tests
 
             // Hidden non-revealable events must NOT leak to player narrator view or NPC views!
             sciMed.RecordEvent("director.secret", "SECRET_FACTION_AMBUSH_PLAN", "director", "", revealableToPlayer: false, explicitWitnesses: Array.Empty<string>());
-            JObject narratorView = sciMed.BuildRevealableNarratorView();
-            Assert.That(narratorView.ToString(), Does.Not.Contain("SECRET_FACTION_AMBUSH_PLAN"));
-
+            sciMed.Story.Hidden = "SECRET_TRUE_VILLAIN";
             CharacterRecord anyNpc = sciMed.Characters.Values.First(c => c.Kind == EntityKind.Npc);
-            JObject npcView = sciMed.BuildCharacterAuthorizedView(anyNpc.Id);
-            Assert.That(npcView.ToString(), Does.Not.Contain("SECRET_FACTION_AMBUSH_PLAN"));
+            PromptValues playerFacing = new GameStore(sciMed).Values(PromptAudience.PlayerFacing, anyNpc.Id);
+            Assert.That(playerFacing.Names, Has.None.EqualTo("story.hidden"));
+            foreach (string name in playerFacing.Names)
+            {
+                playerFacing.TryGet(name, out string value);
+                Assert.That(value, Does.Not.Contain("SECRET_"), name);
+            }
+            new GameStore(sciMed).Values(PromptAudience.Author).TryGet("story.hidden", out string hidden);
+            Assert.That(hidden, Does.Contain("SECRET_FACTION_AMBUSH_PLAN").And.Contain("SECRET_TRUE_VILLAIN"));
 
             // Generate frontier area & travel
             RegionExit exit = sciMed.CurrentRegion.Exits.First(e => string.IsNullOrEmpty(e.TargetRegionId));
@@ -157,7 +163,7 @@ namespace EchoCradle.Tests
         public async Task GodMode_SchemasPassStrictWireValidator_And_ToolsFixClippingItemsExitsAndQuests()
         {
             // Verify all 12 God Mode tool declarations pass OrchestratorSession / OrchestratorToolSchema!
-            JArray godTools = GodModeAgentService.BuildGodToolDeclarations();
+            JArray godTools = PromptLibrary.Game.Json<JArray>("god/command.tools");
             Assert.That(godTools.Count, Is.EqualTo(12));
             MethodInfo validate = typeof(OrchestratorClient).Assembly
                 .GetType("EchoCradle.Orchestration.OrchestratorToolSchema")
@@ -384,7 +390,7 @@ namespace EchoCradle.Tests
 
             // Advance time and travel to a newly generated frontier region, creating additional saves in the same story
             world.AdvanceTime(45);
-            world.SaveToDisk();
+            world.SaveToDisk(restorePoint: true);
             long midMinutes = world.Campaign.WorldMinutes;
 
             RegionExit frontierExit = world.CurrentRegion.Exits.First(e => string.IsNullOrEmpty(e.TargetRegionId));

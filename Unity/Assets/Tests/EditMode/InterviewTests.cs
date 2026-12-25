@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Interview;
+using EchoCradle.Prompts;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
@@ -77,7 +78,7 @@ public sealed class InterviewTests
         var schema = (JObject)config["schema"].DeepClone();
         schema["properties"]["new_preference"] = new JObject { ["type"] = "string", ["maxLength"] = 100 };
         var state = new InterviewState(schema);
-        JArray tools = state.ToolDeclarations();
+        JArray tools = InterviewPrompt.Tools(state, PromptLibrary.Game);
         JObject function = (JObject)tools[0]["function"];
         Assert.That((string)function["name"], Is.EqualTo("config_set"));
         Assert.That((string)function["description"], Does.Contain("confirmed player preference"));
@@ -85,7 +86,7 @@ public sealed class InterviewTests
         Assert.That(function["parameters"]["required"].ToString(), Does.Contain("value"));
         Assert.That(function["parameters"]["properties"]["field"]["enum"].ToString(), Does.Contain("new_preference"));
         tools.Clear();
-        Assert.That(state.ToolDeclarations().Count, Is.EqualTo(1));
+        Assert.That(InterviewPrompt.Tools(state, PromptLibrary.Game).Count, Is.EqualTo(1));
         var invoke = state.SessionHandler();
         state.AcceptTools(true);
         Assert.That(invoke("config_set", new JObject { ["field"] = "new_preference", ["value"] = "yes" })["error"], Is.Null);

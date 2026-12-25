@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using Newtonsoft.Json.Linq;
 #if ECHOCRADLE_TOOL_GENERATOR
 using ModelContextProtocol.Server;
@@ -74,14 +73,15 @@ namespace EchoCradle.Interview
             }
         }
 
-        /// <summary>Source-defined tool; SDK metadata is compiled by the local generator only.</summary>
+        /// <summary>
+        /// Source-defined tool; SDK metadata is compiled by the local generator only. Its texts for the
+        /// model are in the prompt file <c>interview/turn.tools.json</c>.
+        /// </summary>
 #if ECHOCRADLE_TOOL_GENERATOR
         [McpServerTool(Name = "config_set", Destructive = true, Idempotent = true, OpenWorld = false)]
 #endif
-        [Description("Record a confirmed player preference. A correction replaces the previous value. Never invent values. Returns recorded values and missing required fields.")]
         public JObject RecordPreference(
-            [Description("The configured player preference field to record.")] string field,
-            [Description("The value supplied or confirmed by the player.")] string value)
+            string field, string value)
         {
             lock (_sync)
             {
@@ -94,9 +94,10 @@ namespace EchoCradle.Interview
             }
         }
 
-        public JArray ToolDeclarations()
+        /// <param name="declared">The tool texts from <c>interview/turn.tools.json</c>; not changed.</param>
+        public JArray ToolDeclarations(JArray declared)
         {
-            JArray tools = InterviewToolBindings.Declarations();
+            var tools = (JArray)declared.DeepClone();
             // Domain constraints stay data-driven, not duplicated in tool metadata.
             var fields = new JArray();
             int maximum = 0;
@@ -133,22 +134,6 @@ namespace EchoCradle.Interview
             foreach (JProperty field in values.Properties())
                 if (field.Value.Type != JTokenType.String || !Valid(field.Name, (string)field.Value))
                     throw new InvalidOperationException("Invalid interview value.");
-        }
-
-        public JArray Messages(JArray history, JObject prompts, bool interrupted, bool stalled)
-        {
-            JArray missing = Missing();
-            string question = missing.Count == 0 ? (string)prompts["closingQuestion"] :
-                (string)prompts["questions"][(string)missing[0]];
-            string context = ((string)prompts["state"]).Replace("{recorded}", Snapshot().ToString(Newtonsoft.Json.Formatting.None))
-                .Replace("{missing}", missing.ToString(Newtonsoft.Json.Formatting.None)).Replace("{question}", question);
-            var messages = new JArray { Message("system", (string)prompts["system"]) };
-            foreach (JToken turn in history) messages.Add(turn.DeepClone());
-            if (history.Count == 0) messages.Add(Message("system", (string)prompts["opening"]));
-            messages.Add(Message("system", context));
-            if (interrupted) messages.Add(Message("system", (string)prompts["interrupted"]));
-            if (stalled) messages.Add(Message("system", (string)prompts["stalled"]));
-            return messages;
         }
 
         public static JObject Message(string role, string text) => new JObject { ["role"] = role, ["content"] = text };

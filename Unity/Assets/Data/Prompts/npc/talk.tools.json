@@ -1,0 +1,111 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "update_my_attitude",
+      "description": "Adjust your trust/mood toward the player and record what you remember.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mood",
+          "trust_delta",
+          "memory_note"
+        ],
+        "properties": {
+          "mood": {
+            "type": "string",
+            "description": "Your updated mood word",
+            "minLength": 2,
+            "maxLength": 32
+          },
+          "trust_delta": {
+            "type": "integer",
+            "description": "Trust change -2..+2",
+            "minimum": -2,
+            "maximum": 2
+          },
+          "memory_note": {
+            "type": "string",
+            "description": "Subjective recollection of what happened",
+            "minLength": 4,
+            "maxLength": 160
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "resolve_parley",
+      "description": "Resolve a consequential negotiation, persuasion, or request via the game's 2d6 social check.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approach",
+          "difficulty"
+        ],
+        "properties": {
+          "approach": {
+            "type": "string",
+            "description": "What the player is asking or proposing",
+            "minLength": 3,
+            "maxLength": 80
+          },
+          "difficulty": {
+            "type": "integer",
+            "description": "Target 7 (easy), 10 (standard), or 13 (hard)",
+            "minimum": 7,
+            "maximum": 16
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "give_item_to_player",
+      "description": "Hand one of YOUR inventory items to the player if genuinely convinced.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item_id"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "description": "ID of item in your inventory",
+            "minLength": 2,
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "teach_skill",
+      "description": "Spend 2 world-hours instructing the player in a skill if friendly/willing.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skill_name"
+        ],
+        "properties": {
+          "skill_name": {
+            "type": "string",
+            "description": "Skill name or ID to teach",
+            "minLength": 2,
+            "maxLength": 48
+          }
+        }
+      }
+    }
+  }
+]

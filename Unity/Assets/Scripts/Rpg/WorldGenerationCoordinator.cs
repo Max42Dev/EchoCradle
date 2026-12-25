@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Orchestration;
+using EchoCradle.Prompts;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -21,6 +22,7 @@ namespace EchoCradle.Rpg
     public sealed class WorldGenerationCoordinator
     {
         private readonly OrchestratorClient _client;
+        private readonly PromptLibrary _prompts = PromptLibrary.Game;
 
         /// <summary>
         /// World texts may use their whole allowance (2048 tokens of thinking plus up to 1536 of
@@ -51,8 +53,8 @@ namespace EchoCradle.Rpg
             string cleanTone = string.IsNullOrWhiteSpace(tone) ? "grounded adventure" : tone.Trim();
 
             onProgress?.Invoke("Authoring campaign plot, custom attributes, skills, and survival pool…");
-            (RulesManifest manifest, string campaignPremise, string openingBrief) =
-                await AuthorCampaignFoundationAsync(cleanTheme, cleanConcept, cleanTone, seed, token);
+            CampaignFoundation foundation = await AuthorCampaignFoundationAsync(cleanTheme, cleanPlayer, cleanConcept, cleanTone, seed, token);
+            RulesManifest manifest = foundation.Manifest;
 
             var campaign = new CampaignData
             {
@@ -63,11 +65,15 @@ namespace EchoCradle.Rpg
                 WorldTheme = cleanTheme,
                 PlayerConcept = cleanConcept,
                 Tone = cleanTone,
-                Premise = campaignPremise
+                Premise = foundation.Premise,
+                PlayerStory = foundation.PlayerStory,
+                WorldStyleShort = foundation.StyleShort,
+                WorldStyleLong = foundation.StyleLong
             };
 
             var repo = new WorldRepository();
             repo.InitializeNew(campaign, manifest, saveFolder);
+            repo.Story.Hidden = foundation.HiddenStory;
 
             var player = new CharacterRecord
             {
@@ -86,7 +92,7 @@ namespace EchoCradle.Rpg
             onProgress?.Invoke("Authoring starting locale, inhabitants, landmarks, items, and plot situation…");
             RegionRecord startRegion = await AuthorRegionBundleAsync(
                 repo,
-                regionConcept: openingBrief,
+                regionConcept: foundation.OpeningBrief,
                 arrivalDirection: "south",
                 returnRegionId: "",
                 returnLabel: "",
@@ -99,19 +105,18 @@ namespace EchoCradle.Rpg
 
             repo.RecordEvent(
                 "campaign.start",
-                $"{player.Name} ({player.Role}) began in {startRegion.Name}. {campaign.Premise} {startRegion.Summary}",
+                $"{player.Name} ({player.Role}) arrived in {startRegion.Name}.",
                 player.Id,
                 startRegion.Id);
-            repo.SaveToDisk();
+            repo.SaveToDisk(restorePoint: true);
             return repo;
         }
 
         /// <summary>
         /// Authors the region behind <paramref name="fromExit"/> and links the exit to it.
-        /// <paramref name="aheadOfTime"/> is background preparation while the player is still in
-        /// <paramref name="sourceRegion"/>: the region is stored exactly like one created on
-        /// travel, but stays <see cref="RegionRecord.Unvisited"/> (hidden) until entered and does
-        /// not change the current scene. Its content reflects events up to now, not travel time.
+        /// It stays <see cref="RegionRecord.Unvisited"/> (hidden) until the player arrives, and does not
+        /// change the current scene, so it can also be written ahead of time while the player is still in
+        /// <paramref name="sourceRegion"/>. Its content reflects events up to now, not travel time.
         /// </summary>
         public async Task<RegionRecord> GenerateFrontierRegionAsync(
             WorldRepository repo,
@@ -119,24 +124,13 @@ namespace EchoCradle.Rpg
             Action<string> onProgress = null,
             CancellationToken token = default,
             OrchestratorPriority priority = OrchestratorPriority.Blocking,
-            bool aheadOfTime = false,
             RegionRecord sourceRegion = null)
         {
             onProgress?.Invoke($"Authoring uncharted region beyond '{fromExit.Label}'…");
-            RegionRecord current;
-            string recentConsequences;
-            lock (repo.SyncRoot)
-            {
-                current = sourceRegion ?? repo.CurrentRegion;
-                recentConsequences = string.Join(" | ",
-                    repo.Events.Skip(Math.Max(0, repo.Events.Count - 6))
-                        .Where(e => e.RevealableToPlayer)
-                        .Select(e => e.Summary));
-            }
+            RegionRecord current = sourceRegion ?? repo.CurrentRegion;
 
             string opposite = OppositeDirection(fromExit.Direction);
             string concept = string.IsNullOrWhiteSpace(fromExit.TargetConcept) ? fromExit.Label : fromExit.TargetConcept;
-            string fullConcept = $"{concept} (reached heading {fromExit.Direction} from {current?.Name}). Campaign premise: {repo.Campaign.Premise}. Recent player-driven events: {recentConsequences}";
 
             // The region seed depends only on where the exit is (campaign seed, source region, exit),
             // never on when it is authored: ahead of time and on travel give the same seed, and the
@@ -145,14 +139,14 @@ namespace EchoCradle.Rpg
                 "frontier-region|" + (current?.Id ?? "") + "|" + (fromExit.ExitId ?? ""));
             RegionRecord generated = await AuthorRegionBundleAsync(
                 repo,
-                regionConcept: fullConcept,
+                regionConcept: concept,
+                fromExit: fromExit,
                 arrivalDirection: opposite,
                 returnRegionId: current?.Id ?? "",
                 returnLabel: current != null ? "Return to " + current.Name : "Back",
                 isStartingArea: false,
                 token: token,
                 priority: priority,
-                unvisited: aheadOfTime,
                 seed: regionSeed);
 
             lock (repo.SyncRoot)
@@ -165,33 +159,9 @@ namespace EchoCradle.Rpg
 
         // ---------------- Campaign Foundation & Rules Authoring ----------------
 
-        public static JObject BuildCampaignFoundationSchema() =>
-            ToolDefBuilder.Obj(
-                "Campaign plot premise and setting-specific RPG rules vocabulary.",
-                ("premise", ToolDefBuilder.Str("2-sentence overarching campaign plot hook and central tension native to the setting", 12, 340), true),
-                ("opening_area_brief", ToolDefBuilder.Str("Concrete concept for the starting locale where the player enters the story", 8, 220), true),
-                ("integrity_resource_name", ToolDefBuilder.Str("Setting-fitting survival pool name (e.g. Resolve, Blood, Hull, Composure)", 2, 36), true),
-                ("attributes", ToolDefBuilder.Arr(
-                    "Exactly 4 core attributes tailored to this world.",
-                    ToolDefBuilder.Obj(
-                        null,
-                        ("name", ToolDefBuilder.Str("Evocative attribute name", 2, 32), true),
-                        ("description", ToolDefBuilder.Str("Complete 1-sentence description of what this attribute governs", 4, 150), true)),
-                    minItems: 4,
-                    maxItems: 4), true),
-                ("skills", ToolDefBuilder.Arr(
-                    "4 to 5 setting-native skills covering combat, social, craft, and investigate/explore.",
-                    ToolDefBuilder.Obj(
-                        null,
-                        ("name", ToolDefBuilder.Str("Skill name authentic to the world setting", 2, 40), true),
-                        ("category", ToolDefBuilder.Str("Engine domain tag", 4, 16, "combat", "social", "craft", "investigate", "explore"), true),
-                        ("attribute_index", ToolDefBuilder.Int("0-based index (0..3) into attributes", 0, 3), true),
-                        ("description", ToolDefBuilder.Str("Complete 1-sentence description of actions governed by this skill", 4, 150), true)),
-                    minItems: 4,
-                    maxItems: 5), true));
-
-        private async Task<(RulesManifest manifest, string premise, string openingBrief)> AuthorCampaignFoundationAsync(
+        private async Task<CampaignFoundation> AuthorCampaignFoundationAsync(
             string worldTheme,
+            string playerName,
             string playerConcept,
             string tone,
             uint seed,
@@ -202,34 +172,25 @@ namespace EchoCradle.Rpg
                 RulesManifest offlineManifest = BuildFallbackManifest(worldTheme, seed);
                 string offlinePremise = $"Tensions rise across the {worldTheme} realm as rival powers contest ancient secrets and scarce lifelines.";
                 string offlineOpening = $"A crossroads settlement in {worldTheme} where a {playerConcept} first steps into local intrigue";
-                return (offlineManifest, offlinePremise, offlineOpening);
+                return new CampaignFoundation
+                {
+                    Manifest = offlineManifest, Premise = offlinePremise, OpeningBrief = offlineOpening
+                };
             }
 
-            JObject schema = BuildCampaignFoundationSchema();
+            JObject schema = _prompts.Json<JObject>("world/foundation.schema");
             Exception lastError = null;
             for (int attempt = 1; attempt <= 2; attempt++)
             {
                 try
                 {
-                    string retryHint = attempt == 1
-                        ? ""
-                        : " Keep every string concise so the complete JSON finishes well under the token budget.";
-                    var messages = new JArray
-                    {
-                        new JObject
-                        {
-                            ["role"] = "system",
-                            ["content"] = "You are the Lead Narrative & Rules Designer for an AI-driven tabletop RPG. Output single-line compact JSON with no pretty-print indentation. Author an original campaign plot premise, starting locale brief, survival pool name, 4 setting-authentic attributes, and 4-5 setting-authentic skills strictly matching the player's requested world setting. Use ONLY vocabulary, materials, creatures, and concepts that genuinely belong in that setting—never inject sci-fi tech into medieval/fantasy worlds or vice versa unless the player explicitly asked for a genre mashup." + retryHint
-                        },
-                        new JObject
-                        {
-                            ["role"] = "user",
-                            ["content"] = $"World setting: {worldTheme}\nPlayer character concept: {playerConcept}\nTone: {tone}"
-                        }
-                    };
+                    JArray messages = _prompts.Load("world/foundation").Render(new PromptValues()
+                        .Set("world.style", worldTheme).Set("player.name", playerName)
+                        .Set("player.concept", playerConcept).Set("world.tone", tone)
+                        .Set("retry", RetryText("world/foundation_retry", attempt)));
 
                     JObject data = await _client.StructuredJsonAsync(
-                        messages, schema, maxTokens: 1024, temperature: attempt == 1 ? 0.65f : 0.45f, deadlineMs: AuthoringDeadlineMs, cancellationToken: token,
+                        messages, schema, maxTokens: 1536, temperature: attempt == 1 ? 0.65f : 0.45f, deadlineMs: AuthoringDeadlineMs, cancellationToken: token,
                         priority: OrchestratorPriority.Blocking)
                         .ConfigureAwait(false);
                     return ParseCampaignFoundationJson(data, worldTheme, seed);
@@ -250,7 +211,11 @@ namespace EchoCradle.Rpg
                 lastError);
         }
 
-        public static (RulesManifest manifest, string premise, string openingBrief) ParseCampaignFoundationJson(
+        /// <summary>The extra line of a second attempt; empty for the first.</summary>
+        private string RetryText(string promptId, int attempt) =>
+            attempt == 1 ? "" : _prompts.Load(promptId).RenderText("text", new PromptValues());
+
+        public static CampaignFoundation ParseCampaignFoundationJson(
             JObject data,
             string worldTheme,
             uint seed)
@@ -332,71 +297,23 @@ namespace EchoCradle.Rpg
             }
 
             ProgressionKernel.ValidateManifest(manifest);
-            return (manifest, premise, openingBrief);
+            return new CampaignFoundation
+            {
+                Manifest = manifest,
+                Premise = premise,
+                PlayerStory = CleanLine((string)data["player_story"], ""),
+                OpeningBrief = openingBrief,
+                StyleShort = CleanLine((string)data["style_short"], ""),
+                StyleLong = CleanLine((string)data["style_long"], ""),
+                HiddenStory = CleanLine((string)data["hidden_story"], "")
+            };
         }
 
         // ---------------- Region, Plot, Inhabitants, Props & Items Authoring ----------------
 
-        /// <summary>Body shape question for authored characters (humanoids are rigged and animated).</summary>
-        public const string HumanoidHint =
-            "True if the body is human-shaped: upright on two legs with two arms and a head (people, elves, " +
-            "goblins, golems, robots). False for beasts, serpents, insects, swarms, slimes, plants, spirits or machines without that shape.";
-
         /// <summary>Missing answers keep the default (humanoid).</summary>
         public static BodyShape ParseBody(JToken humanoid) =>
             humanoid != null && humanoid.Type == JTokenType.Boolean && !(bool)humanoid ? BodyShape.Creature : BodyShape.Humanoid;
-
-        public static JObject BuildRegionBlueprintSchema() =>
-            ToolDefBuilder.Obj(
-                "Complete setting-authentic region bundle authored for the campaign.",
-                ("name", ToolDefBuilder.Str("Evocative place name fitting the setting", 2, 52), true),
-                ("summary", ToolDefBuilder.Str("Vivid 1-2 sentence sensory description of the locale", 12, 260), true),
-                ("npcs", ToolDefBuilder.Arr(
-                    "1 to 2 talkable characters with independent motives in this locale.",
-                    ToolDefBuilder.Obj(
-                        null,
-                        ("name", ToolDefBuilder.Str("Character name", 2, 40), true),
-                        ("role", ToolDefBuilder.Str("Setting-appropriate calling or title", 2, 64), true),
-                        ("personality", ToolDefBuilder.Str("Two comma-separated traits", 3, 64), true),
-                        ("goal", ToolDefBuilder.Str("What they want right now", 4, 140), true),
-                        ("humanoid", ToolDefBuilder.Bool(HumanoidHint), true)),
-                    minItems: 1,
-                    maxItems: 2), true),
-                ("threat", ToolDefBuilder.Obj(
-                    "An active hostile creature, adversary, or guardian native to this setting.",
-                    ("name", ToolDefBuilder.Str("Creature or adversary name", 2, 44), true),
-                    ("role", ToolDefBuilder.Str("Creature/adversary classification", 2, 64), true),
-                    ("goal", ToolDefBuilder.Str("Instinct or immediate motive", 4, 130), true),
-                    ("humanoid", ToolDefBuilder.Bool(HumanoidHint), true)), true),
-                ("props", ToolDefBuilder.Arr(
-                    "2 interactive physical landmarks or objects in the scene.",
-                    ToolDefBuilder.Obj(
-                        null,
-                        ("label", ToolDefBuilder.Str("Short 3D object name (authentic to setting)", 2, 44), true),
-                        ("description", ToolDefBuilder.Str("Appearance and narrative relevance", 6, 160), true),
-                        ("interaction_hint", ToolDefBuilder.Str("Concrete action the player can try", 4, 96), true),
-                        ("difficulty", ToolDefBuilder.Int("Target 7 (easy), 10 (standard), or 13 (hard)", 7, 15), true)),
-                    minItems: 2,
-                    maxItems: 2), true),
-                ("items", ToolDefBuilder.Arr(
-                    "2 setting-authentic items lying in the area (one gear/tool, one restorative consumable).",
-                    ToolDefBuilder.Obj(
-                        null,
-                        ("name", ToolDefBuilder.Str("Setting-authentic item name", 2, 44), true),
-                        ("description", ToolDefBuilder.Str("What it is and how it helps", 6, 150), true),
-                        ("consumable_heal", ToolDefBuilder.Bool("True if restorative consumable, false if tool/weapon/relic (+1 check)"), true)),
-                    minItems: 2,
-                    maxItems: 2), true),
-                ("situation", ToolDefBuilder.Obj(
-                    "Open-ended plot situation connecting the locals, threat, and landmarks with multiple ways to engage.",
-                    ("title", ToolDefBuilder.Str("Compelling quest/situation title", 3, 64), true),
-                    ("description", ToolDefBuilder.Str("What is unfolding and why it matters", 10, 240), true),
-                    ("stakes", ToolDefBuilder.Str("Consequences of action or inaction", 6, 160), true)), true),
-                ("frontier_exit", ToolDefBuilder.Obj(
-                    "Route leading onward to an unexplored neighboring area.",
-                    ("label", ToolDefBuilder.Str("Visible route, gate, trail, or passage name", 3, 52), true),
-                    ("direction", ToolDefBuilder.Str("Compass direction", 4, 5, "north", "east", "west"), true),
-                    ("target_concept", ToolDefBuilder.Str("What uncharted locale lies beyond and why someone might go there", 8, 170), true)), true));
 
         private async Task<RegionRecord> AuthorRegionBundleAsync(
             WorldRepository repo,
@@ -407,8 +324,8 @@ namespace EchoCradle.Rpg
             bool isStartingArea,
             CancellationToken token,
             OrchestratorPriority priority = OrchestratorPriority.Blocking,
-            bool unvisited = false,
-            uint? seed = null)
+            uint? seed = null,
+            RegionExit fromExit = null)
         {
             uint regSeed;
             int regionNumber;
@@ -429,7 +346,7 @@ namespace EchoCradle.Rpg
                 Depth = 34f,
                 GroundColor = WorldRepository.SeededColor(repo.Campaign.WorldTheme + ":ground:" + regSeed, regSeed, 0.22f, 0.36f),
                 SkyColor = WorldRepository.SeededColor(repo.Campaign.WorldTheme + ":sky:" + regSeed, regSeed, 0.12f, 0.28f),
-                Unvisited = unvisited
+                Unvisited = !isStartingArea
             };
 
             var createdChars = new List<CharacterRecord>();
@@ -452,7 +369,7 @@ namespace EchoCradle.Rpg
             {
                 // No ConfigureAwait(false): the commit below runs on the caller's context (Unity's main
                 // thread), so authoring ahead of time never mutates the world under main-thread readers.
-                JObject blueprint = await RequestLlmRegionBlueprintAsync(repo, regionConcept, isStartingArea, token, priority);
+                JObject blueprint = await RequestLlmRegionBlueprintAsync(repo, regionConcept, returnRegionId, fromExit, token, priority);
                 ApplyRegionBlueprint(repo, region, blueprint, createdChars, createdItems, createdSits);
             }
             else
@@ -504,8 +421,8 @@ namespace EchoCradle.Rpg
                     allRegionChars,
                     createdItems.Where(i => string.IsNullOrEmpty(i.OwnerEntityId)).ToList());
                 repo.Regions[region.Id] = region;
-                // A region authored ahead of time changes nothing the player sees now.
-                if (!unvisited) repo.BumpSceneVersion();
+                // A new frontier region changes nothing the player sees before arriving there.
+                if (isStartingArea) repo.BumpSceneVersion();
             }
 
             return region;
@@ -514,38 +431,24 @@ namespace EchoCradle.Rpg
         private async Task<JObject> RequestLlmRegionBlueprintAsync(
             WorldRepository repo,
             string regionConcept,
-            bool isStartingArea,
+            string sourceRegionId,
+            RegionExit fromExit,
             CancellationToken token,
-            OrchestratorPriority priority = OrchestratorPriority.Blocking)
+            OrchestratorPriority priority)
         {
-            JObject schema = BuildRegionBlueprintSchema();
-            // Only places the player has been to: regions authored ahead of time stay unknown.
-            string existingRegions = string.Join(", ", repo.DiscoveredRegions().Select(r => r.Name));
-            string skillList = string.Join(", ", repo.Manifest.Skills.Select(s => s.Name));
-            string integrityPool = repo.Manifest.Resources.FirstOrDefault(r => r.IsIntegrity)?.Name ?? "Resolve";
+            JObject schema = _prompts.Json<JObject>("world/region.schema");
+            string sourceName = repo.Regions.TryGetValue(sourceRegionId ?? "", out RegionRecord source) ? source.Name : "";
 
             Exception lastError = null;
             for (int attempt = 1; attempt <= 2; attempt++)
             {
                 try
                 {
-                    string conciseReminder = attempt == 1
-                        ? "Output single-line compact JSON without extra whitespace; keep each description vivid and concise (1 short sentence per field)."
-                        : "CRITICAL: Output single-line compact JSON and keep every string concise (under 14 words each).";
-
-                    var messages = new JArray
-                    {
-                        new JObject
-                        {
-                            ["role"] = "system",
-                            ["content"] = "You are the World & Plot Architect for an AI-driven tabletop RPG. Author one cohesive, playable region as strict JSON. Every name, creature, NPC, landmark prop, item, and situation MUST be 100% authentic to the world setting and campaign premise. Never use generic sci-fi placeholders like 'Control Node', 'Field Kit', 'Medkit', 'Recovery Pack', or 'Sentinel' unless the setting explicitly calls for sci-fi technology. Weave the NPCs, threat, props, and items directly into the local plot situation. " + conciseReminder
-                        },
-                        new JObject
-                        {
-                            ["role"] = "user",
-                            ["content"] = $"World setting: {repo.Campaign.WorldTheme}\nTone: {repo.Campaign.Tone}\nCampaign premise: {repo.Campaign.Premise}\nPlayer: {repo.Campaign.PlayerName} ({repo.Campaign.PlayerConcept})\nWorld skills: {skillList} (survival pool: {integrityPool})\nAlready visited locales: {(string.IsNullOrEmpty(existingRegions) ? "none" : existingRegions)}\nArea role: {(isStartingArea ? "Opening hub locale" : "Newly discovered frontier locale")} — {regionConcept}"
-                        }
-                    };
+                    JArray messages = _prompts.Load("world/region").Render(new GameStore(repo).Values(PromptAudience.Author)
+                        .Set("area.opening", fromExit == null ? regionConcept : "")
+                        .Set("area.frontier", fromExit == null ? "" : regionConcept)
+                        .Set("area.direction", fromExit?.Direction).Set("area.from", sourceName)
+                        .Set("retry", RetryText("world/region_retry", attempt)));
 
                     return await _client.StructuredJsonAsync(
                         messages, schema, maxTokens: 1536, temperature: attempt == 1 ? 0.7f : 0.45f, deadlineMs: AuthoringDeadlineMs, cancellationToken: token,

@@ -8,7 +8,8 @@ levels, and NPC/monster AI. Unity + Windows. Everything runs locally.
 1. **Local only.** Never introduce cloud AI APIs. Use Ollama (text), ComfyUI
    (images), Blender (3D). If a cloud service seems necessary, ask first.
 2. **Disk is scarce.** This machine has limited free space. Avoid large
-   downloads; clean up intermediates; prefer small models.
+   downloads; clean up intermediates; prefer small models. Exception: a player's
+   save stores everything and never deletes anything to save space.
 3. **Data-driven.** Game data lives in `ScriptableObject`s under `Assets/Data`.
    Runtime state is plain C#. Never put Unity objects in save data.
 4. **Deterministic generation.** Level/content generators take a seed and are

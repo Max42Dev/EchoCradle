@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography;
 using System.Text;
+using EchoCradle.Prompts;
 
 namespace EchoCradle.Rpg
 {
@@ -37,45 +38,19 @@ namespace EchoCradle.Rpg
     }
 
     /// <summary>
-    /// Deterministic appearance prompts, keys and seeds for world entities (Golden Rule 4).
+    /// Deterministic appearance prompts, keys and seeds for world entities (Golden Rule 4). The wording
+    /// is in the prompt files <c>image/*</c>; editing it changes the keys, so pictures and models are made
+    /// again. An edit of only the negative part applies to new things.
     /// Only stable record fields feed the prompt (never mood, position or resolved state),
     /// so a rebuild or reload yields the same key and reuses the stored asset.
     /// </summary>
     public static class SceneAppearance
     {
-        /// <summary>Bump when the prompt template changes; old assets then stop matching.</summary>
+        /// <summary>Bump when the way keys or values are computed changes; old assets then stop matching.</summary>
         public const string RecipeVersion = "scene-appearance/v2";
-
-        public const string ObjectSuffix =
-            "single object, centered, plain white background, three-quarter view, game asset";
-
-        public const string ExitSubject = "gateway arch, doorway entrance structure";
-
-        public const string ExitSuffix =
-            "single structure, centered, plain white background, front view, game asset";
-
-        /// <summary>Free arms and legs and no stand: such a figure can be rigged (see the image job's pose).</summary>
-        public const string CharacterSuffix =
-            "full body fantasy game character, wearing detailed clothes, trousers and boots, standing, legs apart, " +
-            "empty hands, front view, plain white background";
-
-        public const string CreatureSuffix =
-            "single creature, full body, centered, plain white background, three-quarter view, game asset";
-
-        public const string CreatureNegative =
-            "text, watermark, logo, multiple creatures, person, humanoid, cropped, cut off, scenery, landscape, busy background";
-
-        public const string ObjectNegative =
-            "text, watermark, logo, multiple objects, cropped, cut off, people, scenery, landscape, busy background";
-
-        public const string CharacterNegative =
-            "pedestal, base, stand, platform, weapon, staff, frame, wreath, long robe, skirt, character sheet, " +
-            "multiple people, multiple views, modern clothes, jeans, nude, bare skin, grass, ground, text, watermark, " +
-            "logo, cropped, cut off, scenery, landscape, busy background";
 
         private const int MaxNameChars = 60;
         private const int MaxDetailChars = 140;
-        private const int MaxThemeChars = 60;
 
         public static AppearanceRequest ForProp(PropRecord prop, CampaignData campaign)
         {
@@ -96,9 +71,7 @@ namespace EchoCradle.Rpg
             if (campaign == null) throw new ArgumentNullException(nameof(campaign));
             string label = Clip(exit.Label, MaxNameChars);
             if (string.IsNullOrWhiteSpace(label)) label = "path onward";
-            string theme = Clip(campaign.WorldTheme, MaxThemeChars);
-            string prompt = NormalizePrompt(Join(label, ExitSubject, Styled(theme), ExitSuffix));
-            return Create(prompt, ObjectNegative, AppearanceKind.Object, campaign.Seed, exit.Label);
+            return Create("image/exit", label, "", AppearanceKind.Object, campaign, exit.Label);
         }
 
         public static AppearanceRequest ForCharacter(CharacterRecord character, CampaignData campaign)
@@ -111,13 +84,10 @@ namespace EchoCradle.Rpg
                 : Clip(character.Role, MaxNameChars);
             if (string.IsNullOrWhiteSpace(subject)) subject = Clip(character.Name, MaxNameChars);
             if (string.IsNullOrWhiteSpace(subject)) subject = "adventurer";
-            string theme = Clip(campaign.WorldTheme, MaxThemeChars);
             // The player is always humanoid; a creature body never gets the standing-figure prompt.
-            if (character.Kind != EntityKind.Player && character.Body == BodyShape.Creature)
-                return Create(NormalizePrompt(Join(subject, Styled(theme), CreatureSuffix)), CreatureNegative,
-                    AppearanceKind.Creature, campaign.Seed, character.Name);
-            string prompt = NormalizePrompt(Join(subject, Styled(theme), CharacterSuffix));
-            return Create(prompt, CharacterNegative, AppearanceKind.Character, campaign.Seed, character.Name);
+            bool creature = character.Kind != EntityKind.Player && character.Body == BodyShape.Creature;
+            return Create(creature ? "image/creature" : "image/character", character.Name, subject,
+                creature ? AppearanceKind.Creature : AppearanceKind.Character, campaign, character.Name);
         }
 
         private static AppearanceRequest BuildObject(string name, string description, CampaignData campaign)
@@ -128,17 +98,20 @@ namespace EchoCradle.Rpg
             string detail = FirstClause(description);
             // Descriptions often just repeat the label; skip the duplicate.
             if (string.Equals(NormalizePrompt(detail), NormalizePrompt(label), StringComparison.Ordinal)) detail = "";
-            string theme = Clip(campaign.WorldTheme, MaxThemeChars);
-            string prompt = NormalizePrompt(Join(label, Clip(detail, MaxDetailChars), Styled(theme), ObjectSuffix));
-            return Create(prompt, ObjectNegative, AppearanceKind.Object, campaign.Seed, name);
+            return Create("image/object", label, Clip(detail, MaxDetailChars), AppearanceKind.Object, campaign, name);
         }
 
-        private static AppearanceRequest Create(string normalizedPrompt, string negative, AppearanceKind kind,
-            uint campaignSeed, string displayName)
+        /// <param name="appearance">What the picture shows besides the name; may be empty.</param>
+        private static AppearanceRequest Create(string promptId, string name, string appearance, AppearanceKind kind,
+            CampaignData campaign, string displayName)
         {
-            string key = ComputeKey(normalizedPrompt, kind, campaignSeed);
-            return new AppearanceRequest(key, kind, normalizedPrompt, negative, DeriveSeed(campaignSeed, key),
-                displayName);
+            PromptTemplate template = PromptLibrary.Game.Load(promptId);
+            PromptValues values = new PromptValues().Set("self.name", name).Set("self.appearance", appearance)
+                .Set("world.style.short", GameStore.ShortStyle(campaign));
+            string prompt = NormalizePrompt(template.RenderText("text", values));
+            string key = ComputeKey(prompt, kind, campaign.Seed);
+            return new AppearanceRequest(key, kind, prompt, template.RenderText("negative", values),
+                DeriveSeed(campaign.Seed, key), displayName);
         }
 
         /// <summary>Lower-case, printable, single-spaced. CLIP lower-cases anyway, so meaning is kept.</summary>
@@ -196,8 +169,6 @@ namespace EchoCradle.Rpg
             return sb.ToString();
         }
 
-        private static string Styled(string theme) => string.IsNullOrWhiteSpace(theme) ? "" : theme + " style";
-
         private static string FirstClause(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return "";
@@ -206,7 +177,8 @@ namespace EchoCradle.Rpg
             return cut > 0 ? t.Substring(0, cut) : t;
         }
 
-        private static string Clip(string text, int max)
+        /// <summary>At most <paramref name="max"/> characters, cut between words where possible.</summary>
+        public static string Clip(string text, int max)
         {
             if (string.IsNullOrWhiteSpace(text)) return "";
             string t = text.Trim();

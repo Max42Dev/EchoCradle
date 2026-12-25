@@ -32,7 +32,7 @@ build-backend = "setuptools.build_meta"
 include = ["orchestrator*"]
 
 [tool.setuptools.package-data]
-orchestrator = ["catalog.json", "runtimes.json", "pipeline_evidence.json"]
+orchestrator = ["catalog.json", "runtimes.json", "pipeline_evidence.json", "prompts/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

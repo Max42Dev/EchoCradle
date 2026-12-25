@@ -1,0 +1,124 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "perform_skill_check",
+      "description": "Roll an authoritative 2d6 + attribute + skill check for an uncertain player action.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skill_id",
+          "difficulty",
+          "action_label"
+        ],
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "description": "Applicable skill ID or name",
+            "minLength": 2,
+            "maxLength": 48
+          },
+          "difficulty": {
+            "type": "integer",
+            "description": "Target 7, 10, 13, or 16",
+            "minimum": 7,
+            "maximum": 19
+          },
+          "action_label": {
+            "type": "string",
+            "description": "Short description of the attempted action",
+            "minLength": 3,
+            "maxLength": 80
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "interact_prop",
+      "description": "Attempt an action on a prop in the current area.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "prop_id"
+        ],
+        "properties": {
+          "prop_id": {
+            "type": "string",
+            "description": "Prop ID in current region",
+            "minLength": 2,
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "pickup_item",
+      "description": "Pick up an unowned item in the current area.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item_id"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "description": "Item ID in current region",
+            "minLength": 2,
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "attack_target",
+      "description": "Execute a tactical combat exchange against a character/monster.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target_id"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "description": "Target character/monster ID",
+            "minLength": 2,
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "rest_camp",
+      "description": "Take a 30-minute rest or 8-hour full rest when the area is safe.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "full_rest"
+        ],
+        "properties": {
+          "full_rest": {
+            "type": "boolean",
+            "description": "True for 8h full rest, false for 30m short rest"
+          }
+        }
+      }
+    }
+  }
+]

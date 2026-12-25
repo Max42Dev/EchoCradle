@@ -1,0 +1,5 @@
+{
+  "tool": "Set or update one field of {document}. An existing value is overwritten, not appended; fields already filled remain editable. Call this for every new, corrected, or confirmed value, even if that field is not missing. Saying a value in your reply does not update the document; the tool must be called. Returns the whole document, which fields are still missing, and any problems.\nThe fields, and what belongs in each:\n{field_list}",
+  "field": "Which field to set or overwrite, including an already-filled field. Choose by what the value is, not by the order it was given: {field_meanings}",
+  "value": "The complete new value to store, replacing any previous value in this field. Free text; preserve the user's intended wording, resolving explicit spelling or corrections."
+}

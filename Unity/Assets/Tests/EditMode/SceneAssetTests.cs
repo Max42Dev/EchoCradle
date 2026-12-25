@@ -81,15 +81,15 @@ namespace EchoCradle.Tests
             AppearanceRequest p = SceneAppearance.ForProp(prop, Campaign());
             Assert.That(p.Kind, Is.EqualTo(AppearanceKind.Object));
             Assert.That(p.Prompt, Does.StartWith("wooden treasure chest, an iron-banded chest, clockwork marsh kingdom style"));
-            Assert.That(p.Prompt, Does.EndWith(SceneAppearance.ObjectSuffix));
+            Assert.That(p.Prompt, Does.EndWith("style, single object, centered, plain white background, three-quarter view, game asset"));
             Assert.That(p.Prompt, Does.Not.Contain("hums"), "Only the first clause of the description is used.");
-            Assert.That(p.NegativePrompt, Is.EqualTo(SceneAppearance.ObjectNegative));
+            Assert.That(p.NegativePrompt, Is.EqualTo("text, watermark, logo, multiple objects, cropped, cut off, people, scenery, landscape, busy background"));
 
             var monster = new CharacterRecord { Kind = EntityKind.Monster, IsHostile = true, Name = "Ash Wyrm", Role = "Cinder Beast" };
             AppearanceRequest m = SceneAppearance.ForCharacter(monster, Campaign());
             Assert.That(m.Kind, Is.EqualTo(AppearanceKind.Character));
             Assert.That(m.Prompt, Does.StartWith("ash wyrm, cinder beast"));
-            Assert.That(m.Prompt, Does.EndWith(SceneAppearance.CharacterSuffix));
+            Assert.That(m.Prompt, Does.EndWith("empty hands, front view, plain white background"));
 
             var npc = new CharacterRecord { Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith" };
             Assert.That(SceneAppearance.ForCharacter(npc, Campaign()).Prompt, Does.Not.Contain("mira"));
@@ -97,7 +97,7 @@ namespace EchoCradle.Tests
             var exit = new RegionExit { ExitId = "exit.n", Label = "Rusted Sluice Gate", Direction = "north" };
             AppearanceRequest e = SceneAppearance.ForExit(exit, Campaign());
             Assert.That(e.Prompt, Does.Contain("rusted sluice gate, gateway arch"));
-            Assert.That(e.Prompt, Does.EndWith(SceneAppearance.ExitSuffix));
+            Assert.That(e.Prompt, Does.EndWith("style, single structure, centered, plain white background, front view, game asset"));
 
             var longProp = new PropRecord { Label = "Obelisk", Description = new string('a', 30) + " " + new string('b', 300) };
             Assert.That(SceneAppearance.ForProp(longProp, Campaign()).Prompt.Length, Is.LessThan(400));
@@ -374,7 +374,7 @@ namespace EchoCradle.Tests
             Assert.That(new[] { creatureNpc, creatureMonster }.All(r => r.Kind == AppearanceKind.Creature));
             Assert.That(creatureMonster.Prompt, Does.Contain("creature").And.Not.Contain("standing"));
             Assert.That(creatureMonster.NegativePrompt, Does.Contain("humanoid"));
-            Assert.That(humanMonster.Prompt, Does.EndWith(SceneAppearance.CharacterSuffix));
+            Assert.That(humanMonster.Prompt, Does.EndWith("empty hands, front view, plain white background"));
             Assert.That(creatureMonster.Key, Is.Not.EqualTo(SceneAppearance.ForCharacter(
                 Make(EntityKind.Monster, BodyShape.Humanoid, "rust serpent"), Campaign()).Key), "the body shape is part of the key");
 

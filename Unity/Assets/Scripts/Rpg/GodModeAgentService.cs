@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Orchestration;
+using EchoCradle.Prompts;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -18,67 +19,13 @@ namespace EchoCradle.Rpg
     {
         private readonly OrchestratorClient _client;
         private readonly WorldGenerationCoordinator _worldArchitect;
+        private readonly PromptLibrary _prompts = PromptLibrary.Game;
 
         public GodModeAgentService(OrchestratorClient client, WorldGenerationCoordinator worldArchitect)
         {
             _client = client;
             _worldArchitect = worldArchitect;
         }
-
-        public static JArray BuildGodToolDeclarations() => new JArray
-        {
-            ToolDefBuilder.Function("god_inspect_world", "Read complete current region state: player position, all entities, props, items, exits, situations, and progression.",
-                ("filter", ToolDefBuilder.Str("Optional keyword filter or 'all'", 0, 64), true)),
-            ToolDefBuilder.Function("god_move_or_resize", "Fix clipping or reposition/resize any player, NPC, monster, prop, or ground item in 3D space.",
-                ("target_id", ToolDefBuilder.Str("Entity/prop/item ID or 'player.main'", 2, 64), true),
-                ("x", ToolDefBuilder.Num("World X coordinate", -200, 200), true),
-                ("y", ToolDefBuilder.Num("World Y height (>=0 prevents floor clipping)", 0, 50), true),
-                ("z", ToolDefBuilder.Num("World Z coordinate", -200, 200), true),
-                ("scale", ToolDefBuilder.Num("Uniform scale multiplier (1.0 = keep current)", 0.2, 10.0), true)),
-            ToolDefBuilder.Function("god_recolor_or_relabel", "Change the label/name and RGB color of any box prop, character, or item.",
-                ("target_id", ToolDefBuilder.Str("Prop, character, or item ID", 2, 64), true),
-                ("new_label", ToolDefBuilder.Str("New visible text label", 1, 56), true),
-                ("r", ToolDefBuilder.Num("Red 0..1", 0, 1), true),
-                ("g", ToolDefBuilder.Num("Green 0..1", 0, 1), true),
-                ("b", ToolDefBuilder.Num("Blue 0..1", 0, 1), true)),
-            ToolDefBuilder.Function("god_spawn_item", "Create any item (either directly in player inventory or at a ground position) to fix missing progression items.",
-                ("name", ToolDefBuilder.Str("Item name", 2, 48), true),
-                ("description", ToolDefBuilder.Str("Item description", 3, 140), true),
-                ("give_to_player", ToolDefBuilder.Bool("True to put directly in player inventory, false to spawn near player"), true),
-                ("tag", ToolDefBuilder.Str("Functional tag (e.g. key, tool, weapon, supply)", 2, 32), true),
-                ("bonus_or_heal", ToolDefBuilder.Int("Check bonus (1..2) or heal amount (1..20)", 0, 20), true)),
-            ToolDefBuilder.Function("god_spawn_character", "Spawn a new NPC or monster in the current area.",
-                ("name", ToolDefBuilder.Str("Character or creature name", 2, 48), true),
-                ("role", ToolDefBuilder.Str("Occupation or creature type", 2, 48), true),
-                ("goal", ToolDefBuilder.Str("Primary goal", 3, 120), true),
-                ("hostile", ToolDefBuilder.Bool("True for hostile monster, false for friendly/talkable NPC"), true),
-                ("humanoid", ToolDefBuilder.Bool(WorldGenerationCoordinator.HumanoidHint), true)),
-            ToolDefBuilder.Function("god_spawn_prop", "Spawn a new labeled 3D box prop/landmark in the current area.",
-                ("label", ToolDefBuilder.Str("Text shown on the box", 2, 48), true),
-                ("description", ToolDefBuilder.Str("Description", 3, 140), true),
-                ("solid", ToolDefBuilder.Bool("True if solid collider, false if pass-through"), true)),
-            ToolDefBuilder.Function("god_delete_object", "Delete a stuck/unwanted prop, item, or non-player character/monster.",
-                ("target_id", ToolDefBuilder.Str("ID of prop, item, or NPC/monster to remove", 2, 64), true)),
-            ToolDefBuilder.Function("god_edit_character", "Heal/revive, toggle hostility, set mood, or grant XP/LP/attribute points to any character (including player.main).",
-                ("character_id", ToolDefBuilder.Str("Character ID or 'player.main'", 2, 64), true),
-                ("full_heal", ToolDefBuilder.Bool("True to restore all resources and clear defeat"), true),
-                ("hostile", ToolDefBuilder.Bool("Set hostility state"), true),
-                ("grant_xp", ToolDefBuilder.Int("Additional XP to grant (0..5000)", 0, 5000), true),
-                ("grant_lp", ToolDefBuilder.Int("Additional Learning Points to grant (0..20)", 0, 20), true)),
-            ToolDefBuilder.Function("god_edit_situation", "Create, advance, or resolve any quest/situation so the player is never soft-locked.",
-                ("title_or_id", ToolDefBuilder.Str("Situation ID or title", 2, 64), true),
-                ("status", ToolDefBuilder.Str("Target status", 4, 16, "Active", "Changed", "Resolved", "Abandoned"), true),
-                ("note", ToolDefBuilder.Str("Updated description or resolution note", 3, 180), true)),
-            ToolDefBuilder.Function("god_unlock_or_add_exit", "Unlock all locked exits or create a new portal/route to another area.",
-                ("label", ToolDefBuilder.Str("Exit label (or 'unlock_all' to unlock every exit)", 2, 56), true),
-                ("direction", ToolDefBuilder.Str("north, south, east, or west", 4, 8), true),
-                ("target_concept", ToolDefBuilder.Str("Concept of destination area", 3, 120), true)),
-            ToolDefBuilder.Function("god_teleport_region", "Teleport the player immediately to an existing region ID or spawn point.",
-                ("region_id_or_spawn", ToolDefBuilder.Str("Region ID, or 'spawn' to unstuck player in current region", 2, 64), true)),
-            ToolDefBuilder.Function("god_alter_world_theme", "Shift the campaign's theme, tone, or advance world time.",
-                ("new_theme", ToolDefBuilder.Str("Updated world theme (empty to keep current)", 0, 120), true),
-                ("advance_minutes", ToolDefBuilder.Int("Minutes to advance world clock (0..10080)", 0, 10080), true))
-        };
 
         public JObject ExecuteGodTool(WorldRepository repo, string toolName, JObject args, List<string> auditLog)
         {
@@ -348,6 +295,7 @@ namespace EchoCradle.Rpg
                         PropRecord prop = FindPropFuzzy(reg, target);
                         if (prop != null && reg != null)
                         {
+                            repo.KeepRemoved("prop", prop);
                             reg.Props.Remove(prop);
                             string msg = $"[GOD] Removed prop '{prop.Label}' ({prop.Id}).";
                             auditLog.Add(msg);
@@ -358,6 +306,7 @@ namespace EchoCradle.Rpg
                         CharacterRecord ch = FindCharacterFuzzy(repo, target);
                         if (ch != null && ch.Kind != EntityKind.Player)
                         {
+                            repo.KeepRemoved("character", ch);
                             repo.Characters.Remove(ch.Id);
                             string msg = $"[GOD] Removed character '{ch.Name}' ({ch.Id}).";
                             auditLog.Add(msg);
@@ -370,6 +319,7 @@ namespace EchoCradle.Rpg
                         {
                             foreach (CharacterRecord owner in repo.Characters.Values)
                                 owner.InventoryItemIds.RemoveAll(id => string.Equals(id, item.Id, StringComparison.OrdinalIgnoreCase));
+                            repo.KeepRemoved("item", item);
                             repo.Items.Remove(item.Id);
                             string msg = $"[GOD] Removed item '{item.Name}' ({item.Id}).";
                             auditLog.Add(msg);
@@ -442,9 +392,8 @@ namespace EchoCradle.Rpg
                         }
                         else
                         {
-                            sit.Status = st;
+                            sit.Change(note, st, repo.Campaign.WorldMinutes);
                             sit.ResolutionSummary = note;
-                            sit.Description = note;
                         }
                         string msg = $"[GOD] Situation '{sit.Title}' -> {sit.Status}: {note}";
                         auditLog.Add(msg);
@@ -524,7 +473,10 @@ namespace EchoCradle.Rpg
                         int mins = Math.Max(0, (int?)args["advance_minutes"] ?? 0);
                         if (!string.IsNullOrWhiteSpace(newTheme))
                         {
+                            repo.RecordEvent("god.old_theme", $"Until now the world was: {repo.Campaign.WorldTheme}", "god", revealableToPlayer: false,
+                                detail: $"Until now the world was: {repo.Campaign.WorldTheme}. {repo.Campaign.WorldStyleShort}. {repo.Campaign.WorldStyleLong}");
                             repo.Campaign.WorldTheme = newTheme.Trim();
+                            repo.Campaign.WorldStyleShort = repo.Campaign.WorldStyleLong = ""; // They described the old theme.
                             if (reg != null)
                             {
                                 reg.BiomeStyle = repo.Campaign.WorldTheme;
@@ -580,10 +532,12 @@ namespace EchoCradle.Rpg
                 return (msg, auditLog);
             }
 
+            ConversationTurn asked = repo.Say(true, request);
             if (_client == null)
             {
                 string fb = ExecuteDeterministicGodFallback(repo, request, auditLog);
                 onDelta?.Invoke(fb);
+                repo.AppendExchange(ConversationRecord.GodId, asked, fb);
                 repo.SaveToDisk();
                 return (fb, auditLog);
             }
@@ -591,23 +545,11 @@ namespace EchoCradle.Rpg
             try
             {
                 JObject snapshot = ExecuteGodTool(repo, "god_inspect_world", new JObject { ["filter"] = "all" }, new List<string>());
-                JArray tools = BuildGodToolDeclarations();
                 Func<string, JObject, JObject> handler = (name, args) => ExecuteGodTool(repo, name, args, auditLog);
 
-                await _client.ResetSessionAsync(tools, handler, token).ConfigureAwait(false);
-                var messages = new JArray
-                {
-                    new JObject
-                    {
-                        ["role"] = "system",
-                        ["content"] = $"You are the omnipotent God/Cheat Mode Architect of EchoCradle. You have NO limits: immediately call the appropriate god_* tools to fulfill the user's fix, unstuck, clipping repair, item/NPC/prop spawn, quest resolution, stat grant, or world edit request. Current world snapshot: {snapshot.ToString(Formatting.None)}. Confirm concisely what you changed."
-                    },
-                    new JObject
-                    {
-                        ["role"] = "user",
-                        ["content"] = request
-                    }
-                };
+                JArray messages = _prompts.Load("god/command").Render(new PromptValues()
+                    .Set("god.world", snapshot.ToString(Formatting.None)).Set("input", request));
+                await _client.ResetSessionAsync(_prompts.Json<JArray>("god/command.tools"), handler, token).ConfigureAwait(false);
 
                 OrchestratorJob job = await _client.TextAsync(messages, 300, 0.3f, GameplayAgentService.LlmDeadlineMs, onDelta, token).ConfigureAwait(false);
                 if (auditLog.Count == 0 && IsActionOrientedRequest(request))
@@ -617,14 +559,17 @@ namespace EchoCradle.Rpg
                 string reply = WorldRepository.SanitizeAssistantProse(job.Text);
                 if (string.IsNullOrEmpty(reply))
                     reply = auditLog.Count > 0 ? string.Join(" ", auditLog) : "World inspected; ready for edits.";
+                repo.AppendExchange(ConversationRecord.GodId, asked, reply);
                 repo.SaveToDisk();
                 return (reply, auditLog);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception)
+            catch (Exception error)
             {
+                UnityEngine.Debug.LogWarning("Scripted God Mode answer instead of the model's: " + error.Message);
                 string fb = ExecuteDeterministicGodFallback(repo, request, auditLog);
                 onDelta?.Invoke(fb);
+                repo.AppendExchange(ConversationRecord.GodId, asked, fb);
                 repo.SaveToDisk();
                 return (fb, auditLog);
             }

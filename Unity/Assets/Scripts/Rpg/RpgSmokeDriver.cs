@@ -46,7 +46,7 @@ namespace EchoCradle.Rpg
 
             // Step 1: Interview -> World Creation
             _game.StartNewWorldInterview();
-            yield return WaitWhileBusy(60f);
+            yield return WaitWhileBusy(300f); // The first answer also waits for the language model to load.
             ScreenCapture.CaptureScreenshot(Path.Combine(outDir, "01-interview.png"));
 
             var interviewTask = _game.SubmitInterviewOrChatAsync(

@@ -1,0 +1,8 @@
+{
+  "opening": "Greet the player warmly and ask what kind of world setting they want to create and what their name is.",
+  "closing": "Give a short one-sentence sendoff into the world.",
+  "username": "What is your name?",
+  "style": "What world theme or genre mix shall we build?",
+  "character_concept": "Who is your character in this world?",
+  "ai_name": "What name will you give me, your narrator?"
+}

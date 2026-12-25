@@ -15,9 +15,17 @@ namespace EchoCradle.Rpg
         public long WorldMinutes { get; set; } = 480; // 08:00 Day 1
         public string PlayerName { get; set; } = "";
         public string CompanionName { get; set; } = "Echo";
+        /// <summary>The world the player asked for, in the player's words.</summary>
         public string WorldTheme { get; set; } = "";
+        /// <summary>The same style in a few words (pictures); empty uses <see cref="WorldTheme"/>.</summary>
+        public string WorldStyleShort { get; set; } = "";
+        /// <summary>The same style in a paragraph (texts); empty uses <see cref="WorldTheme"/>.</summary>
+        public string WorldStyleLong { get; set; } = "";
         public string Tone { get; set; } = "grounded adventure";
+        /// <summary>The plot hook everyone in the world knows; not about the player.</summary>
         public string Premise { get; set; } = "";
+        /// <summary>Why the player character is here and what it carries; other characters do not know it.</summary>
+        public string PlayerStory { get; set; } = "";
         public string PlayerConcept { get; set; } = "";
         public string CurrentRegionId { get; set; } = "";
         public string PlayerEntityId { get; set; } = "player.main";
@@ -192,6 +200,8 @@ namespace EchoCradle.Rpg
     {
         public string EventId { get; set; } = "";
         public long WorldMinute { get; set; }
+        /// <summary>Where the character was when learning it.</summary>
+        public string RegionId { get; set; } = "";
         public string Source { get; set; } = "witnessed";
         public string Summary { get; set; } = "";
         public bool IsBelief { get; set; }
@@ -200,7 +210,71 @@ namespace EchoCradle.Rpg
     public sealed class CharacterKnowledge
     {
         public string CharacterId { get; set; } = "";
+        /// <summary>Everything the character learned; never trimmed.</summary>
         public List<KnowledgeEntry> Entries { get; set; } = new List<KnowledgeEntry>();
+        public RollingSummary Summary { get; set; } = new RollingSummary();
+    }
+
+    /// <summary>
+    /// Short version of the first <see cref="Covered"/> entries of a list that keeps growing. The
+    /// entries themselves stay stored; prompts use this text plus the entries after it.
+    /// </summary>
+    public sealed class RollingSummary
+    {
+        public string Text { get; set; } = "";
+        public int Covered { get; set; }
+    }
+
+    public sealed class ConversationTurn
+    {
+        /// <summary>Game time when it was said.</summary>
+        public long WorldMinute { get; set; }
+        /// <summary>Where it was said; empty for the interview, which is before the game world.</summary>
+        public string RegionId { get; set; } = "";
+        /// <summary>Name of that place at the time.</summary>
+        public string Place { get; set; } = "";
+        public bool FromPlayer { get; set; }
+        public string Text { get; set; } = "";
+    }
+
+    /// <summary>Every word said between the player and one partner (a character, the narrator, ...).</summary>
+    public sealed class ConversationRecord
+    {
+        public const string NarratorId = "narrator";
+        public const string GodId = "god";
+        public const string InterviewId = "interview";
+
+        public int SchemaVersion { get; set; } = 1;
+        /// <summary>A character ID or one of the constants above.</summary>
+        public string PartnerId { get; set; } = "";
+        public List<ConversationTurn> Turns { get; set; } = new List<ConversationTurn>();
+        public RollingSummary Summary { get; set; } = new RollingSummary();
+    }
+
+    /// <summary>The story beyond the event journal: what is planned, and the short version of what happened.</summary>
+    public sealed class StoryRecord
+    {
+        public int SchemaVersion { get; set; } = 1;
+        /// <summary>Created in the background and not told to the player.</summary>
+        public string Hidden { get; set; } = "";
+        /// <summary>Short version of the events the player knows about.</summary>
+        public RollingSummary Revealed { get; set; } = new RollingSummary();
+    }
+
+    /// <summary>An earlier version of a situation, kept when it changes.</summary>
+    public sealed class SituationChange
+    {
+        public long WorldMinute { get; set; }
+        public string Description { get; set; } = "";
+        public SituationStatus Status { get; set; }
+    }
+
+    /// <summary>A record that left the world (used up, deleted), kept with the save.</summary>
+    public sealed class RemovedRecord
+    {
+        public long WorldMinute { get; set; }
+        public string Kind { get; set; } = "";
+        public Newtonsoft.Json.Linq.JObject Record { get; set; }
     }
 
     public sealed class ItemRecord
@@ -293,6 +367,15 @@ namespace EchoCradle.Rpg
         public List<string> Clues { get; set; } = new List<string>();
         public string Stakes { get; set; } = "";
         public string ResolutionSummary { get; set; } = "";
+        public List<SituationChange> Earlier { get; set; } = new List<SituationChange>();
+
+        /// <summary>Changes text and status and keeps the previous version.</summary>
+        public void Change(string description, SituationStatus status, long worldMinute)
+        {
+            Earlier.Add(new SituationChange { WorldMinute = worldMinute, Description = Description, Status = Status });
+            Description = description;
+            Status = status;
+        }
     }
 
     public sealed class EpisodeRecord
@@ -318,7 +401,10 @@ namespace EchoCradle.Rpg
         public string RegionId { get; set; } = "";
         public string ActorId { get; set; } = "";
         public string TargetId { get; set; } = "";
+        /// <summary>What a person would remember: plain words, no dice or points.</summary>
         public string Summary { get; set; } = "";
+        /// <summary>The full text (whole talk, dice, points) when <see cref="Summary"/> is only a short line; otherwise empty.</summary>
+        public string Detail { get; set; } = "";
         public bool RevealableToPlayer { get; set; } = true;
         public List<string> WitnessIds { get; set; } = new List<string>();
     }

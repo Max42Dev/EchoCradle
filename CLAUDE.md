@@ -29,6 +29,7 @@ package, so pytest must run from inside `orchestrator/`.
   voice interview, RPG runtime with generated 3D models and animated characters).
   Code in `Assets/Scripts/{Interview,Orchestration,CharacterPreview,Rpg}`.
   Config JSON in `Assets/Data/` (`OrchestratorGame.json` selects pipelines).
+  Every prompt is a file in `Assets/Data/Prompts/` (see its `README.md`), never in C#.
 - `orchestrator/` — Python local-model service (Strata, sherpa-onnx, visual
   workers), REST/WebSocket loopback API used by Unity.
 - `ideas/` — design docs; start at `ideas/model-orchestrator/game_idea/README.md`.

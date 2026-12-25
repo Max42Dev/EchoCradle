@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Interview;
+using EchoCradle.Prompts;
 using EchoCradle.Orchestration;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -21,7 +22,7 @@ public sealed class RealOrchestratorTests
             try
             {
                 var state = new InterviewState((JObject)config["schema"]);
-                await owner.Client.ResetSessionAsync(state.ToolDeclarations(), state.SessionHandler(), stop.Token);
+                await owner.Client.ResetSessionAsync(InterviewPrompt.Tools(state, PromptLibrary.Game), state.SessionHandler(), stop.Token);
                 var history = new JArray();
                 string[] replies = { "My name is Alex.", "A medieval fantasy world with floating islands.",
                     "Your name is Echo. I insist on that name.", "Actually, call me Morgan instead of Alex." };
@@ -35,7 +36,7 @@ public sealed class RealOrchestratorTests
                     try
                     {
                         response = await owner.Client.TextAsync(
-                            state.Messages(history, (JObject)config["prompts"], false, false),
+                            InterviewPrompt.Messages(state, history, PromptLibrary.Game),
                             (int)config["generation"]["maxTokens"], (float)config["generation"]["temperature"],
                             (int)config["generation"]["deadlineMs"], null, stop.Token);
                     }
@@ -73,7 +74,7 @@ public sealed class RealOrchestratorTests
                 var state = new InterviewState((JObject)config["schema"]);
                 state.AcceptTools(true);
                 var handler = state.SessionHandler();
-                await owner.Client.OpenSessionAsync(state.ToolDeclarations(), (name, arguments) =>
+                await owner.Client.OpenSessionAsync(InterviewPrompt.Tools(state, PromptLibrary.Game), (name, arguments) =>
                 {
                     Interlocked.Increment(ref calls);
                     return handler(name, arguments);

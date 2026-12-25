@@ -50,8 +50,7 @@ foreach (MethodInfo method in methods)
     {
         ["type"] = "function", ["function"] = new JObject
         {
-            ["name"] = name, ["description"] = tool.ProtocolTool.Description,
-            ["parameters"] = schema
+            ["name"] = name, ["parameters"] = schema
         }
     });
     string Quote(string value) => JsonConvert.ToString(value);
@@ -64,7 +63,20 @@ foreach (MethodInfo method in methods)
         $"(string)arguments[{Quote(parameter.Name!)}]"));
     cases.AppendLine($"                    return target.{method.Name}({arguments});");
 }
-string json = declarations.ToString(Formatting.None).Replace("\"", "\"\"");
+// The texts for the model live in a prompt file; without them it must match the source exactly.
+JArray prompt = JArray.Parse(File.ReadAllText(Path.Combine(root, "Unity/Assets/Data/Prompts/interview/turn.tools.json")));
+foreach (JProperty text in prompt.Descendants().OfType<JProperty>()
+             .Where(property => property.Name == "description" && property.Value.Type == JTokenType.String).ToList())
+    text.Remove();
+if (!JToken.DeepEquals(Sorted(prompt), Sorted(declarations)))
+    throw new InvalidOperationException("interview/turn.tools.json does not match the tools in InterviewState.cs:\n" +
+        declarations.ToString(Formatting.Indented));
+static JToken Sorted(JToken token) => token switch
+{
+    JObject value => new JObject(value.Properties().OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => new JProperty(p.Name, Sorted(p.Value)))),
+    JArray value => new JArray(value.Select(Sorted)),
+    _ => token.DeepClone()
+};
 string inputPath = Path.Combine(root, "Unity/Assets/Scripts/Interview/InterviewState.cs");
 string inputHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
     File.ReadAllText(inputPath).Replace("\r\n", "\n"))));
@@ -77,8 +89,6 @@ namespace EchoCradle.Interview
 {
     internal static class InterviewToolBindings
     {
-        internal static JArray Declarations() => JArray.Parse(@"{{json}}");
-
         internal static JObject Invoke(InterviewState target, string name, JObject arguments)
         {
             if (arguments == null) return new JObject { ["error"] = "invalid_arguments" };
@@ -98,11 +108,11 @@ else if (check)
 {
     if (!File.Exists(output) || File.ReadAllText(output).Replace("\r\n", "\n").TrimEnd() != source.TrimEnd())
         throw new InvalidOperationException("Generated tool bindings are stale; run ToolDefinitions.");
-    Console.WriteLine("Official MCP SDK tool declarations and direct bindings are up to date.");
+    Console.WriteLine("Tool bindings and the tool prompt file match InterviewState.cs.");
 }
 else
 {
     // Emission is performed by this explicit source generator, never at game runtime.
     File.WriteAllText(output, source, new UTF8Encoding(false));
-    Console.WriteLine($"Generated {methods.Length} tool declaration(s) and direct bindings.");
+    Console.WriteLine($"Generated {methods.Length} direct tool binding(s).");
 }

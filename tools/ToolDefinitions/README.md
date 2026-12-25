@@ -4,9 +4,11 @@ Local .NET 10 utility using `ModelContextProtocol.Core` 2.2.0. The Unity player
 does not reference the SDK or these tooling assemblies.
 
 - Source: `Unity/Assets/Scripts/Interview/InterviewState.cs`.
-- Metadata: official `[McpServerTool]`, standard `[Description]`, typed parameters.
+- Metadata: official `[McpServerTool]`, typed parameters.
+- Texts for the model: `Unity/Assets/Data/Prompts/interview/turn.tools.json`; the tool fails if
+  its names, parameters or schema differ from the source.
 - Schema: official `McpServerTool.Create(...).ProtocolTool.InputSchema`.
-- Output: committed `InterviewToolBindings.g.cs` with declarations/direct dispatch.
+- Output: committed `InterviewToolBindings.g.cs` with direct dispatch.
 - Invocation: Unity's existing authenticated orchestrator session callback.
 
 From the repository root, `dotnet run --project tools/ToolDefinitions/ToolDefinitions.csproj`

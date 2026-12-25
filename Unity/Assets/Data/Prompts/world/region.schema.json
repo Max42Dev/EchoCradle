@@ -1,0 +1,251 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "summary",
+    "npcs",
+    "threat",
+    "props",
+    "items",
+    "situation",
+    "frontier_exit"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Evocative place name fitting the setting",
+      "minLength": 2,
+      "maxLength": 52
+    },
+    "summary": {
+      "type": "string",
+      "description": "Vivid 1-2 sentence sensory description of the locale",
+      "minLength": 12,
+      "maxLength": 260
+    },
+    "npcs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "role",
+          "personality",
+          "goal",
+          "humanoid"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Character name",
+            "minLength": 2,
+            "maxLength": 40
+          },
+          "role": {
+            "type": "string",
+            "description": "Setting-appropriate calling or title",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "personality": {
+            "type": "string",
+            "description": "Two comma-separated traits",
+            "minLength": 3,
+            "maxLength": 64
+          },
+          "goal": {
+            "type": "string",
+            "description": "What they want right now",
+            "minLength": 4,
+            "maxLength": 140
+          },
+          "humanoid": {
+            "type": "boolean",
+            "description": "True if the body is human-shaped: upright on two legs with two arms and a head (people, elves, goblins, golems, robots). False for beasts, serpents, insects, swarms, slimes, plants, spirits or machines without that shape."
+          }
+        }
+      },
+      "description": "1 to 2 talkable characters with independent motives in this locale."
+    },
+    "threat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "role",
+        "goal",
+        "humanoid"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Creature or adversary name",
+          "minLength": 2,
+          "maxLength": 44
+        },
+        "role": {
+          "type": "string",
+          "description": "Creature/adversary classification",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "goal": {
+          "type": "string",
+          "description": "Instinct or immediate motive",
+          "minLength": 4,
+          "maxLength": 130
+        },
+        "humanoid": {
+          "type": "boolean",
+          "description": "True if the body is human-shaped: upright on two legs with two arms and a head (people, elves, goblins, golems, robots). False for beasts, serpents, insects, swarms, slimes, plants, spirits or machines without that shape."
+        }
+      },
+      "description": "An active hostile creature, adversary, or guardian native to this setting."
+    },
+    "props": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "description",
+          "interaction_hint",
+          "difficulty"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Short 3D object name (authentic to setting)",
+            "minLength": 2,
+            "maxLength": 44
+          },
+          "description": {
+            "type": "string",
+            "description": "Appearance and narrative relevance",
+            "minLength": 6,
+            "maxLength": 160
+          },
+          "interaction_hint": {
+            "type": "string",
+            "description": "Concrete action the player can try",
+            "minLength": 4,
+            "maxLength": 96
+          },
+          "difficulty": {
+            "type": "integer",
+            "description": "Target 7 (easy), 10 (standard), or 13 (hard)",
+            "minimum": 7,
+            "maximum": 15
+          }
+        }
+      },
+      "description": "2 interactive physical landmarks or objects in the scene."
+    },
+    "items": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "description",
+          "consumable_heal"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Setting-authentic item name",
+            "minLength": 2,
+            "maxLength": 44
+          },
+          "description": {
+            "type": "string",
+            "description": "What it is and how it helps",
+            "minLength": 6,
+            "maxLength": 150
+          },
+          "consumable_heal": {
+            "type": "boolean",
+            "description": "True if restorative consumable, false if tool/weapon/relic (+1 check)"
+          }
+        }
+      },
+      "description": "2 setting-authentic items lying in the area (one gear/tool, one restorative consumable)."
+    },
+    "situation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "description",
+        "stakes"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Compelling quest/situation title",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "description": "What is unfolding and why it matters",
+          "minLength": 10,
+          "maxLength": 240
+        },
+        "stakes": {
+          "type": "string",
+          "description": "Consequences of action or inaction",
+          "minLength": 6,
+          "maxLength": 160
+        }
+      },
+      "description": "Open-ended plot situation connecting the locals, threat, and landmarks with multiple ways to engage."
+    },
+    "frontier_exit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "direction",
+        "target_concept"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Visible route, gate, trail, or passage name",
+          "minLength": 3,
+          "maxLength": 52
+        },
+        "direction": {
+          "type": "string",
+          "description": "Compass direction",
+          "minLength": 4,
+          "maxLength": 5,
+          "enum": [
+            "north",
+            "east",
+            "west"
+          ]
+        },
+        "target_concept": {
+          "type": "string",
+          "description": "What uncharted locale lies beyond and why someone might go there",
+          "minLength": 8,
+          "maxLength": 170
+        }
+      },
+      "description": "Route leading onward to an unexplored neighboring area."
+    }
+  },
+  "description": "Complete setting-authentic region bundle authored for the campaign."
+}

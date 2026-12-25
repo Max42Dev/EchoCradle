@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, runtime_checkable
 
+from . import prompts
+
 
 @dataclass(frozen=True)
 class ToolSpec:
@@ -257,6 +259,8 @@ class JsonConfigTool:
             for name, spec in self._properties.items()
         )
 
+        texts = prompts.load("json_document")
+
         def invoke(arguments: dict[str, Any]) -> Any:
             field_name = arguments.get("field")
             if not isinstance(field_name, str):
@@ -276,39 +280,21 @@ class JsonConfigTool:
         return _FnTool(
             ToolSpec(
                 name=f"{self.name}_set",
-                description=(
-                    f"Set or update one field of {self.description}. "
-                    f"An existing value is overwritten, not appended; fields already "
-                    f"filled remain editable. Call this for every new, corrected, "
-                    f"or confirmed value, even if that field is not missing. "
-                    f"Saying a value in your reply does not update the document; "
-                    f"the tool must be called. Returns the whole document, which fields "
-                    f"are still missing, and any problems.\n"
-                    f"The fields, and what belongs in each:\n{fields}"
-                ),
+                description=prompts.fill(texts["tool"], document=self.description,
+                                         field_list=fields),
                 parameters={
                     "type": "object",
                     "properties": {
                         "field": {
                             "type": "string",
                             "enum": list(self._properties),
-                            "description": (
-                                "Which field to set or overwrite, including an already-filled "
-                                "field. Choose by what the value is, "
-                                "not by the order it was given: "
-                                + "; ".join(
-                                    f"{name} = {spec.get('description', '')}"
-                                    for name, spec in self._properties.items()
-                                )
-                            ),
+                            "description": prompts.fill(texts["field"], field_meanings="; ".join(
+                                f"{name} = {spec.get('description', '')}"
+                                for name, spec in self._properties.items())),
                         },
                         "value": {
                             "type": "string",
-                            "description": (
-                                "The complete new value to store, replacing any previous "
-                                "value in this field. Free text; preserve the user's "
-                                "intended wording, resolving explicit spelling or corrections."
-                            ),
+                            "description": texts["value"],
                         },
                     },
                     "required": ["field", "value"],

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Interview;
 using EchoCradle.Orchestration;
+using EchoCradle.Prompts;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -81,6 +82,8 @@ namespace EchoCradle.Rpg
         private WorldGenerationCoordinator _worldArchitect;
         private GameplayAgentService _agentService;
         private GodModeAgentService _godService;
+        private SummaryKeeper _summaries;
+        private GameClock _clock;
         private List<SaveSlotSummary> _saveSlots = new List<SaveSlotSummary>();
         private readonly Dictionary<string, int> _selectedSaveHistoryIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private string _openSaveDropdownSlotId = "";
@@ -292,15 +295,15 @@ namespace EchoCradle.Rpg
 
         private void LoadLaunchConfiguration()
         {
-            string buildRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-            string projectRoot = Directory.Exists(Path.Combine(buildRoot, "Assets"))
-                ? buildRoot
-                : Path.GetFullPath(Path.Combine(buildRoot, "../.."));
+            string projectRoot = PromptLibrary.ProjectRoot();
 
             string dataFile = Path.Combine(projectRoot, "Assets", "Data", "Interview.json");
             _baseConfig = File.Exists(dataFile)
                 ? JObject.Parse(File.ReadAllText(dataFile, Encoding.UTF8))
                 : DefaultRuntimeConfig();
+
+            _clock = new GameClock((double)JObject.Parse(
+                File.ReadAllText(Path.Combine(projectRoot, "Assets", "Data", "World.json"), Encoding.UTF8))["realMinutesPerDay"]);
 
             string defaultGameCfg = Path.Combine(projectRoot, "Assets", "Data", "OrchestratorGame.json");
             if (!File.Exists(defaultGameCfg))
@@ -433,6 +436,7 @@ namespace EchoCradle.Rpg
             _worldArchitect = new WorldGenerationCoordinator(client);
             _agentService = new GameplayAgentService(client);
             _godService = new GodModeAgentService(client, _worldArchitect);
+            _summaries = new SummaryKeeper(new TextShortener(PromptLibrary.Game, client));
         }
 
         private void Update()
@@ -451,6 +455,7 @@ namespace EchoCradle.Rpg
 
             UpdateCursorCapture();
             if (_phase != GamePhase.Exploring || _repo == null) return;
+            _clock.Tick(_repo, Time.deltaTime);
             UpdateNearbyStatus();
 
             if (_repo.SceneVersion != _renderedSceneVersion || _repo.Campaign.CurrentRegionId != _renderedRegionId)
@@ -564,7 +569,7 @@ namespace EchoCradle.Rpg
             if (Input.GetKeyDown(KeyCode.F4) || Input.GetKeyDown(KeyCode.BackQuote)) ToggleTab(HudTab.GodMode);
             if (Input.GetKeyDown(KeyCode.F5) && _repo != null)
             {
-                _repo.SaveToDisk();
+                _repo.SaveToDisk(restorePoint: true);
                 AppendFeed("[Save] World saved to " + _repo.SaveFolder);
                 PlaySfx(_sfxSuccess);
             }
@@ -823,6 +828,12 @@ namespace EchoCradle.Rpg
                 _repo = await _worldArchitect.BuildCampaignWorldAsync(
                     playerName, worldTheme, companionName, characterConcept, "adaptive adventure",
                     seed, slotFolder, msg => _busyMessage = msg, _appCts.Token);
+                foreach (JToken message in _interviewHistory)
+                    _repo.AppendTurn(ConversationRecord.InterviewId, new ConversationTurn
+                    {
+                        WorldMinute = _repo.Campaign.WorldMinutes, FromPlayer = (string)message["role"] == "user", Text = (string)message["content"]
+                    });
+                _repo.SaveToDisk();
 
                 await EnterExplorationFromRepoAsync("Preparing your new world");
             }
@@ -862,7 +873,7 @@ namespace EchoCradle.Rpg
             if (_quitting) return;
             if (_repo != null && _phase == GamePhase.Exploring)
             {
-                try { _repo.SaveToDisk(); }
+                try { _repo.SaveToDisk(restorePoint: true); }
                 catch (Exception) { }
             }
             _quitting = true;
@@ -933,7 +944,7 @@ namespace EchoCradle.Rpg
             RegionRecord reg = _repo.CurrentRegion;
             _narratorBanner = $"{reg?.Name} — {reg?.Summary}";
             if (!string.IsNullOrWhiteSpace(_repo.Campaign.Premise))
-                AppendFeed($"[Campaign] {_repo.Campaign.Premise}");
+                AppendFeed($"[Campaign] {_repo.Campaign.Premise} {_repo.Campaign.PlayerStory}".TrimEnd());
             AppendFeed($"[{_repo.Campaign.CompanionName}] Welcome to {reg?.Name} ({_repo.Campaign.WorldTheme}). {reg?.Summary}");
             foreach (SituationRecord sit in _repo.DiscoveredSituations().Where(s => s.Status == SituationStatus.Active))
                 AppendFeed($"[Situation] {sit.Title}: {sit.Description}");
@@ -949,7 +960,7 @@ namespace EchoCradle.Rpg
             _activeNpcConversationId = "";
             if (_repo != null)
             {
-                try { _repo.SaveToDisk(); }
+                try { _repo.SaveToDisk(restorePoint: true); }
                 catch (Exception error) { Debug.LogWarning("Save before menu failed: " + error.Message); }
             }
             if (_worldRoot != null) Destroy(_worldRoot);
@@ -1086,17 +1097,14 @@ namespace EchoCradle.Rpg
         {
             OrchestratorClient client = _owner?.Client;
             int generations = _sceneAssets.GenerationsStarted;
-            if (client == null || !_companionReady || generations == _generationsAtWake) return;
+            if (client == null || _repo == null || !_companionReady || generations == _generationsAtWake) return;
             // The first loading screen always waits: the startup load may still run.
             _prepWaking = true;
             _prepWakeStartedAt = Time.realtimeSinceStartupAsDouble;
             try
             {
-                var messages = new JArray
-                {
-                    new JObject { ["role"] = "system", ["content"] = "You narrate a tabletop RPG. Read the notes, then answer {\"ready\": true}." },
-                    new JObject { ["role"] = "user", ["content"] = WakeNotes() }
-                };
+                JArray messages = PromptLibrary.Game.Load("storyteller/wake")
+                    .Render(new GameStore(_repo).Values(PromptAudience.PlayerFacing));
                 // A one-shot without the conversation session (not open yet on the first screen).
                 var schema = new JObject
                 {
@@ -1115,33 +1123,6 @@ namespace EchoCradle.Rpg
                 LastWakeSeconds = Time.realtimeSinceStartupAsDouble - _prepWakeStartedAt;
                 Debug.Log("STORYTELLER_AWAKE seconds=" + LastWakeSeconds.ToString("F1"));
             }
-        }
-
-        /// <summary>About 4000 characters of the current region's text (varied, game-like words).</summary>
-        private string WakeNotes()
-        {
-            var notes = new StringBuilder();
-            WorldRepository repo = _repo;
-            if (repo != null)
-            {
-                lock (repo.SyncRoot)
-                {
-                    RegionRecord reg = repo.CurrentRegion;
-                    if (reg != null) notes.Append(reg.Name).Append(": ").Append(reg.Summary).AppendLine();
-                    foreach (PropRecord prop in reg?.Props ?? new List<PropRecord>())
-                        notes.Append(prop.Label).Append(": ").Append(prop.Description).Append(' ').Append(prop.InteractionHint).AppendLine();
-                    foreach (CharacterRecord ch in repo.Characters.Values)
-                        if (reg != null && ch.RegionId == reg.Id)
-                            notes.Append(ch.Name).Append(", ").Append(ch.Role).Append(" (").Append(ch.Mood).Append(')').AppendLine();
-                    foreach (RegionRecord other in repo.Regions.Values)
-                    {
-                        if (notes.Length > 4000) break;
-                        notes.Append(other.Name).Append(": ").Append(other.Summary).AppendLine();
-                    }
-                }
-            }
-            if (notes.Length == 0) notes.Append("The adventure begins.");
-            return notes.Length > 4000 ? notes.ToString(0, 4000) : notes.ToString();
         }
 
         /// <summary>
@@ -1279,35 +1260,17 @@ namespace EchoCradle.Rpg
                 {
                     AppendFeed("[You] " + playerMessage);
                     _interviewHistory.Add(InterviewState.Message("user", playerMessage));
-                    while (_interviewHistory.Count > 16) _interviewHistory.RemoveAt(0);
                     ApplyDirectInterviewFallbackHeuristic(playerMessage);
                 }
 
                 string assistantReply;
                 if (_companionReady && _owner != null)
                 {
-                    var prompts = new JObject
-                    {
-                        ["system"] = "You are EchoCradle's adaptive tabletop RPG Narrator conducting a brief setup interview. First call config_set for any preference the player provided, then speak briefly (1-3 sentences). Fields: username (player's name), style (any world setting/genre blend, e.g. sci-fi-medieval, solarpunk noir, mythic bronze age), character_concept (who the player is in this world), ai_name (your narrator name). Record direct answers immediately without asking redundant confirmations. When nothing is missing, welcome them into their new world.",
-                        ["opening"] = "Greet the player warmly and ask what kind of world setting they want to create and what their name is.",
-                        ["state"] = "Private state: recorded={recorded}; missing={missing}. Call config_set for supplied values first. Next missing question: {question}.",
-                        ["interrupted"] = "Player interrupted; respond to their latest input.",
-                        ["stalled"] = "Record any supplied value with config_set now or ask one concise question.",
-                        ["closingQuestion"] = "Give a short one-sentence sendoff into the world.",
-                        ["questions"] = new JObject
-                        {
-                            ["username"] = "What is your name?",
-                            ["style"] = "What world theme or genre mix shall we build?",
-                            ["character_concept"] = "Who is your character in this world?",
-                            ["ai_name"] = "What name will you give me, your narrator?"
-                        }
-                    };
-
                     _interviewState.AcceptTools(true);
                     try
                     {
-                        await _owner.Client.ResetSessionAsync(_interviewState.ToolDeclarations(), _interviewState.SessionHandler(), _appCts.Token);
-                        JArray msgs = _interviewState.Messages(_interviewHistory, prompts, false, false);
+                        await _owner.Client.ResetSessionAsync(InterviewPrompt.Tools(_interviewState, PromptLibrary.Game), _interviewState.SessionHandler(), _appCts.Token);
+                        JArray msgs = InterviewPrompt.Messages(_interviewState, _interviewHistory, PromptLibrary.Game);
                         OrchestratorJob job = await _owner.Client.TextAsync(msgs, 220, 0.6f, GameplayAgentService.LlmDeadlineMs, null, _appCts.Token,
                             conversationId: GameplayAgentService.ConversationKey("interview", null));
                         assistantReply = WorldRepository.SanitizeAssistantProse(job.Text);
@@ -1330,7 +1293,6 @@ namespace EchoCradle.Rpg
                     _narratorBanner = assistantReply;
                     AppendFeed("[Narrator] " + assistantReply);
                     _interviewHistory.Add(InterviewState.Message("assistant", assistantReply));
-                    while (_interviewHistory.Count > 16) _interviewHistory.RemoveAt(0);
                     if (_voiceEnabled) _ = SpeakTextAsync(assistantReply);
                 }
 
@@ -1434,7 +1396,8 @@ namespace EchoCradle.Rpg
                 case WorldObjectKind.Npc:
                 {
                     _activeNpcConversationId = target.EntityId;
-                    _ = TalkToNpcInternalAsync(target.EntityId, "Greetings! Tell me what is happening here and how I can get involved.");
+                    _ = TalkToNpcInternalAsync(target.EntityId,
+                        PromptLibrary.Game.Load("npc/greeting").RenderText("text", new GameStore(_repo).Values(PromptAudience.PlayerFacing, target.EntityId)));
                     break;
                 }
                 case WorldObjectKind.Monster:
@@ -1474,6 +1437,7 @@ namespace EchoCradle.Rpg
                 _narratorBanner = $"{speaker}: {reply}";
                 if (_voiceEnabled) _ = SpeakTextAsync(reply);
                 await TriggerDirectorCheckAsync();
+                _ = UpdateSummariesAsync(npcId);
             }
             finally
             {
@@ -1495,7 +1459,7 @@ namespace EchoCradle.Rpg
 
         /// <summary>Automated play-tests: write the region behind a frontier exit without travelling there.</summary>
         public Task<RegionRecord> AuthorFrontierForTestAsync(RegionExit exit) =>
-            _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, token: _appCts.Token, aheadOfTime: true);
+            _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, token: _appCts.Token);
 
         /// <summary>Automated play-tests: travel through an exit through the normal path.</summary>
         public Task TravelThroughExitForTestAsync(string exitId)
@@ -1519,6 +1483,7 @@ namespace EchoCradle.Rpg
                 PlaySfx(_sfxInteract);
                 if (_voiceEnabled) _ = SpeakTextAsync(narration);
                 await TriggerDirectorCheckAsync();
+                _ = UpdateSummariesAsync(ConversationRecord.NarratorId);
             }
             finally
             {
@@ -1675,6 +1640,14 @@ namespace EchoCradle.Rpg
                           " generationCalls=" + report.GenerationCalls + " seconds=" + report.Seconds.ToString("F2") +
                           (report.Error.Length > 0 ? " error=\"" + report.Error + "\"" : ""));
             }
+        }
+
+        /// <summary>Refreshes the short versions prompts use, in the background; the next save stores them.</summary>
+        private async Task UpdateSummariesAsync(string partnerId)
+        {
+            try { await _summaries.UpdateAsync(_repo, partnerId, _appCts.Token); }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Debug.LogWarning("Summaries not updated: " + error.Message); }
         }
 
         private async Task TriggerDirectorCheckAsync()
@@ -1847,7 +1820,7 @@ namespace EchoCradle.Rpg
                 }
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 RegionRecord created = await _game._worldArchitect.GenerateFrontierRegionAsync(repo, exit, null, token,
-                    OrchestratorPriority.Background, aheadOfTime: true, sourceRegion: source);
+                    OrchestratorPriority.Background, sourceRegion: source);
                 Debug.Log("NEARBY_AUTHORED region=" + created.Id + " name=\"" + created.Name + "\" from=" + sourceRegionId +
                           " exit=" + exitId + " seconds=" + clock.Elapsed.TotalSeconds.ToString("F1"));
                 return created.Id;
@@ -2635,7 +2608,7 @@ namespace EchoCradle.Rpg
             GUI.backgroundColor = prevBg;
             if (GUI.Button(new Rect(bx + 400f, 13f, 54f, 34f), "Save"))
             {
-                _repo.SaveToDisk();
+                _repo.SaveToDisk(restorePoint: true);
                 AppendFeed("[Save] Saved to disk.");
             }
             bool guiWasEnabled = GUI.enabled;

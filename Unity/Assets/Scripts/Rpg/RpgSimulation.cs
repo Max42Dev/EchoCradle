@@ -102,6 +102,7 @@ namespace EchoCradle.Rpg
                         : item.RestoreResourceId;
                     int gained = ProgressionKernel.ModifyResource(actor, repo.Manifest, resId, item.RestoreAmount);
                     actor.InventoryItemIds.RemoveAll(id => string.Equals(id, item.Id, StringComparison.OrdinalIgnoreCase));
+                    repo.KeepRemoved("item", item);
                     repo.Items.Remove(item.Id);
                     repo.AdvanceTime(1);
                     DurableEvent healEv = repo.RecordEvent("item.consume", $"{actor.Name} used {item.Name} (+{gained} restored).", actor.Id, item.Id);
@@ -188,11 +189,12 @@ namespace EchoCradle.Rpg
 
                 repo.AdvanceTime(10);
                 int xp = 0;
-                string outcomeMsg;
+                string plain, numbers; // What people remember; dice and points for the player.
                 if (check.Band == CheckOutcomeBand.Miss)
                 {
                     repo.AdvanceTime(10); // extra complication time cost rather than automatic damage (spec §7)
-                    outcomeMsg = $"{actor.Name} attempted '{prop.InteractionHint}' on {prop.Label} and came up short ({check.Summary}; +10m delay).";
+                    plain = $"{actor.Name} attempted '{prop.InteractionHint}' on {prop.Label} and came up short";
+                    numbers = $"{check.Summary}; +10m delay";
                 }
                 else if (check.Band == CheckOutcomeBand.SuccessWithCost)
                 {
@@ -202,17 +204,20 @@ namespace EchoCradle.Rpg
                     ProgressionKernel.ModifyResource(actor, repo.Manifest, integrity, -1);
                     xp = repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: true, discoveryMade: true, actor.Id);
                     AdvanceSituationOnProgress(linkedSit, $"{actor.Name} overcame {prop.Label} at some personal strain.");
-                    outcomeMsg = $"{actor.Name} succeeded with cost on {prop.Label} ({check.Summary}; -1 integrity, +10m, +{xp} XP).";
+                    plain = $"{actor.Name} succeeded with cost on {prop.Label}";
+                    numbers = $"{check.Summary}; -1 integrity, +10m, +{xp} XP";
                 }
                 else
                 {
                     prop.IsResolved = true;
                     xp = repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: true, discoveryMade: true, actor.Id);
                     AdvanceSituationOnProgress(linkedSit, $"{actor.Name} cleanly mastered {prop.Label}.");
-                    outcomeMsg = $"{actor.Name} achieved a clean success on {prop.Label}! ({check.Summary}; +{xp} XP).";
+                    plain = $"{actor.Name} achieved a clean success on {prop.Label}";
+                    numbers = $"{check.Summary}; +{xp} XP";
                 }
 
-                DurableEvent ev = repo.RecordEvent("task.prop", outcomeMsg, actor.Id, prop.Id);
+                string outcomeMsg = $"{plain} ({numbers}).";
+                DurableEvent ev = repo.RecordEvent("task.prop", plain + ".", actor.Id, prop.Id, detail: outcomeMsg);
                 repo.BumpSceneVersion();
                 return SimulationResult.Success(outcomeMsg, check, xp, ev.Id);
             }
@@ -323,11 +328,16 @@ namespace EchoCradle.Rpg
                 }
 
                 string fullSummary = string.Join(" ", msgParts);
-                DurableEvent ev = repo.RecordEvent("combat.exchange", fullSummary, attacker.Id, defender.Id);
+                DurableEvent ev = repo.RecordEvent("combat.exchange",
+                    fullSummary.Replace($" ({check.Summary})", "").Replace($" (+{xp} XP)", ""), attacker.Id, defender.Id, detail: fullSummary);
                 repo.BumpSceneVersion();
                 return SimulationResult.Success(fullSummary, check, xp, ev.Id);
             }
         }
+
+        /// <summary>The result of a check in plain words.</summary>
+        public static string InWords(CheckOutcomeBand band) =>
+            band == CheckOutcomeBand.Miss ? "failed" : band == CheckOutcomeBand.SuccessWithCost ? "succeeded at a cost" : "succeeded";
 
         public static SimulationResult ResolveSocialCheck(
             WorldRepository repo,
@@ -364,11 +374,12 @@ namespace EchoCradle.Rpg
 
                 repo.AdvanceTime(5);
                 int xp = 0;
-                string summary;
+                string plain, numbers;
                 if (check.Band == CheckOutcomeBand.Miss)
                 {
                     AdjustRelationship(npc, actor.Id, trustDelta: -1, fearDelta: 0, note: $"Unconvincing {approach}");
-                    summary = $"{actor.Name}'s {approach} with {npc.Name} fell flat ({check.Summary}).";
+                    plain = $"{actor.Name}'s {approach} with {npc.Name} fell flat";
+                    numbers = check.Summary;
                 }
                 else if (check.Band == CheckOutcomeBand.SuccessWithCost)
                 {
@@ -376,7 +387,8 @@ namespace EchoCradle.Rpg
                     npc.IsHostile = false;
                     xp = repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: true, discoveryMade: true, actor.Id);
                     AdvanceSituationOnProgress(linkedSit, $"{actor.Name} reached a costly compromise with {npc.Name}.");
-                    summary = $"{npc.Name} reluctantly agreed to {actor.Name}'s {approach}, expecting a favor in return ({check.Summary}; +{xp} XP).";
+                    plain = $"{npc.Name} reluctantly agreed to {actor.Name}'s {approach}, expecting a favor in return";
+                    numbers = $"{check.Summary}; +{xp} XP";
                 }
                 else
                 {
@@ -385,10 +397,12 @@ namespace EchoCradle.Rpg
                     npc.Mood = "cooperative";
                     xp = repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: true, discoveryMade: true, actor.Id);
                     AdvanceSituationOnProgress(linkedSit, $"{actor.Name} won {npc.Name}'s cooperation.");
-                    summary = $"{npc.Name} was genuinely convinced by {actor.Name}'s {approach}! ({check.Summary}; +{xp} XP).";
+                    plain = $"{npc.Name} was genuinely convinced by {actor.Name}'s {approach}";
+                    numbers = $"{check.Summary}; +{xp} XP";
                 }
 
-                DurableEvent ev = repo.RecordEvent("social.check", summary, actor.Id, npc.Id);
+                string summary = $"{plain} ({numbers}).";
+                DurableEvent ev = repo.RecordEvent("social.check", plain + ".", actor.Id, npc.Id, detail: summary);
                 repo.BumpSceneVersion();
                 return SimulationResult.Success(summary, check, xp, ev.Id);
             }
@@ -475,6 +489,7 @@ namespace EchoCradle.Rpg
                     return SimulationResult.Fail("REST_COOLDOWN", msg);
 
                 DurableEvent ev = repo.RecordEvent("character.rest", $"{actor.Name}: {msg}", actor.Id);
+                repo.MarkRestorePoint();
                 repo.BumpSceneVersion();
                 return SimulationResult.Success(msg, eventId: ev.Id);
             }
@@ -496,6 +511,7 @@ namespace EchoCradle.Rpg
                 player.Position = new Vec3Data(dest.SpawnPoint.X, dest.SpawnPoint.Y, dest.SpawnPoint.Z);
                 repo.AdvanceTime(15);
                 DurableEvent ev = repo.RecordEvent("world.travel", $"{player.Name} traveled to {dest.Name}.", player.Id, dest.Id);
+                repo.MarkRestorePoint();
                 repo.BumpSceneVersion();
                 return SimulationResult.Success($"Arrived at {dest.Name}.", eventId: ev.Id);
             }
@@ -517,7 +533,7 @@ namespace EchoCradle.Rpg
             rel.Trust = Math.Max(-10, Math.Min(10, rel.Trust + trustDelta));
             rel.Fear = Math.Max(0, Math.Min(10, rel.Fear + fearDelta));
             if (!string.IsNullOrWhiteSpace(note))
-                rel.Note = note.Length > 140 ? note.Substring(0, 140) : note;
+                rel.Note = note;
         }
 
         /// <summary>

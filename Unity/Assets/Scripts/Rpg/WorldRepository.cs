@@ -49,6 +49,9 @@ namespace EchoCradle.Rpg
         public Dictionary<string, SituationRecord> Situations { get; } = new Dictionary<string, SituationRecord>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, CharacterKnowledge> Knowledge { get; } = new Dictionary<string, CharacterKnowledge>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, EpisodeRecord> Episodes { get; } = new Dictionary<string, EpisodeRecord>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, ConversationRecord> Conversations { get; } = new Dictionary<string, ConversationRecord>(StringComparer.OrdinalIgnoreCase);
+        public StoryRecord Story { get; private set; } = new StoryRecord();
+        public List<RemovedRecord> Removed { get; } = new List<RemovedRecord>();
         public List<DurableEvent> Events { get; } = new List<DurableEvent>();
         public HashSet<string> AwardLedger { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, long> ChallengeCooldowns { get; } = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -75,6 +78,9 @@ namespace EchoCradle.Rpg
                 Items.Clear();
                 Situations.Clear();
                 Knowledge.Clear();
+                Conversations.Clear();
+                Story = new StoryRecord();
+                Removed.Clear();
                 Episodes.Clear();
                 Events.Clear();
                 AwardLedger.Clear();
@@ -152,7 +158,8 @@ namespace EchoCradle.Rpg
             string actorId = "",
             string targetId = "",
             bool revealableToPlayer = true,
-            IEnumerable<string> explicitWitnesses = null)
+            IEnumerable<string> explicitWitnesses = null,
+            string detail = "")
         {
             lock (_sync)
             {
@@ -182,6 +189,7 @@ namespace EchoCradle.Rpg
                     ActorId = actorId ?? "",
                     TargetId = targetId ?? "",
                     Summary = summary ?? "",
+                    Detail = detail ?? "",
                     RevealableToPlayer = revealableToPlayer,
                     WitnessIds = witnesses.ToList()
                 };
@@ -217,12 +225,55 @@ namespace EchoCradle.Rpg
             {
                 EventId = eventId ?? "",
                 WorldMinute = Campaign.WorldMinutes,
+                RegionId = Characters.TryGetValue(characterId, out CharacterRecord learner) ? learner.RegionId : Campaign.CurrentRegionId,
                 Source = string.IsNullOrWhiteSpace(source) ? "memory" : source,
-                Summary = summary.Length > 320 ? summary.Substring(0, 320) : summary,
+                Summary = summary,
                 IsBelief = isBelief
             });
-            while (kn.Entries.Count > 32)
-                kn.Entries.RemoveAt(0);
+        }
+
+        /// <summary>
+        /// A line spoken now, marked with game time and place. Make the player's line when it is said:
+        /// the answer may come some game minutes later.
+        /// </summary>
+        public ConversationTurn Say(bool fromPlayer, string text)
+        {
+            lock (_sync)
+                return new ConversationTurn
+                {
+                    WorldMinute = Campaign.WorldMinutes, RegionId = Campaign.CurrentRegionId ?? "", Place = CurrentRegion?.Name ?? "",
+                    FromPlayer = fromPlayer, Text = text ?? ""
+                };
+        }
+
+        /// <summary>Stores what the player said and the answer given now, word for word.</summary>
+        public void AppendExchange(string partnerId, ConversationTurn asked, string reply)
+        {
+            lock (_sync)
+            {
+                AppendTurn(partnerId, asked);
+                AppendTurn(partnerId, Say(false, reply));
+            }
+        }
+
+        public void AppendTurn(string partnerId, ConversationTurn turn)
+        {
+            lock (_sync)
+            {
+                if (!Conversations.TryGetValue(partnerId, out ConversationRecord record))
+                {
+                    record = new ConversationRecord { PartnerId = partnerId };
+                    Conversations[partnerId] = record;
+                }
+                record.Turns.Add(turn);
+            }
+        }
+
+        /// <summary>Keeps a copy of a record that is about to leave the world.</summary>
+        public void KeepRemoved(string kind, object record)
+        {
+            lock (_sync)
+                Removed.Add(new RemovedRecord { WorldMinute = Campaign.WorldMinutes, Kind = kind, Record = JObject.FromObject(record) });
         }
 
         public EpisodeRecord EnsureActiveEpisode(string situationId, string title, string fingerprint)
@@ -290,140 +341,19 @@ namespace EchoCradle.Rpg
             }
         }
 
-        /// <summary>Builds a strictly scoped view for an NPC so private/unwitnessed facts never leak.</summary>
-        public JObject BuildCharacterAuthorizedView(string characterId)
+        /// <summary>
+        /// Game time that passes while playing. Never waits: returns false when the world is in use, for
+        /// example by a save. It is no change of the world, so the revision stays.
+        /// </summary>
+        public bool TryPassTime(int minutes)
         {
-            lock (_sync)
+            if (!System.Threading.Monitor.TryEnter(_sync)) return false;
+            try
             {
-                if (!Characters.TryGetValue(characterId, out CharacterRecord self))
-                    return new JObject { ["error"] = "character_not_found" };
-
-                Regions.TryGetValue(self.RegionId, out RegionRecord region);
-                var nearby = new JArray();
-                foreach (CharacterRecord other in Characters.Values)
-                {
-                    if (other.Id != self.Id && string.Equals(other.RegionId, self.RegionId, StringComparison.OrdinalIgnoreCase))
-                    {
-                        nearby.Add(new JObject
-                        {
-                            ["id"] = other.Id,
-                            ["name"] = other.Name,
-                            ["role"] = other.Role,
-                            ["mood"] = other.Mood,
-                            ["defeated"] = other.IsDefeated
-                        });
-                    }
-                }
-
-                var memories = new JArray();
-                if (Knowledge.TryGetValue(characterId, out CharacterKnowledge kn))
-                {
-                    int start = Math.Max(0, kn.Entries.Count - 10);
-                    for (int i = start; i < kn.Entries.Count; i++)
-                    {
-                        KnowledgeEntry e = kn.Entries[i];
-                        memories.Add(new JObject
-                        {
-                            ["source"] = e.Source,
-                            ["belief"] = e.IsBelief,
-                            ["summary"] = e.Summary
-                        });
-                    }
-                }
-
-                var relObj = new JObject();
-                foreach (KeyValuePair<string, RelationshipState> kv in self.Relationships)
-                {
-                    relObj[kv.Key] = new JObject
-                    {
-                        ["trust"] = kv.Value.Trust,
-                        ["fear"] = kv.Value.Fear,
-                        ["note"] = kv.Value.Note
-                    };
-                }
-
-                var inv = new JArray();
-                foreach (string itemId in self.InventoryItemIds)
-                {
-                    if (Items.TryGetValue(itemId, out ItemRecord item))
-                        inv.Add(new JObject { ["id"] = item.Id, ["name"] = item.Name });
-                }
-
-                return new JObject
-                {
-                    ["worldTheme"] = Campaign.WorldTheme,
-                    ["worldPremise"] = Campaign.Premise,
-                    ["worldTime"] = FormatWorldTime(Campaign.WorldMinutes),
-                    ["self"] = new JObject
-                    {
-                        ["id"] = self.Id,
-                        ["name"] = self.Name,
-                        ["role"] = self.Role,
-                        ["personality"] = new JArray(self.Personality),
-                        ["goals"] = new JArray(self.Goals),
-                        ["mood"] = self.Mood,
-                        ["inventory"] = inv,
-                        ["relationships"] = relObj
-                    },
-                    ["region"] = region == null ? null : new JObject
-                    {
-                        ["id"] = region.Id,
-                        ["name"] = region.Name,
-                        ["summary"] = region.Summary
-                    },
-                    ["nearbyPeople"] = nearby,
-                    ["memories"] = memories
-                };
+                Campaign.WorldMinutes += minutes;
+                return true;
             }
-        }
-
-        /// <summary>Builds a revealable-only view for player-facing narration (never includes hidden secrets).</summary>
-        public JObject BuildRevealableNarratorView(int recentEventCount = 8)
-        {
-            lock (_sync)
-            {
-                RegionRecord reg = CurrentRegion;
-                CharacterRecord player = Player;
-                var visibleEvents = new JArray();
-                for (int i = Events.Count - 1; i >= 0 && visibleEvents.Count < recentEventCount; i--)
-                {
-                    if (Events[i].RevealableToPlayer)
-                        visibleEvents.Insert(0, Events[i].Summary);
-                }
-
-                var locals = new JArray();
-                if (reg != null)
-                {
-                    foreach (CharacterRecord c in Characters.Values)
-                    {
-                        if (c.Id != Campaign.PlayerEntityId && string.Equals(c.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-                            locals.Add($"{c.Name} ({c.Role}, mood: {c.Mood}{(c.IsDefeated ? ", incapacitated" : "")})");
-                    }
-                }
-
-                var activeSituations = new JArray();
-                foreach (SituationRecord sit in Situations.Values)
-                {
-                    if (!IsRegionDiscovered(sit.RegionId)) continue; // authored ahead, not visited
-                    if (activeSituations.Count >= 6) break;
-                    if (sit.Status == SituationStatus.Active || sit.Status == SituationStatus.Changed)
-                        activeSituations.Add($"{sit.Title}: {sit.Description}");
-                }
-
-                return new JObject
-                {
-                    ["theme"] = Campaign.WorldTheme,
-                    ["premise"] = Campaign.Premise,
-                    ["companionName"] = Campaign.CompanionName,
-                    ["playerName"] = player?.Name ?? Campaign.PlayerName,
-                    ["time"] = FormatWorldTime(Campaign.WorldMinutes),
-                    ["region"] = reg?.Name ?? "",
-                    ["regionSummary"] = reg?.Summary ?? "",
-                    ["inhabitants"] = locals,
-                    ["situations"] = activeSituations,
-                    ["recentEvents"] = visibleEvents
-                };
-            }
+            finally { System.Threading.Monitor.Exit(_sync); }
         }
 
         public static string FormatWorldTime(long totalMinutes)
@@ -561,7 +491,6 @@ namespace EchoCradle.Rpg
         // ---------------- Atomic Save & Load ----------------
 
         private const string SnapshotsSubfolder = "snapshots";
-        private const int MaxSnapshotsPerSlot = 20;
 
         private static readonly JsonSerializerSettings JsonSettings = new JsonSerializerSettings
         {
@@ -569,38 +498,61 @@ namespace EchoCradle.Rpg
             NullValueHandling = NullValueHandling.Include
         };
 
-        public void SaveToDisk(string folderOverride = null)
+        private bool _restorePointDue;
+        private bool _rewound;
+
+        /// <summary>The next save is also a restore point: something the player may want to return to.</summary>
+        public void MarkRestorePoint()
+        {
+            lock (_sync) _restorePointDue = true;
+        }
+
+        /// <summary>
+        /// Saves the world. Called after every action; a full copy to return to is only made at key
+        /// moments (<paramref name="restorePoint"/> or <see cref="MarkRestorePoint"/>).
+        /// </summary>
+        public void SaveToDisk(bool restorePoint = false)
         {
             lock (_sync)
             {
-                string root = string.IsNullOrWhiteSpace(folderOverride) ? SaveFolder : folderOverride;
-                if (string.IsNullOrWhiteSpace(root))
+                if (string.IsNullOrWhiteSpace(SaveFolder))
                     throw new InvalidOperationException("SaveFolder is not set.");
-                SaveFolder = ResolveStorySlotFolder(root);
+                if (_rewound) KeepLatestState();
+                _rewound = false;
                 Campaign.Revision = Math.Max(1, Campaign.Revision + 1);
                 Campaign.UpdatedUtc = DateTime.UtcNow.ToString("O");
-
                 WriteBundleAtPath(SaveFolder);
+                if (restorePoint || _restorePointDue) WriteRestorePoint();
+                _restorePointDue = false;
+            }
+        }
 
-                string snapshotsRoot = Path.Combine(SaveFolder, SnapshotsSubfolder);
-                Directory.CreateDirectory(snapshotsRoot);
-                string snapshotId = BuildUniqueSnapshotId(snapshotsRoot, Campaign.Revision);
-                string snapshotStaging = Path.Combine(snapshotsRoot, ".tmp-" + Guid.NewGuid().ToString("N"));
-                try
-                {
-                    WriteBundleAtPath(snapshotStaging);
-                    Directory.Move(snapshotStaging, Path.Combine(snapshotsRoot, snapshotId));
-                }
-                finally
-                {
-                    if (Directory.Exists(snapshotStaging))
-                    {
-                        try { Directory.Delete(snapshotStaging, recursive: true); }
-                        catch (Exception) { }
-                    }
-                }
+        /// <summary>Playing on from an old restore point replaces the latest state, so that one is copied first.</summary>
+        private void KeepLatestState()
+        {
+            if (TryReadBundleSummary(SaveFolder, out CampaignData latest, out string region) &&
+                BuildSlotHistory(SaveFolder, latest, region)[0].FolderPath == SaveFolder)
+                LoadFromDisk(SaveFolder).WriteRestorePoint();
+        }
 
-                PruneSnapshots(snapshotsRoot, MaxSnapshotsPerSlot);
+        private void WriteRestorePoint()
+        {
+            string snapshotsRoot = Path.Combine(SaveFolder, SnapshotsSubfolder);
+            Directory.CreateDirectory(snapshotsRoot);
+            string snapshotId = BuildUniqueSnapshotId(snapshotsRoot, Campaign.Revision);
+            string snapshotStaging = Path.Combine(snapshotsRoot, ".tmp-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                WriteBundleAtPath(snapshotStaging);
+                Directory.Move(snapshotStaging, Path.Combine(snapshotsRoot, snapshotId));
+            }
+            finally
+            {
+                if (Directory.Exists(snapshotStaging))
+                {
+                    try { Directory.Delete(snapshotStaging, recursive: true); }
+                    catch (Exception) { }
+                }
             }
         }
 
@@ -614,6 +566,7 @@ namespace EchoCradle.Rpg
             Directory.CreateDirectory(Path.Combine(targetRoot, "situations"));
             Directory.CreateDirectory(Path.Combine(targetRoot, "knowledge"));
             Directory.CreateDirectory(Path.Combine(targetRoot, "events"));
+            Directory.CreateDirectory(Path.Combine(targetRoot, "conversations"));
 
             WriteAtomicJson(Path.Combine(targetRoot, "campaign.json"), Campaign);
             WriteAtomicJson(Path.Combine(targetRoot, "rules", "manifest.json"), Manifest);
@@ -638,10 +591,13 @@ namespace EchoCradle.Rpg
             foreach (CharacterKnowledge kn in Knowledge.Values)
                 WriteAtomicJson(Path.Combine(targetRoot, "knowledge", SafeFileName(kn.CharacterId) + ".json"), kn);
 
-            var sb = new StringBuilder();
-            foreach (DurableEvent ev in Events)
-                sb.AppendLine(JsonConvert.SerializeObject(ev, Formatting.None));
-            WriteAtomicText(Path.Combine(targetRoot, "events", "0001.ndjson"), sb.ToString());
+            CleanDirectoryJson(Path.Combine(targetRoot, "conversations"), Conversations.Keys);
+            foreach (ConversationRecord talk in Conversations.Values)
+                WriteAtomicJson(Path.Combine(targetRoot, "conversations", SafeFileName(talk.PartnerId) + ".json"), talk);
+
+            WriteAtomicJson(Path.Combine(targetRoot, "story.json"), Story);
+            WriteAtomicLines(Path.Combine(targetRoot, "events", "0001.ndjson"), Events);
+            WriteAtomicLines(Path.Combine(targetRoot, "removed.ndjson"), Removed);
 
             var checkpoint = new JObject
             {
@@ -685,20 +641,6 @@ namespace EchoCradle.Rpg
             return baseId + "-" + suffix;
         }
 
-        private static void PruneSnapshots(string snapshotsRoot, int maxSnapshots)
-        {
-            if (!Directory.Exists(snapshotsRoot)) return;
-            var dirs = Directory.GetDirectories(snapshotsRoot)
-                .Where(d => !Path.GetFileName(d).StartsWith(".", StringComparison.Ordinal))
-                .OrderByDescending(Path.GetFileName, StringComparer.Ordinal)
-                .ToList();
-            for (int i = maxSnapshots; i < dirs.Count; i++)
-            {
-                try { Directory.Delete(dirs[i], recursive: true); }
-                catch (Exception) { }
-            }
-        }
-
         public static WorldRepository LoadFromDisk(string saveFolder)
         {
             if (string.IsNullOrWhiteSpace(saveFolder) || !Directory.Exists(saveFolder))
@@ -707,7 +649,7 @@ namespace EchoCradle.Rpg
             string full = Path.GetFullPath(saveFolder)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string slotRoot = ResolveStorySlotFolder(full);
-            var repo = new WorldRepository { SaveFolder = slotRoot };
+            var repo = new WorldRepository { SaveFolder = slotRoot, _rewound = full != slotRoot };
 
             repo.Campaign = JsonConvert.DeserializeObject<CampaignData>(
                 File.ReadAllText(Path.Combine(full, "campaign.json"), Encoding.UTF8))
@@ -744,16 +686,19 @@ namespace EchoCradle.Rpg
                 if (kn != null) repo.Knowledge[kn.CharacterId] = kn;
             }
 
-            string eventsPath = Path.Combine(full, "events", "0001.ndjson");
-            if (File.Exists(eventsPath))
+            string talksPath = Path.Combine(full, "conversations");
+            foreach (string file in Directory.Exists(talksPath) ? Directory.GetFiles(talksPath, "*.json") : Array.Empty<string>())
             {
-                foreach (string line in File.ReadAllLines(eventsPath, Encoding.UTF8))
-                {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    DurableEvent ev = JsonConvert.DeserializeObject<DurableEvent>(line);
-                    if (ev != null) repo.Events.Add(ev);
-                }
+                ConversationRecord talk = JsonConvert.DeserializeObject<ConversationRecord>(File.ReadAllText(file, Encoding.UTF8));
+                if (talk != null) repo.Conversations[talk.PartnerId] = talk;
             }
+            string storyPath = Path.Combine(full, "story.json");
+            if (File.Exists(storyPath))
+                repo.Story = JsonConvert.DeserializeObject<StoryRecord>(File.ReadAllText(storyPath, Encoding.UTF8))
+                    ?? throw new InvalidDataException("Invalid story.json");
+
+            ReadLines(Path.Combine(full, "events", "0001.ndjson"), repo.Events);
+            ReadLines(Path.Combine(full, "removed.ndjson"), repo.Removed);
 
             string checkpointPath = Path.Combine(full, "checkpoint.json");
             if (File.Exists(checkpointPath))
@@ -1007,6 +952,25 @@ namespace EchoCradle.Rpg
         private static void WriteAtomicJson(string path, object value)
         {
             WriteAtomicText(path, JsonConvert.SerializeObject(value, JsonSettings));
+        }
+
+        private static void WriteAtomicLines<T>(string path, List<T> records)
+        {
+            var sb = new StringBuilder();
+            foreach (T record in records)
+                sb.AppendLine(JsonConvert.SerializeObject(record, Formatting.None));
+            WriteAtomicText(path, sb.ToString());
+        }
+
+        private static void ReadLines<T>(string path, List<T> records) where T : class
+        {
+            if (!File.Exists(path)) return;
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                T record = JsonConvert.DeserializeObject<T>(line);
+                if (record != null) records.Add(record);
+            }
         }
 
         private static void WriteAtomicText(string path, string content)

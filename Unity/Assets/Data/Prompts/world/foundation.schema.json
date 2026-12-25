@@ -1,0 +1,137 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "style_short",
+    "style_long",
+    "premise",
+    "player_story",
+    "hidden_story",
+    "opening_area_brief",
+    "integrity_resource_name",
+    "attributes",
+    "skills"
+  ],
+  "properties": {
+    "style_short": {
+      "type": "string",
+      "description": "The world style in 2-6 words, usable in a picture description",
+      "minLength": 3,
+      "maxLength": 60
+    },
+    "style_long": {
+      "type": "string",
+      "description": "2-3 sentences on how this world looks and feels: architecture, clothing, technology, nature, mood",
+      "minLength": 20,
+      "maxLength": 500
+    },
+    "premise": {
+      "type": "string",
+      "description": "2-sentence overarching campaign plot hook and central tension native to the setting: only what everyone living there knows. Never mention the player character and never write 'you'",
+      "minLength": 12,
+      "maxLength": 340
+    },
+    "player_story": {
+      "type": "string",
+      "description": "1-2 sentences in third person with the player character's name: why this person is here now and what they carry. Other people do not know this",
+      "minLength": 12,
+      "maxLength": 340
+    },
+    "hidden_story": {
+      "type": "string",
+      "description": "2-3 sentences the player must discover: who or what is really behind the premise, and what happens if nobody acts",
+      "minLength": 20,
+      "maxLength": 500
+    },
+    "opening_area_brief": {
+      "type": "string",
+      "description": "Concrete concept for the starting locale where the player enters the story",
+      "minLength": 8,
+      "maxLength": 220
+    },
+    "integrity_resource_name": {
+      "type": "string",
+      "description": "Setting-fitting survival pool name (e.g. Resolve, Blood, Hull, Composure)",
+      "minLength": 2,
+      "maxLength": 36
+    },
+    "attributes": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "description"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Evocative attribute name",
+            "minLength": 2,
+            "maxLength": 32
+          },
+          "description": {
+            "type": "string",
+            "description": "Complete 1-sentence description of what this attribute governs",
+            "minLength": 4,
+            "maxLength": 150
+          }
+        }
+      },
+      "description": "Exactly 4 core attributes tailored to this world."
+    },
+    "skills": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "category",
+          "attribute_index",
+          "description"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Skill name authentic to the world setting",
+            "minLength": 2,
+            "maxLength": 40
+          },
+          "category": {
+            "type": "string",
+            "description": "Engine domain tag",
+            "minLength": 4,
+            "maxLength": 16,
+            "enum": [
+              "combat",
+              "social",
+              "craft",
+              "investigate",
+              "explore"
+            ]
+          },
+          "attribute_index": {
+            "type": "integer",
+            "description": "0-based index (0..3) into attributes",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "description": {
+            "type": "string",
+            "description": "Complete 1-sentence description of actions governed by this skill",
+            "minLength": 4,
+            "maxLength": 150
+          }
+        }
+      },
+      "description": "4 to 5 setting-native skills covering combat, social, craft, and investigate/explore."
+    }
+  },
+  "description": "Campaign plot premise and setting-specific RPG rules vocabulary."
+}
