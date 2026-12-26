@@ -34,7 +34,8 @@ def test_all_prior_text_and_speech_models_are_operational_choices() -> None:
             assert entry.resident_vram_gib == (entry.peak_vram_gib if device == "cuda"
                                                else None)
             # A VRAM/RAM split holds its RAM share for the whole session.
-            assert entry.resident_ram_gib == (entry.peak_ram_gib if model.placement else None)
+            assert entry.resident_ram_gib == (entry.peak_ram_gib if model.placement
+                                              else model.resident_ram_gb)
     assert catalog.get("qwen2.5-3b-instruct-q4km:cuda").eligible
     assert not any(p.capability == "agentic" and "cpu" in p.devices for p in catalog)
     assert catalog.get("sensevoice-small:cpu").eligible

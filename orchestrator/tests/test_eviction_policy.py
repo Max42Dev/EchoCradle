@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -373,6 +374,21 @@ def test_shrinking_and_evicting_work_together_or_not_at_all(rig):
     with pytest.raises(AdmissionError):  # The LLM is protected and cannot give enough.
         r.admission.admit("image_to_3d", protected=("agentic",))
     assert r.hosts["agentic"].resizes == [] and r.admission.evictions == []
+
+
+def test_the_llm_is_asked_again_when_it_rounds_down(rig):
+    r = elastic_rig(rig, vram=17, others={"object_3d": (5, 5, 0, 0)})
+    host = r.hosts["agentic"]
+
+    def in_pieces(gib: float, free_gib: float) -> float:
+        host.vram += math.ceil(gib / 0.5) * 0.5  # Gives back less than asked for.
+        host.resizes.append(host.vram)
+        host.vram_budget_gib = host.vram
+        return host.vram
+
+    host.resize_vram = in_pieces
+    assert r.run("object_3d") == []
+    assert host.vram == 12.0  # 2 free, 5 needed.
 
 
 def test_a_host_that_cannot_resize_is_evicted_instead(rig):

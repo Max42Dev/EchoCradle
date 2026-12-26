@@ -378,7 +378,7 @@ class PipelineCatalog:
                 cuda_ram = min(model.ram_gb, 2.0) if text and device == "cuda" else model.ram_gb
                 # The engine allocates everything when it starts: resident equals the peak.
                 cuda_resident = model.vram_gb if text and device == "cuda" else None
-                resident_ram = None
+                resident_ram = model.resident_ram_gb
                 limits: dict[str, Any] = {}
                 if model.placement is not None:
                     # Costs with every expert cached in VRAM; resolution re-costs the

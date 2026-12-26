@@ -141,7 +141,7 @@ def test_preference_below_min_quality_falls_back() -> None:
 @pytest.mark.parametrize("modality, report, expected", [
     (Modality.TEXT, _report(8.0), "granite-4.2-3b-q4km"),
     (Modality.TTS, _report(0.0, 0.3), "piper-en-lessac-medium"),
-    (Modality.STT, _report(0.0, 0.8), "zipformer-en-streaming"),
+    (Modality.STT, _report(0.0, 0.5), "zipformer-en-20m-streaming"),
 ])
 def test_nonfitting_preference_falls_back(
     modality: Modality, report: ProbeReport, expected: str

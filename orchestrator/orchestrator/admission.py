@@ -362,7 +362,7 @@ class RuntimeAdmission:
                              preload: bool = False) -> list[str]:
         evicted: list[str] = []
         cap = self._cap(role)
-        shrunk = False
+        given = float("inf")  # What the split could still give at the last request.
         unloaded = role not in self._leases and role not in self._active
         if cap is not None and unloaded:
             self._allotted[role] = cap  # Each load starts from the full split.
@@ -374,11 +374,15 @@ class RuntimeAdmission:
                 if error.code != "INSUFFICIENT_RESOURCES":
                     raise
                 shortfall = error.required_gib - error.available_gib
-                elastic, spare = (self._elastic(role) if error.resource != "ram"
-                                  and not shrunk else (None, 0.0))
+                elastic, spare = self._elastic(role) if error.resource != "ram" else (None, 0.0)
+                # It gives memory in pieces and may round down: ask again (a reload takes
+                # minutes) until a request changes nothing; then evictions must free the rest.
+                if spare > given - self.MIN_SHRINK_GIB:
+                    elastic, spare = None, 0.0
                 if elastic is not None and spare >= shortfall:
-                    shrunk = True  # Once: evictions must free what it could not.
-                    self._resize(elastic, -min(spare, shortfall + self.SHRINK_HEADROOM_GIB))
+                    given = spare
+                    self._resize(elastic, -min(spare, max(
+                        self.REGROW_STEP_GIB, shortfall + self.SHRINK_HEADROOM_GIB)))
                     continue
                 victims = self._victims(role, protected, keep, error.resource,
                                         shortfall - spare)
@@ -394,10 +398,12 @@ class RuntimeAdmission:
 
     #: VRAM a shrunken split leaves free for the live budget's drift.
     SHRINK_HEADROOM_GIB = 0.25
+    #: A request that frees less than this changed nothing.
+    MIN_SHRINK_GIB = 0.1
     #: Allocatable memory (RAM + swap file) kept for Windows, the game and drift. A start
     #: that runs into the limit crashes (Blender did beside Qwen4, exp. 0124).
     COMMIT_RESERVE_GIB = 2.0
-    #: Least VRAM worth growing for (the engine moves its cache in 0.5 GiB pieces).
+    #: Least VRAM worth resizing for (the engine moves its cache in 0.5 GiB pieces).
     REGROW_STEP_GIB = 0.5
 
     def _shrink(self, role: str, reserve: Iterable[str], shortfall: float) -> None:

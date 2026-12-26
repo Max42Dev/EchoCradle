@@ -78,7 +78,8 @@
             "sha256": "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7",
             "size_bytes": 319625534,
             "size_gb": 0.298,
-            "ram_gb": 0.8,
+            "ram_gb": 0.65,
+            "resident_ram_gb": 0.35,
             "files": [
                 "model.onnx",
                 "voices.bin",
@@ -108,7 +109,8 @@
             "revision": "github-release-asset:180359379",
             "size_bytes": 1047870769,
             "size_gb": 0.229,
-            "ram_gb": 1.2,
+            "ram_gb": 0.6,
+            "resident_ram_gb": 0.25,
             "files": [
                 "model.int8.onnx",
                 "tokens.txt"

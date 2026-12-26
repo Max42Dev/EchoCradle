@@ -147,6 +147,8 @@ class ModelDescriptor:
     url: str | None = None
     vram_gb: float = 0.0
     ram_gb: float = 0.0
+    #: What a loaded, idle model holds of ``ram_gb`` (None: not measured).
+    resident_ram_gb: float | None = None
     #: Files that must exist after extraction, relative to the model directory.
     #: Empty means "the download is a single file" (see ``single_file``).
     files: tuple[str, ...] = ()
@@ -261,6 +263,7 @@ class ModelDescriptor:
             "size_gb": self.size_gb,
             "vram_gb": self.vram_gb,
             "ram_gb": self.ram_gb,
+            "resident_ram_gb": self.resident_ram_gb,
             **({} if self.downloads else {"files": list(self.files),
                                           "single_file": self.single_file}),
             "params": self.params,
@@ -287,6 +290,8 @@ class ModelDescriptor:
             size_gb=float(data["size_gb"]),
             vram_gb=float(data.get("vram_gb", 0.0)),
             ram_gb=float(data.get("ram_gb", 0.0)),
+            resident_ram_gb=(None if data.get("resident_ram_gb") is None
+                             else float(data["resident_ram_gb"])),
             files=tuple(data.get("files", ())),
             single_file=bool(data.get("single_file", False)),
             params=dict(data.get("params", {})),
