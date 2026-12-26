@@ -90,45 +90,36 @@ Tokens are generated internally and inherited, never put in arguments.
 
 ## Standalone service and attached experiment
 
-In a PowerShell terminal, generate a cryptographically random token into an
-environment variable without printing it. No actual secret is shown here:
+From `orchestrator/` in a PowerShell terminal:
 
 ```powershell
-cd C:\projects\EchoCradle
-$bytes = New-Object byte[] 32
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-$env:ECHOCRADLE_SERVICE_TOKEN = [Convert]::ToBase64String($bytes)
-python -m orchestrator.service --port 5010 --config-path C:\path\to\orchestrator.json
+../.venv/Scripts/python.exe -m orchestrator.service --standalone --port 5010 --config-path C:\path\to\orchestrator.json
 ```
+
+The service makes its own token and keeps it in `service-5010.token` in the application
+home (`%LOCALAPPDATA%\EchoCradle`), readable by the current user only, until it stops.
+The game uses it with `--orchestrator 127.0.0.1:5010`.
 
 The service prints one bootstrap JSON line (port, instance ID, protocol version),
 then logs to stderr. Bootstrap is not a readiness guarantee. There is one uvicorn
 process (`workers=1`), no reload, and four serialized worker lanes (text, TTS,
 STT and a retained visual protocol lane; no selectable visual backend).
 
-In another terminal with the **same environment token** supplied through a
-trusted local environment/secret mechanism, attach:
+In another terminal, attach:
 
 ```python
 from orchestrator.client import ServiceClient
+from orchestrator.service_token import read_token
 
-with ServiceClient.attach("http://127.0.0.1:5010") as client:
+with ServiceClient.attach("http://127.0.0.1:5010", token=read_token(5010)) as client:
   print(client.capabilities())
 ```
 
-A separately opened terminal does not inherit the first terminal's newly set
-variable. Arrange the matching environment securely; never put the token in
-arguments, URLs, docs, logs or committed files. The client reads
-`ECHOCRADLE_SERVICE_TOKEN` and sends bearer headers. An attached client cancels
-its own active jobs/closes sockets on exit, but **never shuts down or kills the
-standalone service**. Stop that service in its owner terminal.
-
-**Shutdown authorization limitation:** `ServiceConfig.spawned_owner` defaults to
-`True`, including this standalone CLI. The **same bearer token grants access to
-`POST /v1/control/shutdown`**; there is no separate owner credential. Attached
-client behavior is a lifecycle convention, not a token privilege boundary.
-Programmatic `spawned_owner=False` denies shutdown, but there is no CLI flag for it.
+Never put the token in arguments, URLs, docs, logs or committed files. An attached client
+cancels its own active jobs/closes sockets on exit, but **never shuts down or kills the
+standalone service**; the service refuses `POST /v1/control/shutdown` (403). Stop it with
+Ctrl+C in its terminal. Jobs of a client that vanished are cancelled: session jobs with
+their socket, others after 60 s without a request about them or their batch.
 
 ## Implemented API (protocol version 1)
 
@@ -154,7 +145,7 @@ depth and unknown spec fields rejected. No compatibility translation is provided
 | `POST /v1/artifacts` | 201; raw PCM16 little-endian mono, `Content-Type: application/octet-stream`, `X-Sample-Rate: 16000`, 1..480,000 samples (30 s / 960,000 bytes). Returns artifact ID. |
 | `GET /v1/artifacts/{id}` | Raw PCM, sample rate/count, SHA-256 and ETag headers. Not WAV; no range contract. |
 | `DELETE /v1/artifacts/{id}` | Release published PCM storage; repeated deletion returns 404. The client attempts deletion after verifying TTS; failed cleanup does not discard usable audio. |
-| `POST /v1/control/shutdown` | 202 drain when configured `spawned_owner=True`; same service bearer token authorizes it. |
+| `POST /v1/control/shutdown` | 202 drain when configured `spawned_owner=True` (the parent's service); 403 for a `--standalone` one. |
 
 ### Exact `JobSpec`
 

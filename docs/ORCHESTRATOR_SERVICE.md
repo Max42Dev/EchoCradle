@@ -87,7 +87,7 @@ in both directions. No cloud inference or cloud fallback.
   client dependencies. Tokens travel via
   environment/header, not arguments. Attached clients never shut the service down.
   The current service token itself authorizes shutdown when `spawned_owner=True`
-  (the CLI default); there is no separate owner-only credential.
+  (the CLI default); a `--standalone` service refuses shutdown requests.
 - Capture, local Silero
   VAD, playback, DAC delivery ledger and history trimming remain **client-side**.
   The server has **no history mirror or delivery reconciliation**.

@@ -365,11 +365,13 @@ namespace EchoCradle.Rpg
             OwnedOrchestrator owner = null;
             try
             {
-                owner = await OwnedOrchestrator.StartAsync(
-                    _launchOptions.Python,
-                    _launchOptions.PackageRoot,
-                    _appCts.Token,
-                    _launchOptions.ConfigPath);
+                owner = _launchOptions.OrchestratorPort is int port
+                    ? await OwnedOrchestrator.AttachAsync(port, _appCts.Token)
+                    : await OwnedOrchestrator.StartAsync(
+                        _launchOptions.Python,
+                        _launchOptions.PackageRoot,
+                        _appCts.Token,
+                        _launchOptions.ConfigPath);
                 if (_appCts.IsCancellationRequested)
                 {
                     await owner.CloseAsync();
@@ -426,6 +428,13 @@ namespace EchoCradle.Rpg
                 }
                 _companionReady = false;
                 _companionStatus = "AI service unavailable (" + (ex is OrchestratorException oe ? oe.Code : ex.GetType().Name) + ") — deterministic fallback; only already-generated 3D models can be shown.";
+                if (_launchOptions.OrchestratorPort is int port && !_appCts.IsCancellationRequested)
+                {
+                    _companionStatus = "Cannot use the Model Orchestrator at 127.0.0.1:" + port + " (" +
+                        (ex is OrchestratorException failure ? failure.Code : ex.GetType().Name) +
+                        "). Start it first, or start the game without --orchestrator.";
+                    Debug.LogError(_companionStatus);
+                }
                 RebuildAgentServices(null);
                 _sceneAssets.Configure(null, null, null, null);
             }

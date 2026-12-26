@@ -1,8 +1,10 @@
 """Local REST/JSON-WebSocket service with automatic model/runtime provisioning.
 
 Run with ``python -m orchestrator.service``. The inherited environment must
-contain ECHOCRADLE_SERVICE_TOKEN. FastAPI, uvicorn and jsonschema are runtime
-dependencies; importing this module does not probe hardware or load models.
+contain ECHOCRADLE_SERVICE_TOKEN; with ``--standalone`` the service makes its own token
+(see ``service_token``) and keeps running while clients come and go. FastAPI, uvicorn and
+jsonschema are runtime dependencies; importing this module does not probe hardware or
+load models.
 
 Selected dependencies are provisioned by ModelOrchestrator's background queue.
 The service instance lock is independent of short-lived store coordination.
@@ -29,6 +31,8 @@ import json
 import logging
 import math
 import os
+import secrets
+import signal
 import socket
 import sys
 import tempfile
@@ -41,7 +45,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from orchestrator import service_log
+from orchestrator import service_log, service_token
 from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
 from orchestrator.config import PARALLEL_JOBS_LIMIT, ConfigurationError, OrchestratorConfig
@@ -71,6 +75,9 @@ ROLES = (*KIND_ROLES.values(), "object_3d")
 ROLE_KEYS = {"agentic": "text", "animation": "animate_3d"}
 #: Seconds without a job before models nobody asked for are preloaded.
 IDLE_SECONDS = 5.0
+#: Standalone service: a job no client has asked about for this long lost its client
+#: (e.g. a killed game) and is cancelled. Session jobs end with their socket instead.
+ABANDONED_SECONDS = 60.0
 QUEUED_PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources"})
 #: Schema rules a finished answer may break: a text longer than asked for or an extra
 #: field is still a usable answer, not a reason to discard a minute of writing.
@@ -123,6 +130,7 @@ class ServiceConfig:
     runtime_config: Path | None = None
     model_catalog: Path | None = None
     allowed_origins: tuple[str, ...] = ()
+    #: False for a standalone service: no client may shut it down.
     spawned_owner: bool = True
 
     def __post_init__(self) -> None:
@@ -330,6 +338,8 @@ class _Job:
     started_at: float | None = None
     #: When its model was loaded: the run time (``deadline_ms``) counts from here.
     ready_at: float | None = None
+    #: When a client last asked about it (or it was submitted).
+    asked_at: float = field(default_factory=time.monotonic)
     #: The admission ticket while the job runs (preemption of its model load).
     ticket: Any = None
 
@@ -879,6 +889,20 @@ class _Runtime:
         if job is None:
             raise ServiceError("JOB_NOT_FOUND", "Unknown or expired job.", 404)
         return job
+
+    def touch(self, *identifiers: str) -> None:
+        """A client asked about these jobs: they, their batches and their inputs are wanted."""
+        pending, seen = list(identifiers), set()
+        while pending:
+            identifier = pending.pop()
+            job = self.jobs.get(identifier)
+            if job is None or identifier in seen:
+                continue
+            seen.add(identifier)
+            job.asked_at = time.monotonic()
+            pending.extend(filter(None, (*job.depends_on, job.input_job)))
+            if job.batch_id in self.batches:
+                pending.extend(self.batches[job.batch_id].job_ids)
 
     def job_snapshot(self, job: _Job, **changes: Any) -> dict[str, Any]:
         """Canonical bounded representation for all REST and state events."""
@@ -1882,6 +1906,9 @@ class _Runtime:
                 if job.state not in TERMINAL and time.monotonic() >= job.deadline:
                     self.cancel_job(job, deadline=True)
                     await self.notify(job, "job.state", self.job_snapshot(job))
+                elif (not self.config.spawned_owner and job.spec.session_id is None
+                      and time.monotonic() - job.asked_at >= ABANDONED_SECONDS):
+                    self.cancel_job(job)
             for identifier, session in list(self.sessions.items()):
                 if session.connection is None and time.monotonic() - session.disconnected_at >= 60:
                     for job in self.jobs.values():
@@ -2061,6 +2088,7 @@ def create_app(
         batch = runtime.batches.get(uuid_string(identifier))
         if batch is None:
             raise ServiceError("BATCH_NOT_FOUND", "Unknown or expired batch.", 404)
+        runtime.touch(*batch.job_ids)
         return batch
 
     @app.get("/v1/batches/{batch_id}")
@@ -2085,6 +2113,7 @@ def create_app(
     async def get_job(job_id: str) -> dict[str, Any]:
         runtime.prune()
         job = runtime.get_job(job_id)
+        runtime.touch(job.id)
         return runtime.job_snapshot(job)
 
     @app.post("/v1/jobs/{job_id}/cancel")
@@ -2248,17 +2277,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--speaker-id", type=int)
     parser.add_argument("--runtime-config", type=Path)
     parser.add_argument("--model-catalog", type=Path)
-    args = parser.parse_args(argv)
+    parser.add_argument("--standalone", action="store_true",
+                        help="keep running for clients that attach by port; stop with Ctrl+C")
+    options = vars(parser.parse_args(argv))
+    standalone = options.pop("standalone")
     bootstrap = sys.stdout
     # All dependency/native prints and uvicorn/access logs go to stderr.
     sys.stdout = sys.stderr
     listener: socket.socket | None = None
     lock: StoreWriterLock | None = None
+    token_file: Path | None = None
     try:
         import uvicorn
 
-        config = ServiceConfig(**vars(args))
-        token = os.environ.get("ECHOCRADLE_SERVICE_TOKEN", "")
+        config = ServiceConfig(**options, spawned_owner=not standalone)
+        token = (secrets.token_urlsafe(32) if standalone
+                 else os.environ.get("ECHOCRADLE_SERVICE_TOKEN", ""))
         if not token or not token.isascii() or any(c.isspace() for c in token):
             raise ValueError("ECHOCRADLE_SERVICE_TOKEN is required")
         lock = StoreWriterLock(config.store_root or model_store_dir())
@@ -2267,7 +2301,17 @@ def main(argv: list[str] | None = None) -> int:
         listener.bind(("127.0.0.1", config.port))
         listener.listen(64)
         port = listener.getsockname()[1]
-        config = ServiceConfig(**{**vars(args), "port": port})
+        config = replace(config, port=port)
+        if standalone:
+            token_file = service_token.write_token(port, token)
+            if os.name == "nt":
+                from orchestrator.visual import _WindowsJob
+
+                # Nobody contains this process: if it is killed, its model servers (20 GB
+                # of locked RAM) must end with it. Held, never closed, until process exit.
+                containment = _WindowsJob(os.getpid())  # noqa: F841
+                # uvicorn repeats a received signal after its clean stop: end like Ctrl+C.
+                signal.signal(signal.SIGBREAK, signal.default_int_handler)
         app = create_app(config, token=token, store_lock=lock)
         # Keep access logs disabled: URLs are untrusted and may contain secrets
         # despite the protocol refusing URL-based authentication.
@@ -2308,12 +2352,16 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap.flush()
         server.run(sockets=[listener])
         return 0
+    except KeyboardInterrupt:  # Ctrl+C, after uvicorn's clean stop.
+        return 0
     except (ImportError, ValueError, OSError, ServiceError) as exc:
         # Do not emit paths, secrets, model prompts or arbitrary native exceptions.
         code = getattr(exc, "code", type(exc).__name__)
         print(f"Service launch failed: {code}", file=sys.stderr)
         return 1
     finally:
+        if token_file:
+            token_file.unlink(missing_ok=True)
         if listener:
             listener.close()
         # Retain an acquired lock if native workers still run; the OS releases

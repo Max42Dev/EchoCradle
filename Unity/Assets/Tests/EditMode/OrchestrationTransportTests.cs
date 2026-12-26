@@ -142,6 +142,56 @@ public sealed class OrchestrationTransportTests
         }
     }
 
+    /// <summary>Points ECHOCRADLE_HOME (where token files live) to an empty folder during a test.</summary>
+    private sealed class TemporaryHome : IDisposable
+    {
+        private readonly string _previous = Environment.GetEnvironmentVariable("ECHOCRADLE_HOME");
+        private readonly string _folder = Path.Combine(Path.GetTempPath(), "echocradle-" + Guid.NewGuid().ToString("N"));
+
+        public TemporaryHome()
+        {
+            Directory.CreateDirectory(_folder);
+            Environment.SetEnvironmentVariable("ECHOCRADLE_HOME", _folder);
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable("ECHOCRADLE_HOME", _previous);
+            Directory.Delete(_folder, true);
+        }
+    }
+
+    [Test]
+    public async Task Attach_GameRestarts_NeverStopTheService()
+    {
+        using (new TemporaryHome())
+        using (var service = new FakeService())
+        {
+            int port = new Uri(service.Url).Port;
+            File.WriteAllText(OwnedOrchestrator.TokenPath(port), "test-token");
+            for (int start = 0; start < 2; start++)
+            {
+                OwnedOrchestrator game = await OwnedOrchestrator.AttachAsync(port);
+                Assert.That(game.IsOwned, Is.False);
+                Assert.That((await game.Client.SynthesizeAsync("hello")).Samples, Is.EqualTo(service.Pcm));
+                if (start == 1) game.Dispose(); // The path of a destroyed game object.
+                await game.CloseAsync();
+            }
+            Assert.That(service.BadAuthorization, Is.False);
+            Assert.That(service.Shutdowns, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Attach_NoServiceOnThePort_FailsClearly()
+    {
+        using (new TemporaryHome())
+        {
+            try { await OwnedOrchestrator.AttachAsync(5010); Assert.Fail("Expected a failure."); }
+            catch (OrchestratorException error) { Assert.That(error.Code, Is.EqualTo("ORCHESTRATOR_NOT_RUNNING")); }
+        }
+    }
+
     [Test]
     public async Task Tts_BadDigest_IsRejectedAndArtifactDeleted()
     {
