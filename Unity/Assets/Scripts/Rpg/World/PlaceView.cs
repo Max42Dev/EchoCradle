@@ -155,6 +155,8 @@ namespace EchoCradle.Rpg
             SurfaceLibrary.Destroy(_details);
         }
 
+        private static Color Tint(Color c) => Color.Lerp(c, Color.white * Mathf.Max(c.grayscale, 0.3f), 0.55f);
+
         /// <summary>Sky, light and haze of a place; <paramref name="blend"/> 0..1 on the way from one place to the next.</summary>
         public static void ApplySky(SkyRecipe from, SkyRecipe to, float blend, Light sun, ref Material material)
         {
@@ -169,12 +171,13 @@ namespace EchoCradle.Rpg
             material.SetFloat("_Clouds", clouds);
             material.SetVector("_SunDirection", -sun.transform.forward);
             RenderSettings.skybox = material;
-            sun.color = Color.Lerp(light, Color.white, 0.25f);
+            // The sky may be any colour; the light is only tinted by it, so things keep their own colours.
+            sun.color = Color.Lerp(light, Color.white, 0.55f);
             sun.intensity = 1.25f - 0.45f * clouds;
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = Color.Lerp(top, horizon, 0.5f) * 0.62f;
-            RenderSettings.ambientEquatorColor = horizon * 0.45f;
-            RenderSettings.ambientGroundColor = horizon * 0.25f;
+            RenderSettings.ambientSkyColor = Tint(Color.Lerp(top, horizon, 0.5f)) * 0.62f;
+            RenderSettings.ambientEquatorColor = Tint(horizon) * 0.45f;
+            RenderSettings.ambientGroundColor = Tint(horizon) * 0.25f;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
             RenderSettings.fogColor = horizon;

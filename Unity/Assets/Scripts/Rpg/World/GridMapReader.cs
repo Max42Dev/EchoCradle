@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using UnityEngine;
 
 namespace EchoCradle.Rpg
 {
@@ -221,7 +222,7 @@ namespace EchoCradle.Rpg
 
         /// <summary>
         /// Place maps: every surface that is named anywhere gets a recipe (the closest known one, or a
-        /// plain one coloured from its name), and names are rewritten to the recipe's. <paramref name="ways"/>
+        /// shade of the place's own ground), and names are rewritten to the recipe's. <paramref name="ways"/>
         /// are the paths of the area map that run through this place.
         /// </summary>
         public static void LinkSurfaces(GridMap map, IEnumerable<SurfaceRecipe> known, IEnumerable<MapLine> ways)
@@ -236,10 +237,13 @@ namespace EchoCradle.Rpg
                 SurfaceRecipe found = all.FirstOrDefault(r => Same(r.Name, name)) ?? MostWordsShared(all, name);
                 if (found == null)
                 {
-                    uint hash = TerrainNoise.HashText(name);
-                    string color = "#" + (0x505050 + (hash & 0x3f3f3f)).ToString("x6");
-                    found = new SurfaceRecipe { Name = name, Base = color };
-                    found.Layers.Add(new SurfaceLayer { Pattern = "grains", Size = 0.1f, Color = "#4a4a44" });
+                    // Forgotten by the model: a darker or lighter shade of what this place has.
+                    float shade = 0.7f + 0.6f * (TerrainNoise.HashText(name) % 100u) / 100f;
+                    Color own = SurfaceBaker.ToColor(all.Count > 0 ? all[0].Base : "#6a665c");
+                    string Shade(float s) => "#" + ColorUtility.ToHtmlStringRGB(new Color(own.r * s, own.g * s, own.b * s));
+                    found = new SurfaceRecipe { Name = name, Base = Shade(shade) };
+                    found.Layers.Add(new SurfaceLayer { Pattern = "stains", Size = 1.5f, Color = Shade(shade * 0.8f) });
+                    found.Layers.Add(new SurfaceLayer { Pattern = "grains", Size = 0.1f, Color = Shade(shade * 1.15f) });
                     all.Add(found);
                 }
                 if (!used.Contains(found)) used.Add(found);
