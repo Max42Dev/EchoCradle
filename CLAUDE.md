@@ -18,7 +18,6 @@ package, so pytest must run from inside `orchestrator/`.
 | --- | --- |
 | Orchestrator tests | `../.venv/Scripts/python.exe -m pytest tests -q` (`orchestrator/`) |
 | Config GUI | `.venv/Scripts/python.exe -m orchestrator.configuration_gui` (`orchestrator/`) |
-| Models to the rented PC's local SSD (after each start, as administrator) | `powershell -ExecutionPolicy Bypass -File tools/setup_fast_disk.ps1` (root) |
 | Timeline of the last game run | `../.venv/Scripts/python.exe -m orchestrator.timeline` (`orchestrator/`) |
 | Keep an orchestrator running for many game starts (Ctrl+C stops it; restart it only when it changed) | `../.venv/Scripts/python.exe -m orchestrator.service --standalone --port 5010 --config-path ../Unity/Assets/Data/OrchestratorGame.json` (`orchestrator/`) |
 | Start the game against it | `Unity/Builds/Windows/EchoCradle.exe --orchestrator 127.0.0.1:5010` (root) |

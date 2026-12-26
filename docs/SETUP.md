@@ -16,21 +16,6 @@ Complete guide to the local AI game-development environment. Everything runs
 > (5–20 GB), and Ollama models (4–9 GB each) add up fast. Install only what you
 > need and clean up intermediates.
 
-## Rented PC: models on the local SSD
-
-The rented PC's C: is a slow network disk; it also has an empty local SSD that is wiped
-whenever the PC is stopped. Run this once after each start, in an administrator PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup_fast_disk.ps1
-```
-
-It formats the SSD if it is blank (never a disk with data on it), copies the model store
-and the visual workers there and switches the orchestrator to the copy; restart a running
-service. `-DryRun` only shows the plan. C: stays the master copy, and without the SSD the
-orchestrator uses C: again. A model that the orchestrator downloads while the copy is in use
-lands only on the SSD and is gone after a stop.
-
 ## Installed Tooling
 
 | Tool | Version | Location |

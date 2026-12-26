@@ -131,8 +131,7 @@ operations do not instantiate `ModelStore` or open `ManagedStorage`.
 On non-Windows platforms the same layout is used under `XDG_DATA_HOME`. Set
 `ECHOCRADLE_HOME` to override the root (tests, CI). Always resolve it through
 `orchestrator.paths.model_store_dir()` rather than building a path yourself, so
-every experiment reuses the same downloads. On a rented PC the store can be a copy on
-the local SSD: see `tools/setup_fast_disk.ps1` in [`docs/SETUP.md`](../docs/SETUP.md).
+every experiment reuses the same downloads.
 
 A descriptor has exactly one layout: a single file (`url` + `single_file`), an
 archive (`url` + `files` required after extraction), or **multi-file**

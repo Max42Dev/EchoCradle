@@ -13,7 +13,7 @@ from concurrent.futures import CancelledError
 from pathlib import Path
 from typing import Any
 
-from .paths import app_dir, fast_dir
+from .paths import app_dir
 from .provisioning import AssetAdapter, ProgressReporter
 from . import visual
 from .visual import VisualBackend, VisualError
@@ -30,15 +30,11 @@ def visual_config_path(path: str | Path | None = None) -> Path:
     """Resolve deployment metadata without creating directories or copying assets.
 
     Explicit descriptor path wins, then ECHOCRADLE_VISUAL_CONFIG, then
-    ``<app home>/visual.json`` (written by ``orchestrator.worker_setup``), or its copy
-    on the fast disk.
+    ``<app home>/visual.json`` (written by ``orchestrator.worker_setup``).
     """
     configured = path if path is not None else os.environ.get("ECHOCRADLE_VISUAL_CONFIG")
     if configured is not None:
         return Path(configured).expanduser().resolve()
-    fast = fast_dir()
-    if fast is not None and (fast / "visual.json").is_file():
-        return (fast / "visual.json").resolve()
     return (app_dir(create=False) / "visual.json").resolve()
 
 
