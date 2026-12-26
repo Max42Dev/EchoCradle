@@ -114,7 +114,7 @@ namespace EchoCradle.Tests
         }
 
         [Test]
-        public async Task ContrastingThemes_GenerateValidWorlds_ScopedKnowledge_Frontier_And_AtomicSaveReload()
+        public async Task ContrastingThemes_GenerateValidWorlds_ScopedKnowledge_NextPlace_And_AtomicSaveReload()
         {
             var architect = new WorldGenerationCoordinator(null); // deterministic offline path
             string slotA = Path.Combine(_tempDir, "slot-scifi-medieval");
@@ -144,10 +144,9 @@ namespace EchoCradle.Tests
             new GameStore(sciMed).Values(PromptAudience.Author).TryGet("story.hidden", out string hidden);
             Assert.That(hidden, Does.Contain("SECRET_FACTION_AMBUSH_PLAN").And.Contain("SECRET_TRUE_VILLAIN"));
 
-            // Generate frontier area & travel
-            RegionExit exit = sciMed.CurrentRegion.Exits.First(e => string.IsNullOrEmpty(e.TargetRegionId));
-            RegionRecord frontier = await architect.GenerateFrontierRegionAsync(sciMed, exit);
-            SimulationResult travel = RpgSimulation.TravelToRegion(sciMed, frontier.Id);
+            // Write another place and go there
+            RegionRecord frontier = await WorldPlaceTests.PeopledPlaceAsync(architect, sciMed);
+            SimulationResult travel = RpgSimulation.EnterPlace(sciMed, frontier.Id);
             Assert.That(travel.Ok, Is.True);
             Assert.That(sciMed.CurrentRegion.Id, Is.EqualTo(frontier.Id));
 
@@ -160,11 +159,11 @@ namespace EchoCradle.Tests
         }
 
         [Test]
-        public async Task GodMode_SchemasPassStrictWireValidator_And_ToolsFixClippingItemsExitsAndQuests()
+        public async Task GodMode_SchemasPassStrictWireValidator_And_ToolsFixClippingItemsAndQuests()
         {
-            // Verify all 12 God Mode tool declarations pass OrchestratorSession / OrchestratorToolSchema!
+            // Verify all 11 God Mode tool declarations pass OrchestratorSession / OrchestratorToolSchema!
             JArray godTools = PromptLibrary.Game.Json<JArray>("god/command.tools");
-            Assert.That(godTools.Count, Is.EqualTo(12));
+            Assert.That(godTools.Count, Is.EqualTo(11));
             MethodInfo validate = typeof(OrchestratorClient).Assembly
                 .GetType("EchoCradle.Orchestration.OrchestratorToolSchema")
                 .GetMethod("ValidateSchema", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
@@ -177,17 +176,15 @@ namespace EchoCradle.Tests
             var architect = new WorldGenerationCoordinator(null);
             WorldRepository repo = await architect.BuildCampaignWorldAsync(
                 "Tester", "Clockwork Astralpunk", "Cog", "Artificer", "adventurous", 555u, Path.Combine(_tempDir, "god-slot"));
-            var god = new GodModeAgentService(null, architect);
+            var god = new GodModeAgentService(null);
 
-            // Lock an exit and put a prop right on top of player spawn to simulate clipping + missing key
+            // Put a prop right on top of the player's spawn point
             RegionRecord reg = repo.CurrentRegion;
-            reg.Exits[0].IsLocked = true;
             reg.Props[0].Position = new Vec3Data(reg.SpawnPoint.X, 0f, reg.SpawnPoint.Z);
 
             (_, List<string> mutations) = await god.ExecuteGodCommandAsync(
-                repo, "Unstuck clipping at spawn point, unlock all exits, resolve quest, give me \"Astral Skeleton Key\", and grant 300 XP and 4 LP.");
-            Assert.That(mutations.Count, Is.GreaterThanOrEqualTo(4));
-            Assert.That(reg.Exits[0].IsLocked, Is.False);
+                repo, "Unstuck clipping at spawn point, resolve quest, give me \"Astral Skeleton Key\", and grant 300 XP and 4 LP.");
+            Assert.That(mutations.Count, Is.GreaterThanOrEqualTo(3));
             Assert.That(repo.Player.Progression.Level, Is.GreaterThanOrEqualTo(3));
             Assert.That(repo.Player.InventoryItemIds.Count, Is.GreaterThanOrEqualTo(1));
             float distSq = (reg.Props[0].Position.X - reg.SpawnPoint.X) * (reg.Props[0].Position.X - reg.SpawnPoint.X)
@@ -227,7 +224,7 @@ namespace EchoCradle.Tests
         }
 
         [Test]
-        public void ReviewHardening_ProseSanitizer_PracticeSpec_UnknownAttribute_And_ConsumableVsExitUnlock()
+        public void ReviewHardening_ProseSanitizer_PracticeSpec_UnknownAttribute_And_Consumable()
         {
             // 1. Raw <tool_call> and <think> stripping
             string dirty = "<think>internal</think>The coral hums.\n<tool_call>\n<function=evolve_situation>\n</function>\n</tool_call>";
@@ -253,12 +250,11 @@ namespace EchoCradle.Tests
             ProgressionKernel.RollCheck(player, sciFiManifest, rng, "attr.finesse", unlearnedSkill, 10, 0, "ep.B");
             Assert.That(player.Progression.Skills[unlearnedSkill].Available, Is.True, "3rd attempt across 2 distinct episodes unlocks skill.");
 
-            // 5. Consumable item heals player rather than unlocking an unrelated locked exit when targetId is null
+            // 5. A consumable heals the player
             var repo = new WorldRepository();
             repo.InitializeNew(new CampaignData { SaveId = "s2", Seed = 7u, WorldTheme = "Sci-Fi" }, sciFiManifest, Path.Combine(_tempDir, "consume-test"));
             repo.Characters[player.Id] = player;
             var reg = new RegionRecord { Id = "region.01", Name = "Dock" };
-            reg.Exits.Add(new RegionExit { ExitId = "exit.locked", Label = "Airlock", IsLocked = true, UnlockTagOrItemId = "" });
             repo.Regions[reg.Id] = reg;
             repo.Campaign.CurrentRegionId = reg.Id;
             player.RegionId = reg.Id;
@@ -275,10 +271,9 @@ namespace EchoCradle.Tests
             repo.Items[medkit.Id] = medkit;
             player.InventoryItemIds.Add(medkit.Id);
 
-            SimulationResult useRes = RpgSimulation.UseConsumableOrItem(repo, player.Id, medkit.Id, targetId: null);
+            SimulationResult useRes = RpgSimulation.UseConsumableOrItem(repo, player.Id, medkit.Id);
             Assert.That(useRes.Ok, Is.True);
             Assert.That(player.Progression.Resources[integrityId].Current, Is.EqualTo(hpDamaged + 4));
-            Assert.That(reg.Exits[0].IsLocked, Is.True, "Healing pack must not unlock an untargeted locked exit.");
         }
 
         [Test]
@@ -306,7 +301,7 @@ namespace EchoCradle.Tests
                 Assert.That(offlineDragon.Manifest.Skills.Select(s => s.Name), Has.None.Contains(banned));
             }
 
-            // 2. Connected OrchestratorClient StructuredJsonAsync path: AI-authored plot, rules, props, items, NPCs, threat, and frontier
+            // 2. Connected OrchestratorClient StructuredJsonAsync path: AI-authored plot, rules, props, items, NPCs, threat, and the next place
             using (var fake = new FakeStructuredAiServer())
             using (OrchestratorClient client = await OrchestratorClient.ConnectAsync(fake.Url, "test-token"))
             {
@@ -345,12 +340,11 @@ namespace EchoCradle.Tests
                     Assert.That(world.Characters.Values.Select(c => c.Name), Has.None.Contains(banned));
                 }
 
-                // Frontier expansion also uses StructuredJsonAsync and weaves campaign premise + recent history
-                RegionExit frontierExit = world.CurrentRegion.Exits.Single(e => string.IsNullOrEmpty(e.TargetRegionId));
-                RegionRecord frontier = await aiArchitect.GenerateFrontierRegionAsync(world, frontierExit);
+                // Another place where people live is authored the same way
+                RegionRecord frontier = await WorldPlaceTests.PeopledPlaceAsync(aiArchitect, world);
                 Assert.That(fake.SchemaCalls, Is.EqualTo(3));
                 Assert.That(frontier.Name, Is.EqualTo("Obsidian Eyrie"));
-                Assert.That(frontier.Exits.Any(e => e.TargetRegionId == world.CurrentRegion.Id), Is.True);
+                Assert.That(world.Atlas.World, Is.Not.Null, "Unreadable maps are replaced by neutral ones.");
 
                 // Verify SaveSlot deletion only removes targeted slot
                 Assert.That(Directory.Exists(slotDir), Is.True);
@@ -388,14 +382,13 @@ namespace EchoCradle.Tests
             string startRegionId = world.CurrentRegion.Id;
             long startMinutes = world.Campaign.WorldMinutes;
 
-            // Advance time and travel to a newly generated frontier region, creating additional saves in the same story
+            // Advance time and go to a newly written place, creating additional saves in the same story
             world.AdvanceTime(45);
             world.SaveToDisk(restorePoint: true);
             long midMinutes = world.Campaign.WorldMinutes;
 
-            RegionExit frontierExit = world.CurrentRegion.Exits.First(e => string.IsNullOrEmpty(e.TargetRegionId));
-            RegionRecord frontier = await architect.GenerateFrontierRegionAsync(world, frontierExit);
-            RpgSimulation.TravelToRegion(world, frontier.Id);
+            RegionRecord frontier = await WorldPlaceTests.PeopledPlaceAsync(architect, world);
+            RpgSimulation.EnterPlace(world, frontier.Id);
             world.AdvanceTime(90);
             world.SaveToDisk();
             long latestMinutes = world.Campaign.WorldMinutes;
@@ -405,7 +398,7 @@ namespace EchoCradle.Tests
             Assert.That(slots.Count, Is.EqualTo(1), "Expected 1 save slot per story.");
             SaveSlotSummary slot = slots[0];
             Assert.That(slot.PlayerName, Is.EqualTo("Kira"));
-            Assert.That(slot.History.Count, Is.GreaterThanOrEqualTo(3), "Expected initial + intermediate + frontier snapshots.");
+            Assert.That(slot.History.Count, Is.GreaterThanOrEqualTo(3), "Expected initial + intermediate + arrival snapshots.");
             Assert.That(slot.History[0].IsLatest, Is.True);
             Assert.That(slot.History[0].WorldMinutes, Is.EqualTo(latestMinutes));
             Assert.That(slot.History.Last().WorldMinutes, Is.EqualTo(startMinutes));
@@ -544,11 +537,12 @@ namespace EchoCradle.Tests
                             {
                                 status = 202;
                                 JObject spec = JObject.Parse(reqBody);
-                                Assert.That(spec["json_schema"], Is.Not.Null, "World generation must use strict json_schema.");
+                                // Maps are free text; this server cannot draw.
+                                bool isMap = spec["json_schema"] == null || spec["json_schema"].Type == JTokenType.Null;
                                 Assert.That((bool?)spec["streaming"] ?? false, Is.False);
-                                SchemaCalls++;
+                                if (!isMap) SchemaCalls++;
 
-                                JObject payloadJson = BuildMockStructuredPayload(SchemaCalls);
+                                JObject payloadJson = isMap ? new JObject { ["map"] = "none" } : BuildMockStructuredPayload(SchemaCalls);
                                 string jobId = Guid.NewGuid().ToString("D");
                                 JObject snap = new JObject
                                 {
@@ -689,12 +683,6 @@ namespace EchoCradle.Tests
                         ["title"] = isStart ? "Pact of the Smoldering Roost" : "Wings Over the Eyrie",
                         ["description"] = "An Ashen Wyvern circles the straining furnaces while guildfolk argue whether to parley or strike.",
                         ["stakes"] = "If the furnaces fail or the roost erupts, the bastion loses its ancient pact."
-                    },
-                    ["frontier_exit"] = new JObject
-                    {
-                        ["label"] = isStart ? "High Crag Skybridge" : "Sunken Magma Cavern",
-                        ["direction"] = "north",
-                        ["target_concept"] = "Wind-swept dragon nesting crags above the cloudline"
                     }
                 };
             }

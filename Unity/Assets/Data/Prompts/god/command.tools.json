@@ -362,42 +362,6 @@
   {
     "type": "function",
     "function": {
-      "name": "god_unlock_or_add_exit",
-      "description": "Unlock all locked exits or create a new portal/route to another area.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "label",
-          "direction",
-          "target_concept"
-        ],
-        "properties": {
-          "label": {
-            "type": "string",
-            "description": "Exit label (or 'unlock_all' to unlock every exit)",
-            "minLength": 2,
-            "maxLength": 56
-          },
-          "direction": {
-            "type": "string",
-            "description": "north, south, east, or west",
-            "minLength": 4,
-            "maxLength": 8
-          },
-          "target_concept": {
-            "type": "string",
-            "description": "Concept of destination area",
-            "minLength": 3,
-            "maxLength": 120
-          }
-        }
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "god_teleport_region",
       "description": "Teleport the player immediately to an existing region ID or spawn point.",
       "parameters": {

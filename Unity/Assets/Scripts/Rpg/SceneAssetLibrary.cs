@@ -238,7 +238,7 @@ namespace EchoCradle.Rpg
         /// Generates (or reuses) and imports every appearance of the plan. Returns a failure
         /// for the loading screen; throws only on cancellation.
         /// </summary>
-        /// <param name="background">Nearby-area preparation at background priority (no loading screen).</param>
+        /// <param name="background">Preparation of the places around the player at background priority (no loading screen).</param>
         public async Task<PreparationResult> PrepareRegionAsync(RegionAppearancePlan plan, CancellationToken token,
             bool background = false)
         {

@@ -343,7 +343,7 @@ namespace EchoCradle.Rpg
                                 Color = WorldRepository.SeededColor(lbl, reg.Seed + (uint)reg.Props.Count)
                             };
                             reg.Props.Add(prop);
-                            RpgSimulation.LayoutRegionDeterministically(reg, null, null);
+                            RpgSimulation.LayoutPlace(reg, repo.GroundOf(reg), null, null);
                             repo.BumpSceneVersion();
                             return new JObject { ["ok"] = true, ["id"] = prop.Id };
                         }

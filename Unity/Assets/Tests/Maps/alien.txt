@@ -1,0 +1,29 @@
+name: The Singing Dunes
+summary: Violet dunes around glowing pools and crystal ridges.
+sky: #2a1048 #e07a6a #ffc8a0 | haze 0.35 | clouds 0.3
+steep: violet crystal
+legend:
+s | violet dunes | height 0 | shape dunes | surface violet sand | scatter glass thorn 1.2
+c | crystal ridge | height 10 | shape ridges | surface violet crystal | scatter tall crystal 3
+l | glowing pool | height -2 | shape basin | surface living moss | liquid bright slime #9cff40 glow 1.2
+m | living moss | height 1 | shape hills | surface living moss | scatter round spore pod 1.5
+t | stepped plateau | height 5 | shape terraces | surface banded stone
+rows:
+ttttssssss
+tttssssscc
+ttsssmmmcc
+ssssmmllmc
+sssmmlllmm
+ssssmmlmms
+ccssssmmss
+cccsssssss
+cccssssstt
+ccssssstttt
+spots:
+C6 | hollow bone hut | building 7 x 7 | floors 1 | roof dome pale bone | walls pale bone
+surfaces:
+violet sand | #7a4a78 | ripples 0.35 #935c88 | grains 0.04 #a878a0 | stains 2.5 #643a6c | shine 0.12
+violet crystal | #4a2a78 | cells 0.8 #7a4ac0 | veins 1.2 #c090ff | shine 0.7 | glow 0.15
+living moss | #1e4a48 | cells 0.25 #2f7a68 | veins 0.9 #7affc0 | shine 0.35 | glow 0.1
+banded stone | #a8644a | ripples 0.8 #7c4438 | cracks 1.4 #4e2a28 | shine 0.1
+pale bone | #d8ccb4 | veins 0.7 #b09c80 | stains 1.5 #c0b094 | shine 0.3

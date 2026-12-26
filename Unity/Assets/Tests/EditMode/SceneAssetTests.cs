@@ -94,10 +94,9 @@ namespace EchoCradle.Tests
             var npc = new CharacterRecord { Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith" };
             Assert.That(SceneAppearance.ForCharacter(npc, Campaign()).Prompt, Does.Not.Contain("mira"));
 
-            var exit = new RegionExit { ExitId = "exit.n", Label = "Rusted Sluice Gate", Direction = "north" };
-            AppearanceRequest e = SceneAppearance.ForExit(exit, Campaign());
-            Assert.That(e.Prompt, Does.Contain("rusted sluice gate, gateway arch"));
-            Assert.That(e.Prompt, Does.EndWith("style, single structure, centered, plain white background, front view, game asset"));
+            AppearanceRequest thing = SceneAppearance.ForThing("Reed Clump ", Campaign());
+            Assert.That(thing.Kind, Is.EqualTo(AppearanceKind.Object));
+            Assert.That(thing.Key, Is.EqualTo(SceneAppearance.ForThing("reed clump", Campaign()).Key), "One model per name.");
 
             var longProp = new PropRecord { Label = "Obelisk", Description = new string('a', 30) + " " + new string('b', 300) };
             Assert.That(SceneAppearance.ForProp(longProp, Campaign()).Prompt.Length, Is.LessThan(400));
@@ -124,7 +123,10 @@ namespace EchoCradle.Tests
             var region = new RegionRecord { Id = "region.01", Name = "Crossroads" };
             region.Props.Add(new PropRecord { Id = "prop.a", Label = "Anvil" });
             region.Props.Add(new PropRecord { Id = "prop.b", Label = "Anvil" });
-            region.Exits.Add(new RegionExit { ExitId = "exit.1", Label = "North Road", Direction = "north" });
+            region.Map = new GridMap();
+            region.Map.Legend.Add(new MapLegend { Scatter = { new MapScatter { Name = "Reed" } } });
+            region.Map.Spots.Add(new MapSpot { Description = "old well" });
+            region.Map.Spots.Add(new MapSpot { Description = "mill", IsBuilding = true }); // Built by code, no model.
             repo.Regions[region.Id] = region;
             repo.Regions["region.02"] = new RegionRecord { Id = "region.02", Props = { new PropRecord { Id = "prop.far", Label = "Far Tower" } } };
             repo.Campaign.CurrentRegionId = region.Id;
@@ -137,10 +139,10 @@ namespace EchoCradle.Tests
             repo.Items["item.owned"] = new ItemRecord { Id = "item.owned", Name = "Key", RegionId = region.Id, OwnerEntityId = "player.main" };
 
             RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, region.Id);
-            Assert.That(plan.EntityCount, Is.EqualTo(8)); // player, 2 npcs, 2 props, 2 items, 1 exit
-            Assert.That(plan.Unique.Count, Is.EqualTo(6)); // anvil x2 and draught x2 deduped
+            Assert.That(plan.EntityCount, Is.EqualTo(9)); // player, 2 npcs, 2 props, 2 items, 2 things
+            Assert.That(plan.Unique.Count, Is.EqualTo(7)); // anvil x2 and draught x2 deduped
             Assert.That(plan.TryGet("npc.down", out _), Is.True, "Defeated characters reuse their mesh; no box.");
-            Assert.That(plan.TryGet("exit.1", out _), Is.True);
+            Assert.That(plan.TryGet(RegionAppearancePlan.ThingId("Reed"), out _), Is.True);
             Assert.That(plan.TryGet("npc.away", out _), Is.False);
             Assert.That(plan.TryGet("item.owned", out _), Is.False);
             plan.TryGet("prop.a", out AppearanceRequest pa);

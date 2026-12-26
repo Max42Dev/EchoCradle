@@ -384,6 +384,12 @@ at blocking priority. Built-player smoke, new world seed 7777: 8 models in 969.7
 evidence in `experiments/three-d-generation/0113-scene-asset-backends/results/unity-20261129T220202Z/`
 and the `orchestration-*` runs there.
 
+**2026-12-26, places instead of regions with exits:** exits, frontier regions and
+`NearbyAreaPreparation` are gone. The player walks over borders; one loop
+(`EchoCradleGameController.Places.cs`) prepares the 8 squares around the player at background
+priority. See `ideas/world-generation.md`. The next entry describes the replaced version; its rules
+for the language model (never evicted by background work, no authoring during a talk) still hold.
+
 **2026-11-30, item 3 (prepare the next area while the player plays):** done.
 On every region entry (new world, load, travel, God Mode teleport) the game plans
 the unlocked exits, nearest to the player first (`Rpg/NearbyAreaPreparation.cs`),

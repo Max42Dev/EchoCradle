@@ -18,13 +18,11 @@ namespace EchoCradle.Rpg
     public sealed class GodModeAgentService
     {
         private readonly OrchestratorClient _client;
-        private readonly WorldGenerationCoordinator _worldArchitect;
         private readonly PromptLibrary _prompts = PromptLibrary.Game;
 
-        public GodModeAgentService(OrchestratorClient client, WorldGenerationCoordinator worldArchitect)
+        public GodModeAgentService(OrchestratorClient client)
         {
             _client = client;
-            _worldArchitect = worldArchitect;
         }
 
         public JObject ExecuteGodTool(WorldRepository repo, string toolName, JObject args, List<string> auditLog)
@@ -59,12 +57,6 @@ namespace EchoCradle.Rpg
                             {
                                 ["id"] = i.Id, ["name"] = i.Name, ["owner"] = i.OwnerEntityId, ["region"] = i.RegionId
                             }));
-                        var exits = new JArray((reg?.Exits ?? new List<RegionExit>()).Take(6).Select(e => new JObject
-                        {
-                            ["id"] = e.ExitId, ["label"] = e.Label, ["locked"] = e.IsLocked,
-                            // A region authored ahead of time stays unknown (its id is a name slug).
-                            ["target"] = repo.IsRegionDiscovered(e.TargetRegionId) ? e.TargetRegionId : ""
-                        }));
                         var sits = new JArray(repo.DiscoveredSituations()
                             .Where(s => reg == null || s.RegionId == reg.Id || s.Status != SituationStatus.Resolved)
                             .Take(8)
@@ -81,7 +73,6 @@ namespace EchoCradle.Rpg
                             ["entities"] = entities,
                             ["props"] = props,
                             ["items"] = items,
-                            ["exits"] = exits,
                             ["situations"] = sits,
                             ["regionsAvailable"] = new JArray(repo.DiscoveredRegions().Select(r => r.Id).Take(12))
                         };
@@ -402,39 +393,6 @@ namespace EchoCradle.Rpg
                         return new JObject { ["ok"] = true, ["message"] = msg };
                     }
 
-                    case "god_unlock_or_add_exit":
-                    {
-                        if (reg == null) return new JObject { ["ok"] = false, ["error"] = "no_region" };
-                        string lbl = (string)args["label"] ?? "unlock_all";
-                        if (lbl.IndexOf("unlock", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            foreach (RegionExit ex in reg.Exits) ex.IsLocked = false;
-                            string msg = $"[GOD] Unlocked all exits in {reg.Name}.";
-                            auditLog.Add(msg);
-                            repo.BumpSceneVersion();
-                            return new JObject { ["ok"] = true, ["message"] = msg };
-                        }
-                        string dir = (string)args["direction"] ?? "north";
-                        string concept = (string)args["target_concept"] ?? lbl;
-                        var newExit = new RegionExit
-                        {
-                            ExitId = WorldRepository.SlugId(reg.Id + ".exit.god", lbl, reg.Exits.Count + 1),
-                            Label = lbl,
-                            Direction = dir,
-                            IsLocked = false,
-                            TargetRegionId = "",
-                            TargetConcept = concept,
-                            Position = new Vec3Data(0f, 0f, reg.Depth * 0.5f - 1.5f)
-                        };
-                        reg.Exits.Add(newExit);
-                        RpgSimulation.LayoutRegionDeterministically(reg, null, null);
-                        string addMsg = $"[GOD] Added unlocked frontier route '{lbl}' ({dir}) in {reg.Name}.";
-                        auditLog.Add(addMsg);
-                        repo.RecordEvent("god.exit", addMsg, "god", newExit.ExitId);
-                        repo.BumpSceneVersion();
-                        return new JObject { ["ok"] = true, ["exit_id"] = newExit.ExitId, ["message"] = addMsg };
-                    }
-
                     case "god_teleport_region":
                     {
                         string target = (string)args["region_id_or_spawn"] ?? "spawn";
@@ -460,7 +418,7 @@ namespace EchoCradle.Rpg
                             r.Name.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0);
                         if (dest != null)
                         {
-                            SimulationResult tr = RpgSimulation.TravelToRegion(repo, dest.Id);
+                            SimulationResult tr = RpgSimulation.EnterPlace(repo, dest.Id);
                             auditLog.Add("[GOD] " + tr.Message);
                             return new JObject { ["ok"] = tr.Ok, ["message"] = tr.Message };
                         }
@@ -477,12 +435,6 @@ namespace EchoCradle.Rpg
                                 detail: $"Until now the world was: {repo.Campaign.WorldTheme}. {repo.Campaign.WorldStyleShort}. {repo.Campaign.WorldStyleLong}");
                             repo.Campaign.WorldTheme = newTheme.Trim();
                             repo.Campaign.WorldStyleShort = repo.Campaign.WorldStyleLong = ""; // They described the old theme.
-                            if (reg != null)
-                            {
-                                reg.BiomeStyle = repo.Campaign.WorldTheme;
-                                reg.GroundColor = WorldRepository.SeededColor(newTheme + ":ground", repo.Campaign.Seed, 0.22f, 0.36f);
-                                reg.SkyColor = WorldRepository.SeededColor(newTheme + ":sky", repo.Campaign.Seed, 0.12f, 0.28f);
-                            }
                         }
                         if (mins > 0) repo.AdvanceTime(mins);
                         string msg = $"[GOD] World theme='{repo.Campaign.WorldTheme}', time={WorldRepository.FormatWorldTime(repo.Campaign.WorldMinutes)}.";
@@ -508,29 +460,6 @@ namespace EchoCradle.Rpg
             string request = (playerRequest ?? "").Trim();
             if (string.IsNullOrEmpty(request))
                 return ("Enter any world edit, fix, spawn, or progression request.", auditLog);
-
-            // Handle instant generation of a brand-new frontier region if explicitly requested
-            if (_worldArchitect != null &&
-                (request.IndexOf("generate new area", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 request.IndexOf("create new region", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 request.IndexOf("new area:", StringComparison.OrdinalIgnoreCase) >= 0))
-            {
-                var tempExit = new RegionExit
-                {
-                    ExitId = "god.portal." + (repo.Regions.Count + 1),
-                    Label = "Architect Portal",
-                    Direction = "north",
-                    TargetConcept = request
-                };
-                repo.CurrentRegion?.Exits.Add(tempExit);
-                RegionRecord created = await _worldArchitect.GenerateFrontierRegionAsync(repo, tempExit, null, token).ConfigureAwait(false);
-                RpgSimulation.TravelToRegion(repo, created.Id);
-                repo.SaveToDisk();
-                string msg = $"[GOD] Generated and teleported to new area '{created.Name}'.";
-                auditLog.Add(msg);
-                onDelta?.Invoke(msg);
-                return (msg, auditLog);
-            }
 
             ConversationTurn asked = repo.Say(true, request);
             if (_client == null)
@@ -597,13 +526,6 @@ namespace EchoCradle.Rpg
                 {
                     ["character_id"] = "player.main", ["full_heal"] = true, ["hostile"] = false,
                     ["grant_xp"] = 300, ["grant_lp"] = 5
-                }, auditLog);
-            }
-            if (lower.Contains("unlock") || lower.Contains("door") || lower.Contains("exit") || lower.Contains("gate"))
-            {
-                ExecuteGodTool(repo, "god_unlock_or_add_exit", new JObject
-                {
-                    ["label"] = "unlock_all", ["direction"] = "north", ["target_concept"] = "unlocked"
                 }, auditLog);
             }
             if (lower.Contains("item") || lower.Contains("key") || lower.Contains("give") || lower.Contains("spawn"))

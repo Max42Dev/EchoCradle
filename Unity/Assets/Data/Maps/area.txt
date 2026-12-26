@@ -1,0 +1,21 @@
+name: Unmapped Area
+legend:
+o | open ground | height 6 | people no
+s | small settlement at a crossing of ways | height 8 | people yes
+w | wild growth | height 11 | people no
+h | bare hills | height 26 | people no
+l | low wet ground | height 1 | people no
+rows:
+hhhwwooooo
+hhwwwooool
+hwwwoooool
+wwoooooool
+woooosooll
+wooossooll
+wooooooolo
+oowwoooloo
+owwwwoollo
+wwhhwoolll
+lines:
+river | I1 I3 J5 I6 H8 H10 | channel | width 6 | depth 1.8 | liquid clear water #3a6068
+road | A6 E6 F5 F1 | path | width 4 | surface packed earth

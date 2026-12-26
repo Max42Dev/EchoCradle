@@ -1,0 +1,40 @@
+name: Kowloon Stack — Street Canyon 47
+summary: Steam and chilli oil hang in the rain-misted air between black tower walls; neon signs in Cantonese and Hindi flicker across wet plasteel, and hover taxis thump down to the landing pad while noodle vendors shout over the drum of rain.
+sky: #060812 #1a1e30 #2a2a40 | haze 0.3 | clouds 0.4
+steep: tower_cladding
+legend:
+t | street level | height 0 | shape flat | surface wet_asphalt | scatter neon_sign 1.5, steam_vent 1.2
+b | building footprint | height 0 | shape flat | surface tower_base | scatter 0
+c | canal edge | height -3 | shape basin | surface canal_concrete | liquid black_water #0a0e14
+r | raised rail embankment | height 12 | shape ridges | surface concrete_reinforced | scatter 0
+rows:
+brrrrrrbbb
+btttctttbb
+btttctttbb
+btttctttbb
+btttctttbb
+btttctttbb
+btttctttbb
+bttcctttbb
+btttctttbb
+bbbbbbbbbb
+lines:
+Service Alley | B4 B5 B6 D7 E8 | path | width 2 | surface wet_asphalt
+Drain Runoff | C2 C9 | channel | width 1 | depth 2 | liquid rainwater #2a3040
+spots:
+E5 | Noodle Bar — Golden Wok | building 12 x 6 | floors 1 | roof flat | walls plasteel_panel
+G4 | Hover Taxi Stand | building 8 x 5 | floors 1 | roof dome | tower_glass
+D8 | Ramen Stall Row | building 6 x 3 | floors 1 | roof gable | corrugated_steel
+F2 | Mega-Corp Tower Lobby | building 14 x 10 | floors 1 | roof flat | polished_granite
+G7 | Advertising Column | object 4
+C9 | Canal Lock Gate | object 3
+surfaces:
+wet_asphalt | #1c1e22 | cracks 1.8 #141618 | stains 2.5 #0f1012 | shine 0.7
+tower_base | #2a2c30 | plates 1.5 #222428 | scratches 0.3 #3a3c40 | shine 0.5
+tower_cladding | #1e2026 | plates 2.0 #16181c | veins 0.8 #2a3040 | shine 0.6
+concrete_reinforced | #3a3832 | cracks 1.2 #2c2a26 | stains 3.0 #2e2c28 | shine 0.1
+canal_concrete | #1a1c1e | stains 2.0 #101214 | grains 0.05 #222426 | shine 0.3
+plasteel_panel | #2e3036 | plates 1.0 #24262c | scratches 0.4 #3c3e44 | shine 0.6
+tower_glass | #1a2030 | plates 1.5 #141820 | shine 0.9 | glow 0.3
+corrugated_steel | #3c3428 | scratches 0.3 #4a4238 | stains 1.5 #2e2a20 | metal 0.8
+polished_granite | #1e1e24 | cells 0.6 #16161c | shine 0.8

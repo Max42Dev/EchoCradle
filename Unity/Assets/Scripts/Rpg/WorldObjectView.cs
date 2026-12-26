@@ -8,8 +8,7 @@ namespace EchoCradle.Rpg
         Npc,
         Monster,
         Prop,
-        Item,
-        Exit
+        Item
     }
 
     /// <summary>Gameplay identity of a world entity; on the entity root and on its collider child.</summary>

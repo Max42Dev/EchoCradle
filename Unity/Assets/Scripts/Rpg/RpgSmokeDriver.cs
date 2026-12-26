@@ -11,7 +11,7 @@ namespace EchoCradle.Rpg
     /// <summary>
     /// End-to-end PlayMode / standalone build automation driver (--rpg-smoke) that
     /// tests live interview -> world generation -> prop check -> item pickup ->
-    /// NPC dialogue -> God Mode unstuck/spawn -> frontier region travel -> save/reload!
+    /// NPC dialogue -> God Mode unstuck/spawn -> walking into the next place -> save/reload!
     /// </summary>
     public sealed class RpgSmokeDriver : MonoBehaviour
     {
@@ -142,30 +142,15 @@ namespace EchoCradle.Rpg
                 ["playerXp"] = repo.Player.Progression.Xp
             });
 
-            // Step 5: Frontier expansion — travel through frontier exit to newly generated area!
-            RegionExit frontier = repo.CurrentRegion.Exits.FirstOrDefault(e => string.IsNullOrEmpty(e.TargetRegionId))
-                                  ?? repo.CurrentRegion.Exits.FirstOrDefault();
+            // Step 5: walk over the border into a place generated in the background.
             string startRegId = repo.CurrentRegion.Id;
-            if (frontier != null)
-            {
-                frontier.IsLocked = false;
-                var viewGo = new GameObject("TempExitTarget");
-                WorldObjectView exitView = viewGo.AddComponent<WorldObjectView>();
-                exitView.Kind = WorldObjectKind.Exit;
-                exitView.EntityId = frontier.ExitId;
-                _game.TriggerPrimaryInteraction(exitView);
-                Destroy(viewGo);
-                yield return new WaitForSeconds(0.2f);
-                yield return WaitWhileBusy(3600f); // includes 3D preparation
-            }
-
+            yield return _game.WalkToNextPlaceForTest(3600f);
             yield return new WaitForSeconds(0.5f);
-            ScreenCapture.CaptureScreenshot(Path.Combine(outDir, "04-frontier-region.png"));
-            bool movedRegion = repo.CurrentRegion.Id != startRegId && repo.Regions.Count >= 2;
+            ScreenCapture.CaptureScreenshot(Path.Combine(outDir, "04-next-place.png"));
             steps.Add(new JObject
             {
-                ["step"] = "frontier_travel",
-                ["ok"] = movedRegion,
+                ["step"] = "walk_into_next_place",
+                ["ok"] = repo.CurrentRegion.Id != startRegId,
                 ["newRegion"] = repo.CurrentRegion.Name,
                 ["totalRegions"] = repo.Regions.Count
             });
@@ -175,7 +160,7 @@ namespace EchoCradle.Rpg
             if (client != null)
             {
                 var audioVisualStep = new JObject { ["step"] = "tts_stt_and_generated_visuals" };
-                var ttsTask = client.SynthesizeAsync("Welcome to Echo Cradle. The frontier awaits your decision.");
+                var ttsTask = client.SynthesizeAsync("Welcome to Echo Cradle. The world awaits your decision.");
                 yield return WaitTask(ttsTask, 60f);
                 if (ttsTask.IsCompletedSuccessfully)
                 {
@@ -219,7 +204,7 @@ namespace EchoCradle.Rpg
             steps.Add(new JObject { ["step"] = "save_reload", ["ok"] = reloadOk, ["saveFolder"] = saveFolder });
 
             bool allStepsOk = steps.All(s => (bool?)s["ok"] == true);
-            WriteResult(outDir, report, inWorld && movedRegion && reloadOk && allStepsOk);
+            WriteResult(outDir, report, inWorld && repo.CurrentRegion.Id != startRegId && reloadOk && allStepsOk);
             QuitIfRequested(args);
         }
 

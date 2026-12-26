@@ -80,7 +80,7 @@ namespace EchoCradle.Rpg
             }
         }
 
-        public static SimulationResult UseConsumableOrItem(WorldRepository repo, string actorId, string itemId, string targetId = null)
+        public static SimulationResult UseConsumableOrItem(WorldRepository repo, string actorId, string itemId)
         {
             lock (repo.SyncRoot)
             {
@@ -90,12 +90,7 @@ namespace EchoCradle.Rpg
                     !string.Equals(item.OwnerEntityId, actor.Id, StringComparison.OrdinalIgnoreCase))
                     return SimulationResult.Fail("NOT_OWNED", "You do not have that item.");
 
-                //Consumables restore pools first unless explicitly targeting a locked exit
-                RegionRecord reg = repo.CurrentRegion;
-                bool explicitExitTarget = reg != null && !string.IsNullOrEmpty(targetId) &&
-                    reg.Exits.Any(e => string.Equals(e.ExitId, targetId, StringComparison.OrdinalIgnoreCase));
-
-                if (!explicitExitTarget && item.Consumable && item.RestoreAmount > 0)
+                if (item.Consumable && item.RestoreAmount > 0)
                 {
                     string resId = string.IsNullOrWhiteSpace(item.RestoreResourceId)
                         ? ProgressionKernel.GetIntegrityResourceId(repo.Manifest)
@@ -108,29 +103,6 @@ namespace EchoCradle.Rpg
                     DurableEvent healEv = repo.RecordEvent("item.consume", $"{actor.Name} used {item.Name} (+{gained} restored).", actor.Id, item.Id);
                     repo.BumpSceneVersion();
                     return SimulationResult.Success($"Used {item.Name} (+{gained} restored).", eventId: healEv.Id);
-                }
-
-                // Check if used on a locked exit in the current region
-                if (reg != null)
-                {
-                    RegionExit lockedExit = reg.Exits.FirstOrDefault(e =>
-                        e.IsLocked &&
-                        (string.Equals(e.ExitId, targetId, StringComparison.OrdinalIgnoreCase) ||
-                         string.IsNullOrEmpty(targetId)) &&
-                        (string.IsNullOrEmpty(e.UnlockTagOrItemId) ||
-                         string.Equals(e.UnlockTagOrItemId, item.Id, StringComparison.OrdinalIgnoreCase) ||
-                         item.Tags.Any(t => string.Equals(t, e.UnlockTagOrItemId, StringComparison.OrdinalIgnoreCase))));
-                    if (lockedExit != null)
-                    {
-                        lockedExit.IsLocked = false;
-                        repo.AdvanceTime(2);
-                        DurableEvent unlockEv = repo.RecordEvent(
-                            "exit.unlock",
-                            $"{actor.Name} unlocked route '{lockedExit.Label}' using {item.Name}.",
-                            actor.Id, lockedExit.ExitId);
-                        repo.BumpSceneVersion();
-                        return SimulationResult.Success($"Unlocked '{lockedExit.Label}' with {item.Name}!", eventId: unlockEv.Id);
-                    }
                 }
 
                 return SimulationResult.Success($"Readied {item.Name}: {item.Description}");
@@ -495,25 +467,30 @@ namespace EchoCradle.Rpg
             }
         }
 
-        public static SimulationResult TravelToRegion(WorldRepository repo, string targetRegionId)
+        /// <summary>The player is in another place now: on foot over its border, or put there by God Mode (null = its spawn point).</summary>
+        public static SimulationResult EnterPlace(WorldRepository repo, string regionId, Vec3Data position = null)
         {
             lock (repo.SyncRoot)
             {
-                if (!repo.Regions.TryGetValue(targetRegionId, out RegionRecord dest))
-                    return SimulationResult.Fail("REGION_NOT_READY", "Destination region is not generated yet.");
+                if (!repo.Regions.TryGetValue(regionId ?? "", out RegionRecord place))
+                    return SimulationResult.Fail("REGION_NOT_READY", "This place is not generated yet.");
                 CharacterRecord player = repo.Player;
                 if (player == null)
                     return SimulationResult.Fail("NO_PLAYER", "Player missing.");
 
-                repo.Campaign.CurrentRegionId = dest.Id;
-                dest.Unvisited = false; // discovered now (it may have been authored ahead of time)
-                player.RegionId = dest.Id;
-                player.Position = new Vec3Data(dest.SpawnPoint.X, dest.SpawnPoint.Y, dest.SpawnPoint.Z);
-                repo.AdvanceTime(15);
-                DurableEvent ev = repo.RecordEvent("world.travel", $"{player.Name} traveled to {dest.Name}.", player.Id, dest.Id);
-                repo.MarkRestorePoint();
+                bool first = place.Unvisited;
+                repo.Campaign.CurrentRegionId = place.Id;
+                place.Unvisited = false;
+                player.RegionId = place.Id;
+                player.Position = position ?? new Vec3Data(place.SpawnPoint.X, 0f, place.SpawnPoint.Z);
+                DurableEvent ev = null;
+                if (first)
+                {
+                    ev = repo.RecordEvent("world.travel", $"{player.Name} came to {place.Name} for the first time.", player.Id, place.Id);
+                    repo.MarkRestorePoint();
+                }
                 repo.BumpSceneVersion();
-                return SimulationResult.Success($"Arrived at {dest.Name}.", eventId: ev.Id);
+                return SimulationResult.Success($"Arrived at {place.Name}.", eventId: ev?.Id);
             }
         }
 
@@ -537,113 +514,45 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
-        /// Deterministic non-overlapping coordinate layout for any generated region so
-        /// LLM-proposed entities/props/exits are always navigable and reachable.
+        /// Puts everything that has no position yet on free, dry ground around the middle of the
+        /// settlement (or of the place), never on top of each other. Same seed, same layout.
         /// </summary>
-        public static void LayoutRegionDeterministically(
-            RegionRecord region,
-            IList<CharacterRecord> regionCharacters,
-            IList<ItemRecord> groundItems)
+        public static void LayoutPlace(RegionRecord region, PlaceGround ground, IList<CharacterRecord> characters, IList<ItemRecord> groundItems)
         {
-            float halfW = Math.Max(12f, region.Width * 0.5f);
-            float halfD = Math.Max(12f, region.Depth * 0.5f);
-            region.Width = halfW * 2f;
-            region.Depth = halfD * 2f;
-            region.SpawnPoint = new Vec3Data(0f, 0f, -halfD + 4f);
-
             var rng = new DeterministicRng(region.Seed == 0 ? 1337u : region.Seed);
-            var occupied = new List<Vec3Data> { region.SpawnPoint };
-
-            // Place exits cleanly on perimeter walls
-            string[] dirs = { "north", "east", "west", "south" };
-            for (int i = 0; i < region.Exits.Count; i++)
+            UnityEngine.Vector2 heart = ground.Heart;
+            var taken = new List<UnityEngine.Vector3>(); // x, z, radius
+            Vec3Data Put(UnityEngine.Vector2 wish, float radius)
             {
-                RegionExit exit = region.Exits[i];
-                string d = string.IsNullOrWhiteSpace(exit.Direction) ? dirs[i % dirs.Length] : exit.Direction.ToLowerInvariant();
-                exit.Direction = d;
-                if (d.Contains("north")) exit.Position = new Vec3Data(0f, 0f, halfD - 1.5f);
-                else if (d.Contains("east")) exit.Position = new Vec3Data(halfW - 1.5f, 0f, 0f);
-                else if (d.Contains("west")) exit.Position = new Vec3Data(-halfW + 1.5f, 0f, 0f);
-                else exit.Position = new Vec3Data(4f, 0f, -halfD + 1.5f);
-                occupied.Add(exit.Position);
+                UnityEngine.Vector2 p = ground.FreePoint(wish, radius, taken);
+                taken.Add(new UnityEngine.Vector3(p.x, p.y, radius));
+                return new Vec3Data((float)Math.Round(p.x, 1), 0f, (float)Math.Round(p.y, 1));
+            }
+            Vec3Data Keep(Vec3Data position, float radius, float spread)
+            {
+                if (IsZero(position))
+                    return Put(heart + new UnityEngine.Vector2(rng.NextFloat() * 2f - 1f, rng.NextFloat() * 2f - 1f) * spread, radius);
+                taken.Add(new UnityEngine.Vector3(position.X, position.Z, radius));
+                return position;
             }
 
-            // Place props in clear spots
+            if (region.SpawnPoint == null || IsZero(region.SpawnPoint)) region.SpawnPoint = Put(heart + new UnityEngine.Vector2(0f, -12f), 1.5f);
+            else taken.Add(new UnityEngine.Vector3(region.SpawnPoint.X, region.SpawnPoint.Z, 1.5f));
             foreach (PropRecord prop in region.Props)
             {
-                if (IsZero(prop.Position))
-                    prop.Position = PickClearSpot(rng, halfW - 4f, halfD - 4f, occupied, 3.5f);
-                else
-                    occupied.Add(prop.Position);
-                if (prop.Scale == null || prop.Scale.Y <= 0.1f)
-                    prop.Scale = new Vec3Data(1.6f, 1.4f, 1.6f);
+                prop.Position = Keep(prop.Position, 1.8f, 16f);
+                if (prop.Scale == null || prop.Scale.Y <= 0.1f) prop.Scale = new Vec3Data(1.6f, 1.4f, 1.6f);
             }
-
-            // Place NPCs/monsters in clear spots
-            if (regionCharacters != null)
-            {
-                foreach (CharacterRecord ch in regionCharacters)
-                {
-                    if (ch.Kind == EntityKind.Player)
-                    {
-                        ch.Position = new Vec3Data(region.SpawnPoint.X, 0f, region.SpawnPoint.Z);
-                        continue;
-                    }
-                    if (IsZero(ch.Position))
-                        ch.Position = PickClearSpot(rng, halfW - 5f, halfD - 5f, occupied, 3.0f);
-                    else
-                        occupied.Add(ch.Position);
-                }
-            }
-
-            // Place ground items in clear spots
-            if (groundItems != null)
-            {
-                foreach (ItemRecord it in groundItems)
-                {
-                    if (!string.IsNullOrEmpty(it.OwnerEntityId)) continue;
-                    if (IsZero(it.Position))
-                        it.Position = PickClearSpot(rng, halfW - 4.5f, halfD - 4.5f, occupied, 2.2f);
-                    else
-                        occupied.Add(it.Position);
-                }
-            }
+            foreach (CharacterRecord ch in characters ?? Array.Empty<CharacterRecord>())
+                ch.Position = ch.Kind == EntityKind.Player
+                    ? new Vec3Data(region.SpawnPoint.X, 0f, region.SpawnPoint.Z)
+                    : Keep(ch.Position, 1.4f, ch.IsHostile ? 26f : 13f);
+            foreach (ItemRecord item in groundItems ?? Array.Empty<ItemRecord>())
+                if (string.IsNullOrEmpty(item.OwnerEntityId)) item.Position = Keep(item.Position, 1f, 18f);
         }
 
         private static bool IsZero(Vec3Data v) =>
             v == null || (Math.Abs(v.X) < 0.01f && Math.Abs(v.Y) < 0.01f && Math.Abs(v.Z) < 0.01f);
-
-        private static Vec3Data PickClearSpot(DeterministicRng rng, float maxAbsX, float maxAbsZ, List<Vec3Data> occupied, float minDist)
-        {
-            float safeMaxX = Math.Max(2f, maxAbsX);
-            float safeMaxZ = Math.Max(2f, maxAbsZ);
-            for (int attempt = 0; attempt < 48; attempt++)
-            {
-                float x = (rng.NextFloat() * 2f - 1f) * safeMaxX;
-                float z = (rng.NextFloat() * 2f - 1f) * safeMaxZ;
-                bool ok = true;
-                foreach (Vec3Data o in occupied)
-                {
-                    float dx = o.X - x;
-                    float dz = o.Z - z;
-                    if (dx * dx + dz * dz < minDist * minDist)
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-                if (ok)
-                {
-                    var chosen = new Vec3Data((float)Math.Round(x, 1), 0f, (float)Math.Round(z, 1));
-                    occupied.Add(chosen);
-                    return chosen;
-                }
-            }
-            int idx = occupied.Count;
-            var fallback = new Vec3Data(((idx * 2.7f) % (safeMaxX * 2f)) - safeMaxX, 0f, (((idx / 4) * 2.7f) % (safeMaxZ * 2f)) - safeMaxZ);
-            occupied.Add(fallback);
-            return fallback;
-        }
 
         private static SkillDefinition FindSkillByTag(RulesManifest manifest, params string[] tags)
         {

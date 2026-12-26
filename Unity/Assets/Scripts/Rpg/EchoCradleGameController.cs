@@ -46,9 +46,9 @@ namespace EchoCradle.Rpg
     /// - 3D world built only from locally generated meshes: every appearance a region needs is
     ///   generated, stored and imported behind a loading screen before the region is shown
     /// - 3D WASD + Mouse/Arrow exploration, raycast/proximity interaction, NPC conversation,
-    ///   skill checks, combat, progression spending, frontier region generation, TTS/STT, and God Mode!
+    ///   skill checks, combat, progression spending, places generated around the player, TTS/STT, and God Mode!
     /// </summary>
-    public sealed class EchoCradleGameController : MonoBehaviour
+    public sealed partial class EchoCradleGameController : MonoBehaviour
     {
         [SerializeField, Tooltip("Optional exploration camera tuning; built-in defaults when empty.")]
         private ThirdPersonCameraSettings cameraSettings;
@@ -132,8 +132,6 @@ namespace EchoCradle.Rpg
         private double _prepStartedAt;
         private PreparationReport _lastPreparation;
         private int _loadingScreenShows;
-        /// <summary>The loading screen shows the adopted background preparation (travel hand-off).</summary>
-        private bool _prepShowsBackground;
         /// <summary>The loading screen waits for the language model to answer before play resumes.</summary>
         private bool _prepWaking;
         private double _prepWakeStartedAt;
@@ -143,14 +141,6 @@ namespace EchoCradle.Rpg
         /// <summary>Behind a loading screen: a reload plus a cold first prompt took 230 s (exp. 0120).</summary>
         private const int WakeDeadlineMs = 10 * 60 * 1000;
         public double LastWakeSeconds { get; private set; } = -1;
-
-        // Background preparation of the areas behind the current region's exits
-        private NearbyAreaPreparation _nearby;
-        private string _nearbyStatus = "";
-        private float _nearbyStatusAt;
-        private float _nearbyReadySince = -1f;
-        private Task _travelTask;
-        private TravelReport _lastTravel;
 
         // Conversation tracking (background authoring waits while the player talks)
         private const float ConversationIdleSeconds = 90f;
@@ -196,35 +186,14 @@ namespace EchoCradle.Rpg
         public IReadOnlyDictionary<string, WorldObjectView> SpawnedViews => _spawnedViews;
         public Camera MainCamera => _mainCamera;
         public string SaveRootOverride { get; set; }
-        /// <summary>Background preparation of the areas behind the current region's exits.</summary>
-        public NearbyAreaPreparation NearbyPreparation => _nearby;
-        /// <summary>The HUD line about nearby-area preparation ("" when nothing to say).</summary>
-        public string NearbyStatus => _nearbyStatus;
         /// <summary>How often the loading screen was shown (play-test evidence).</summary>
         public int LoadingScreenShows => _loadingScreenShows;
-        public TravelReport LastTravel => _lastTravel;
         /// <summary>Seconds from the player's line to the NPC's reply appearing (the director beat after it not included).</summary>
         public double LastNpcReplySeconds { get; private set; }
         /// <summary>The player is talking to someone or waits for an interactive reply.</summary>
         public bool InConversation =>
             _interactiveCalls > 0 ||
             !string.IsNullOrEmpty(_activeNpcConversationId) && Time.realtimeSinceStartup - _lastInteractiveAt < ConversationIdleSeconds;
-
-        /// <summary>Measured outcome of one travel (for logs and play-test evidence).</summary>
-        public sealed class TravelReport
-        {
-            public string ExitId = "";
-            public string DestinationId = "";
-            public bool Frontier;
-            public bool FrontierAuthoredAhead;
-            public bool AdoptedBackgroundAssets;
-            public bool LoadingScreenShown;
-            public int GenerationCalls;
-            public double Seconds;
-            public double WaitedForBackgroundSeconds;
-            public bool Ok;
-            public string Error = "";
-        }
 
         private void Awake()
         {
@@ -235,7 +204,6 @@ namespace EchoCradle.Rpg
             _cameraTuning = _ownsCameraTuning ? ScriptableObject.CreateInstance<ThirdPersonCameraSettings>() : cameraSettings;
             _camera = new ThirdPersonCamera(_cameraTuning);
             _sceneAssets = gameObject.AddComponent<SceneAssetLibrary>();
-            _nearby = new NearbyAreaPreparation(new NearbyHost(this), line => Debug.Log("NEARBY " + line));
             LoadLaunchConfiguration();
             RefreshSaveSlots();
 
@@ -266,6 +234,11 @@ namespace EchoCradle.Rpg
             }
             _mainCamera.clearFlags = CameraClearFlags.SolidColor;
             _mainCamera.backgroundColor = new Color(0.09f, 0.11f, 0.16f, 1f);
+            var visible = new float[32]; // Small things disappear early: there are thousands.
+            visible[SmallLayer] = 45f;
+            visible[MediumLayer] = 95f;
+            _mainCamera.layerCullDistances = visible;
+            _mainCamera.layerCullSpherical = true;
 
             var lightGo = new GameObject("Directional Light");
             lightGo.transform.SetParent(transform, false);
@@ -444,7 +417,7 @@ namespace EchoCradle.Rpg
         {
             _worldArchitect = new WorldGenerationCoordinator(client);
             _agentService = new GameplayAgentService(client);
-            _godService = new GodModeAgentService(client, _worldArchitect);
+            _godService = new GodModeAgentService(client);
             _summaries = new SummaryKeeper(new TextShortener(PromptLibrary.Game, client));
         }
 
@@ -465,7 +438,8 @@ namespace EchoCradle.Rpg
             UpdateCursorCapture();
             if (_phase != GamePhase.Exploring || _repo == null) return;
             _clock.Tick(_repo, Time.deltaTime);
-            UpdateNearbyStatus();
+            UpdatePlacesStatus();
+            UpdateSky();
 
             if (_repo.SceneVersion != _renderedSceneVersion || _repo.Campaign.CurrentRegionId != _renderedRegionId)
                 RequestSceneRefresh();
@@ -635,27 +609,13 @@ namespace EchoCradle.Rpg
                 if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) v -= 1f;
             }
 
-            if (Mathf.Abs(h) > 0.01f || Mathf.Abs(v) > 0.01f)
+            if (WalkOverride != null) running = true;
+            if (WalkOverride != null || Mathf.Abs(h) > 0.01f || Mathf.Abs(v) > 0.01f)
             {
-                moveDir = (_camera.FlatRotation * new Vector3(h, 0f, v)).normalized;
+                moveDir = WalkOverride != null ? new Vector3(WalkOverride.Value.x, 0f, WalkOverride.Value.y)
+                    : (_camera.FlatRotation * new Vector3(h, 0f, v)).normalized;
                 float speed = running ? _cameraTuning.RunSpeed : _cameraTuning.WalkSpeed;
-                Vector3 candidate = _playerObject.transform.position + moveDir * (speed * Time.deltaTime);
-
-                RegionRecord reg = _repo.CurrentRegion;
-                float boundX = (reg?.Width ?? 32f) * 0.5f - 1.0f;
-                float boundZ = (reg?.Depth ?? 32f) * 0.5f - 1.0f;
-                candidate.x = Mathf.Clamp(candidate.x, -boundX, boundX);
-                candidate.z = Mathf.Clamp(candidate.z, -boundZ, boundZ);
-                candidate.y = 0f;
-
-                if (!WouldCollideWithSolidProp(reg, candidate, 0.55f))
-                {
-                    _playerObject.transform.position = candidate;
-                    moved = true;
-                    CharacterRecord player = _repo.Player;
-                    if (player != null)
-                        player.Position = new Vec3Data(candidate.x, candidate.y, candidate.z); // saved on the ground
-                }
+                moved = WalkStep(moveDir, speed);
             }
 
             if (canAct && Input.GetKeyDown(KeyCode.Space)) TryJump();
@@ -700,7 +660,7 @@ namespace EchoCradle.Rpg
             return true;
         }
 
-        /// <summary>Moves the player along the jump arc; the ground is flat (y = 0).</summary>
+        /// <summary>Moves the player along the arc of a jump or fall.</summary>
         private void UpdateJump(float deltaTime)
         {
             if (_playerObject == null || !PlayerAirborne) return;
@@ -712,7 +672,7 @@ namespace EchoCradle.Rpg
                 _jumpVelocity = 0f;
             }
             Vector3 position = _playerObject.transform.position;
-            position.y = _jumpOffset;
+            position.y = _groundY + _jumpOffset;
             _playerObject.transform.position = position;
         }
 
@@ -817,7 +777,7 @@ namespace EchoCradle.Rpg
         {
             _phase = GamePhase.GeneratingWorld;
             _busy = true;
-            _nearby.CancelAll(); // Background work belongs to the previous world.
+            ClosePlaces(); // They belong to the previous world.
             try
             {
                 if (_companionBootstrapTask != null && !_companionBootstrapTask.IsCompleted)
@@ -900,7 +860,7 @@ namespace EchoCradle.Rpg
 
         public async Task LoadSavedWorldAsync(string folderPath)
         {
-            _nearby.CancelAll(); // Background work belongs to the previous world.
+            ClosePlaces(); // They belong to the previous world.
             StartupTiming.Mark("load-save-requested");
             try
             {
@@ -965,7 +925,6 @@ namespace EchoCradle.Rpg
 
         private void ReturnToMainMenu(string message)
         {
-            _nearby.CancelAll(); // No orphaned background jobs; stored results stay.
             _activeNpcConversationId = "";
             if (_repo != null)
             {
@@ -974,6 +933,7 @@ namespace EchoCradle.Rpg
             }
             if (_worldRoot != null) Destroy(_worldRoot);
             _worldRoot = null;
+            ClosePlaces();
             _playerObject = null;
             _camera = new ThirdPersonCamera(_cameraTuning);
             _playerYaw = 0f;
@@ -1029,7 +989,6 @@ namespace EchoCradle.Rpg
                     _prepStartedAt = Time.realtimeSinceStartupAsDouble;
                     if (_phase != GamePhase.PreparingRegion) _loadingScreenShows++;
                     _phase = GamePhase.PreparingRegion;
-                    _prepShowsBackground = false;
                     int generatedBefore = _sceneAssets.ForegroundGenerationsStarted;
                     PreparationResult result;
                     try
@@ -1147,6 +1106,14 @@ namespace EchoCradle.Rpg
                 if (current == null || !await PrepareRegionAsync(current.Id, title)) return false;
                 if (_repo != repo) return false;
                 StartupTiming.Mark("region-prepared", "region=" + current.Id);
+                if (current.Map != null)
+                {
+                    await ShowPlaceAsync(current, _appCts.Token);
+                    if (_repo != repo) return false;
+                    if (_places.TryGetValue((current.PlaceX, current.PlaceY), out ShownPlace place) && place.Things == null)
+                        await FurnishAsync(place, _appCts.Token);
+                    if (_repo != repo) return false;
+                }
                 _phase = GamePhase.Exploring;
                 if (Rebuild3DRegionScene())
                 {
@@ -1172,9 +1139,10 @@ namespace EchoCradle.Rpg
             RegionRecord reg = _repo.CurrentRegion;
             if (reg == null) return;
             RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, reg.Id);
-            if (_sceneAssets.IsReady(plan) && Rebuild3DRegionScene(plan)) return;
-            // Rebuilding re-plans the nearby preparation, which then starts with the hidden things.
-            if (string.Equals(_renderedRegionId, reg.Id, StringComparison.OrdinalIgnoreCase) &&
+            bool landShown = reg.Map == null || IsPlaceShown(reg); // God Mode can put the player anywhere.
+            if (landShown && _sceneAssets.IsReady(plan) && Rebuild3DRegionScene(plan)) return;
+            // The background work starts with the hidden things.
+            if (landShown && string.Equals(_renderedRegionId, reg.Id, StringComparison.OrdinalIgnoreCase) &&
                 Rebuild3DRegionScene(plan, allowPending: true))
                 return;
             _ = PrepareAndRefreshAsync(reg.Id);
@@ -1419,11 +1387,6 @@ namespace EchoCradle.Rpg
                     _ = TriggerDirectorCheckAsync();
                     break;
                 }
-                case WorldObjectKind.Exit:
-                {
-                    _travelTask = TraverseExitAsync(target.EntityId);
-                    break;
-                }
             }
         }
 
@@ -1438,7 +1401,7 @@ namespace EchoCradle.Rpg
             {
                 (string reply, List<string> effects) = await _agentService.ConverseWithNpcAsync(_repo, npcId, message, null, _appCts.Token);
                 LastNpcReplySeconds = replyClock.Elapsed.TotalSeconds;
-                Debug.Log("NPC_REPLY seconds=" + LastNpcReplySeconds.ToString("F1") + " background=" + _nearby.RunningKind);
+                Debug.Log("NPC_REPLY seconds=" + LastNpcReplySeconds.ToString("F1") + " background=\"" + _placesWork + "\"");
                 CharacterRecord npc = _repo.Characters.TryGetValue(npcId, out CharacterRecord c) ? c : null;
                 string speaker = npc != null ? npc.Name : npcId;
                 foreach (string ef in effects) AppendFeed("  -> " + ef);
@@ -1466,17 +1429,6 @@ namespace EchoCradle.Rpg
         /// <summary>"End Talk": the conversation is over (also used by automated play-tests).</summary>
         public void EndConversation() => _activeNpcConversationId = "";
 
-        /// <summary>Automated play-tests: write the region behind a frontier exit without travelling there.</summary>
-        public Task<RegionRecord> AuthorFrontierForTestAsync(RegionExit exit) =>
-            _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, token: _appCts.Token);
-
-        /// <summary>Automated play-tests: travel through an exit through the normal path.</summary>
-        public Task TravelThroughExitForTestAsync(string exitId)
-        {
-            _travelTask = TraverseExitAsync(exitId);
-            return _travelTask;
-        }
-
         private async Task PerformFreeformActionInternalAsync(string intent)
         {
             _busy = true;
@@ -1502,155 +1454,6 @@ namespace EchoCradle.Rpg
             }
         }
 
-        /// <summary>
-        /// Travel. Work prepared in the background is used: a frontier region authored ahead of
-        /// time is simply entered; a region whose models are stored and decoded is shown without a
-        /// loading screen. Background work still running for the destination is taken over (raised
-        /// to blocking priority) and its remaining progress shown on the loading screen; nothing is
-        /// generated twice. Otherwise the destination is authored/prepared as before.
-        /// </summary>
-        private async Task TraverseExitAsync(string exitId)
-        {
-            RegionRecord reg = _repo.CurrentRegion;
-            RegionExit exit = reg?.Exits.FirstOrDefault(e => string.Equals(e.ExitId, exitId, StringComparison.OrdinalIgnoreCase));
-            if (exit == null) return;
-
-            if (exit.IsLocked)
-            {
-                string lockMsg = $"'{exit.Label}' is locked! Use a matching item/key, negotiate, or open God Mode (F4) to unlock it.";
-                AppendFeed(lockMsg);
-                _narratorBanner = lockMsg;
-                return;
-            }
-
-            _busy = true;
-            var report = new TravelReport { ExitId = exit.ExitId };
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            int generationsBefore = _sceneAssets.GenerationsStarted;
-            int loadingBefore = _loadingScreenShows;
-            string destinationId = null;
-            WorldRepository repo = _repo;
-            try
-            {
-                report.Frontier = string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.Regions.ContainsKey(exit.TargetRegionId);
-                if (report.Frontier)
-                {
-                    // Authoring that already runs in the background is awaited, never repeated.
-                    Task<string> ahead = _nearby.ClaimFrontier(exit.ExitId);
-                    if (ahead != null)
-                    {
-                        report.FrontierAuthoredAhead = true;
-                        _busyMessage = $"Narrator is finishing the area beyond '{exit.Label}'…";
-                        try { await ahead; }
-                        catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { throw; }
-                        catch (Exception error) { Debug.LogWarning("Background frontier authoring failed: " + error.Message); }
-                        if (_repo != repo) return;
-                    }
-                    if (string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.Regions.ContainsKey(exit.TargetRegionId))
-                    {
-                        _busyMessage = $"Narrator is generating frontier area '{exit.Label}'…";
-                        await _worldArchitect.GenerateFrontierRegionAsync(_repo, exit, m => _busyMessage = m, _appCts.Token);
-                        _repo.SaveToDisk();
-                    }
-                }
-                else
-                {
-                    report.FrontierAuthoredAhead = _repo.Regions.TryGetValue(exit.TargetRegionId, out RegionRecord target) && target.Unvisited;
-                }
-
-                RegionRecord destination = _repo.Regions[exit.TargetRegionId];
-                destinationId = destination.Id;
-                report.DestinationId = destination.Id;
-                string title = "Travelling to " + destination.Name;
-
-                // Background preparation of exactly this area still running: take it over.
-                Task<PreparationResult> background = _nearby.ClaimAssets(destination.Id);
-                if (background != null && !background.IsCompleted)
-                {
-                    report.AdoptedBackgroundAssets = true;
-                    double waitStarted = Time.realtimeSinceStartupAsDouble;
-                    _prepTitle = title;
-                    _prepFailure = null;
-                    _prepShowsBackground = true;
-                    _prepStartedAt = waitStarted;
-                    _loadingScreenShows++;
-                    _phase = GamePhase.PreparingRegion;
-                    try { await background; }
-                    catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { throw; }
-                    catch (Exception error) { Debug.LogWarning("Adopted background preparation ended: " + error.Message); }
-                    finally { _prepShowsBackground = false; }
-                    report.WaitedForBackgroundSeconds = Time.realtimeSinceStartupAsDouble - waitStarted;
-                    if (_repo != repo) return;
-                }
-
-                // Every mesh of the destination is ready before travelling; Back stays here.
-                bool ready = _sceneAssets.IsReady(RegionAppearancePlan.Build(_repo, destination.Id)) ||
-                             await PrepareRegionAsync(destination.Id, title);
-                if (ready && report.AdoptedBackgroundAssets)
-                {
-                    _phase = GamePhase.PreparingRegion;
-                    await WakeStorytellerAsync();
-                    if (_repo != repo) return;
-                }
-                _phase = GamePhase.Exploring;
-                if (!ready)
-                {
-                    const string stayed = "[3D] Travel cancelled: the destination's 3D models are not ready.";
-                    AppendFeed(stayed);
-                    _narratorBanner = stayed;
-                    report.Error = "not ready";
-                    _nearby.ReleaseHandOff(exit.ExitId, destination.Id);
-                    ScheduleNearbyPreparation();
-                    return;
-                }
-
-                SimulationResult tr = RpgSimulation.TravelToRegion(_repo, exit.TargetRegionId);
-                _selectedTarget = null;
-                _activeNpcConversationId = "";
-                if (!Rebuild3DRegionScene() &&
-                    !await PrepareAndShowCurrentRegionAsync("Travelling to " + destination.Name))
-                {
-                    ReturnToMainMenu("[3D] Region not shown: its 3D models are not ready. Load the save to try again.");
-                    report.Error = "not shown";
-                    return;
-                }
-                RegionRecord arrived = _repo.CurrentRegion;
-                _narratorBanner = $"{arrived?.Name} — {arrived?.Summary}";
-                AppendFeed($"[Travel] {tr.Message} {arrived?.Summary}");
-                PlaySfx(_sfxTravel);
-                _repo.SaveToDisk();
-                report.Ok = true;
-                if (_voiceEnabled) _ = SpeakTextAsync(_narratorBanner);
-            }
-            catch (Exception ex)
-            {
-                if (_phase == GamePhase.PreparingRegion && _repo == repo) _phase = GamePhase.Exploring;
-                string errMsg = "[World Generation] Could not generate new area: " + ex.Message;
-                AppendFeed(errMsg);
-                _narratorBanner = errMsg;
-                report.Error = ex.GetType().Name + ": " + ex.Message;
-                if (_repo == repo)
-                {
-                    _nearby.ReleaseHandOff(exit.ExitId, destinationId);
-                    ScheduleNearbyPreparation();
-                }
-            }
-            finally
-            {
-                _busy = false;
-                _busyMessage = "";
-                report.Seconds = clock.Elapsed.TotalSeconds;
-                report.GenerationCalls = _sceneAssets.GenerationsStarted - generationsBefore;
-                report.LoadingScreenShown = _loadingScreenShows != loadingBefore;
-                _lastTravel = report;
-                Debug.Log("TRAVEL exit=" + report.ExitId + " destination=" + report.DestinationId + " ok=" + report.Ok +
-                          " frontier=" + report.Frontier + " authoredAhead=" + report.FrontierAuthoredAhead +
-                          " adopted=" + report.AdoptedBackgroundAssets + " loadingScreen=" + report.LoadingScreenShown +
-                          " generationCalls=" + report.GenerationCalls + " seconds=" + report.Seconds.ToString("F2") +
-                          (report.Error.Length > 0 ? " error=\"" + report.Error + "\"" : ""));
-            }
-        }
-
         /// <summary>Refreshes the short versions prompts use, in the background; the next save stores them.</summary>
         private async Task UpdateSummariesAsync(string partnerId)
         {
@@ -1670,109 +1473,18 @@ namespace EchoCradle.Rpg
             }
         }
 
-        // ---------------- Background preparation of nearby areas ----------------
-
-        /// <summary>A region was (re)built: (re)plan background preparation of the areas behind its exits.</summary>
+        /// <summary>The current place was (re)built.</summary>
         private void OnRegionShown()
         {
             _playerMotion = _playerObject != null ? _playerObject.GetComponentInChildren<CharacterMotion>() : null;
-            ScheduleNearbyPreparation();
-        }
-
-        /// <summary>Automated play-tests: no background preparation (short, deterministic runs).</summary>
-        public void SuspendNearbyPreparationForTest()
-        {
-            _nearbySuspended = true;
-            _nearby.CancelAll();
-        }
-
-        private bool _nearbySuspended;
-
-        private void ScheduleNearbyPreparation()
-        {
-            if (_repo == null || _phase != GamePhase.Exploring || _nearbySuspended) return;
-            RegionRecord reg = _repo.CurrentRegion;
-            if (reg == null) return;
-            List<NearbyTarget> targets = NearbyAreaPlanner.Plan(_repo, _repo.Player?.Position);
-            // Things added during play come first: the player is here.
-            if (PendingAppearances > 0) targets.Insert(0, new NearbyTarget("", reg.Id));
-            _nearby.SetTargets(reg.Id, targets);
-            _nearbyStatusAt = 0f; // refresh the HUD line now
-        }
-
-        /// <summary>The current plan plus the plans of every existing region behind an exit.</summary>
-        private RegionAppearancePlan[] AdjacentPlans(RegionRecord reg, RegionAppearancePlan current)
-        {
-            var plans = new List<RegionAppearancePlan> { current };
-            foreach (RegionExit exit in reg.Exits)
+            ArrangePlaces();
+            if (_playerObject != null)
             {
-                if (string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.Regions.ContainsKey(exit.TargetRegionId) ||
-                    string.Equals(exit.TargetRegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                plans.Add(RegionAppearancePlan.Build(_repo, exit.TargetRegionId));
+                if (_groundRegionId != _repo.CurrentRegion.Id) _groundY = _playerObject.transform.position.y;
+                _groundRegionId = _repo.CurrentRegion.Id;
+                StandOnGround();
             }
-            return plans.ToArray();
-        }
-
-        /// <summary>Unobtrusive, honest HUD line, recomputed about once per second.</summary>
-        private void UpdateNearbyStatus()
-        {
-            float now = Time.realtimeSinceStartup;
-            if (now < _nearbyStatusAt) return;
-            _nearbyStatusAt = now + 1f;
-            RegionRecord reg = _repo.CurrentRegion;
-            if (reg == null || !string.Equals(_nearby.SourceRegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-            {
-                _nearbyStatus = "";
-                return;
-            }
-            var keys = new HashSet<string>(StringComparer.Ordinal);
-            int frontiers = 0;
-            foreach (NearbyTarget target in NearbyAreaPlanner.Plan(_repo, _repo.Player?.Position))
-            {
-                if (target.IsFrontier)
-                {
-                    frontiers++;
-                    continue;
-                }
-                foreach (AppearanceRequest request in RegionAppearancePlan.Build(_repo, target.RegionId).Unique) keys.Add(request.Key);
-            }
-            int stored = _sceneAssets.CountStored(keys);
-            string models = keys.Count > 0 ? $"{stored}/{keys.Count} models" : "";
-            switch (_nearby.RunningKind)
-            {
-                case NearbyAreaPreparation.WorkKind.Author:
-                {
-                    _nearbyStatus = "Preparing nearby areas: writing the next area…";
-                    _nearbyReadySince = -1f;
-                    return;
-                }
-                case NearbyAreaPreparation.WorkKind.Assets:
-                    _nearbyStatus = "Preparing nearby areas: " + models;
-                    _nearbyReadySince = -1f;
-                    return;
-            }
-            bool allStored = frontiers == 0 && stored == keys.Count;
-            if (!allStored && _nearby.LastError.Length > 0)
-            {
-                string error = _nearby.LastError.Length > 60 ? _nearby.LastError.Substring(0, 57) + "…" : _nearby.LastError;
-                _nearbyStatus = "Nearby areas not prepared (" + error + ")";
-                return;
-            }
-            if (_nearby.QueuedCount > 0 || !allStored)
-            {
-                // Queued, or waiting to start (the world director never starts while the player talks).
-                _nearbyStatus = InConversation || _busy ? "Preparing nearby areas: paused while you talk" : "Preparing nearby areas…";
-                _nearbyReadySince = -1f;
-                return;
-            }
-            if (keys.Count == 0 && frontiers == 0)
-            {
-                _nearbyStatus = "";
-                return;
-            }
-            if (_nearbyReadySince < 0f) _nearbyReadySince = now;
-            _nearbyStatus = now - _nearbyReadySince < 10f ? "Nearby areas ready" + (models.Length > 0 ? " (" + models + ")" : "") : "";
+            StartPlacesWork();
         }
 
         /// <summary>The player waits for an interactive reply (chat, narrator, God Mode).</summary>
@@ -1790,75 +1502,6 @@ namespace EchoCradle.Rpg
 
         /// <summary>Background authoring may start: no conversation, no interactive call in flight.</summary>
         private bool MayStartBackgroundAuthoring => _phase == GamePhase.Exploring && !_busy && !InConversation;
-
-        /// <summary>The game side of <see cref="NearbyAreaPreparation"/> (main thread).</summary>
-        private sealed class NearbyHost : INearbyAreaHost
-        {
-            private readonly EchoCradleGameController _game;
-
-            public NearbyHost(EchoCradleGameController game)
-            {
-                _game = game;
-            }
-
-            public bool MayStartAuthoring => _game != null && _game.MayStartBackgroundAuthoring;
-
-            public string ResolveExit(string sourceRegionId, string exitId)
-            {
-                WorldRepository repo = _game._repo;
-                if (repo == null) return "";
-                lock (repo.SyncRoot)
-                {
-                    if (!repo.Regions.TryGetValue(sourceRegionId ?? "", out RegionRecord source)) return "";
-                    RegionExit exit = source.Exits.FirstOrDefault(e => string.Equals(e.ExitId, exitId, StringComparison.OrdinalIgnoreCase));
-                    if (exit == null || exit.IsLocked) return ""; // gone or locked meanwhile: nothing to do
-                    return !string.IsNullOrEmpty(exit.TargetRegionId) && repo.Regions.ContainsKey(exit.TargetRegionId)
-                        ? exit.TargetRegionId : null;
-                }
-            }
-
-            public async Task<string> AuthorFrontierAsync(string sourceRegionId, string exitId, CancellationToken token)
-            {
-                WorldRepository repo = _game._repo;
-                RegionRecord source;
-                RegionExit exit;
-                lock (repo.SyncRoot)
-                {
-                    source = repo.Regions[sourceRegionId];
-                    exit = source.Exits.First(e => string.Equals(e.ExitId, exitId, StringComparison.OrdinalIgnoreCase));
-                }
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                RegionRecord created = await _game._worldArchitect.GenerateFrontierRegionAsync(repo, exit, null, token,
-                    OrchestratorPriority.Background, sourceRegion: source);
-                Debug.Log("NEARBY_AUTHORED region=" + created.Id + " name=\"" + created.Name + "\" from=" + sourceRegionId +
-                          " exit=" + exitId + " seconds=" + clock.Elapsed.TotalSeconds.ToString("F1"));
-                return created.Id;
-            }
-
-            public bool AssetsReady(string regionId)
-            {
-                WorldRepository repo = _game._repo;
-                return repo != null && _game._sceneAssets.IsReady(RegionAppearancePlan.Build(repo, regionId));
-            }
-
-            public async Task<PreparationResult> PrepareAssetsAsync(string regionId, CancellationToken token)
-            {
-                // A cancelled earlier background preparation may still be cleaning up (batch cancel).
-                while (_game._sceneAssets.IsPreparingBackground) await Awaitable.NextFrameAsync(token);
-                WorldRepository repo = _game._repo;
-                RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, regionId);
-                PreparationResult result = await _game._sceneAssets.PrepareRegionAsync(plan, token, background: true);
-                // Hidden things of the shown region are ready: show them.
-                if (result != null && result.Ok && _game._repo == repo && _game.PendingAppearances > 0 &&
-                    string.Equals(repo.CurrentRegion?.Id, regionId, StringComparison.OrdinalIgnoreCase))
-                    _game.RequestSceneRefresh();
-                return result;
-            }
-
-            public Task PromoteAssetsAsync(CancellationToken token) => _game._sceneAssets.PromoteBackgroundAsync(token);
-
-            public Task DelayAsync(TimeSpan delay, CancellationToken token) => Task.Delay(delay, token);
-        }
 
         // ---------------- TTS & STT Voice Support ----------------
 
@@ -2020,7 +1663,7 @@ namespace EchoCradle.Rpg
                 if (string.Equals(_renderedRegionId, reg.Id, StringComparison.OrdinalIgnoreCase) && _playerObject != null && _repo.Player != null)
                 {
                     Vector3 p = _playerObject.transform.position;
-                    _repo.Player.Position = new Vec3Data(p.x, p.y, p.z);
+                    _repo.Player.Position = new Vec3Data(p.x, 0f, p.z);
                 }
             }
 
@@ -2033,23 +1676,13 @@ namespace EchoCradle.Rpg
                 string missing = null;
                 int pending = 0;
 
-                // Ground floor grid (clean checkerboard grid so object labels stand out sharply)
-                Color groundCol = new Color(reg.GroundColor.R, reg.GroundColor.G, reg.GroundColor.B, 1f);
-                GameObject floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                floor.name = "GroundFloor:" + reg.Name;
-                floor.transform.SetParent(root.transform, false);
-                floor.transform.position = new Vector3(0f, -0.2f, 0f);
-                floor.transform.localScale = new Vector3(reg.Width, 0.4f, reg.Depth);
-                floor.GetComponent<Renderer>().sharedMaterial = WorldSceneFactory.CreateFloorGridMaterial(groundCol, root.transform);
-
-                // Low perimeter rails so boundaries are visually clear
-                CreatePerimeterWall(root.transform, reg.Width, reg.Depth, groundCol * 0.7f);
+                PlaceGround ground = _repo.GroundOf(reg);
 
                 GameObject Spawn(string id, WorldObjectKind kind, string label, string subtitle, Vec3Data position,
                     Vector3 footprint, Quaternion rotation, bool solid, AppearanceKind? fitAs = null)
                 {
                     GameObject go = WorldSceneFactory.CreateEntity(root.transform, id, kind, label, subtitle,
-                        ToVector3(position), new Bounds(Vector3.up * 0.5f, Vector3.one), solid);
+                        OnGround(ground, position), new Bounds(Vector3.up * 0.5f, Vector3.one), solid);
                     if (!_sceneAssets.TrySpawn(plan, id, go.transform, footprint, rotation, fitAs, out Bounds fitted))
                     {
                         if (allowPending && kind != WorldObjectKind.Player)
@@ -2066,60 +1699,11 @@ namespace EchoCradle.Rpg
                     return go;
                 }
 
-                foreach (PropRecord prop in reg.Props)
+                ForEachEntity(reg, (id, kind, label, subtitle, position, footprint, rotation, solid, fitAs) =>
                 {
-                    string label = prop.IsResolved ? prop.Label + " (Done)" : prop.Label;
-                    Spawn(prop.Id, WorldObjectKind.Prop, label, $"{prop.Description} | Hint: {prop.InteractionHint}",
-                        prop.Position, Footprint(prop.Scale), FaceCamera, prop.IsSolid);
-                }
-
-                foreach (ItemRecord item in _repo.Items.Values)
-                {
-                    if (!string.IsNullOrEmpty(item.OwnerEntityId) ||
-                        !string.Equals(item.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    Spawn(item.Id, WorldObjectKind.Item, item.Name, item.Description, item.Position,
-                        new Vector3(0.75f, 0.75f, 0.75f), FaceCamera, false);
-                }
-
-                foreach (RegionExit exit in reg.Exits)
-                {
-                    // A region authored ahead of time is still a frontier for the player.
-                    bool unexplored = string.IsNullOrEmpty(exit.TargetRegionId) || !_repo.IsRegionDiscovered(exit.TargetRegionId);
-                    string tag = exit.IsLocked ? "Locked" : (unexplored ? "New frontier" : "Travel");
-                    string d = (exit.Direction ?? "").ToLowerInvariant();
-                    bool sideways = d.Contains("east") || d.Contains("west");
-                    // Gateways face into the region (north edge is +Z).
-                    Quaternion facing = Quaternion.Euler(0f,
-                        d.Contains("north") ? 180f : d.Contains("east") ? -90f : d.Contains("west") ? 90f : 0f, 0f);
-                    Spawn(exit.ExitId, WorldObjectKind.Exit, exit.Label + " (" + tag + ")",
-                        $"Direction: {exit.Direction} -> {(string.IsNullOrEmpty(exit.TargetConcept) ? exit.Label : exit.TargetConcept)}",
-                        exit.Position, sideways ? new Vector3(0.9f, 2.6f, 2.8f) : new Vector3(2.8f, 2.6f, 0.9f), facing, false);
-                }
-
-                foreach (CharacterRecord ch in _repo.Characters.Values)
-                {
-                    if (!string.Equals(ch.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    if (ch.Kind == EntityKind.Player)
-                    {
-                        // The player walks away from the camera, so its front faces +Z.
-                        player = Spawn(ch.Id, WorldObjectKind.Player, ch.Name, ch.Role, ch.Position,
-                            Footprint(ch.Scale), Quaternion.identity, false);
-                        continue;
-                    }
-
-                    if (ch.IsDefeated)
-                    {
-                        Spawn(ch.Id, WorldObjectKind.Prop, ch.Name + " (down)", "Incapacitated", ch.Position,
-                            new Vector3(0.9f, 0.5f, 1.9f), LyingDown, false, AppearanceKind.Object);
-                        continue;
-                    }
-
-                    WorldObjectKind kind = ch.IsHostile ? WorldObjectKind.Monster : WorldObjectKind.Npc;
-                    Spawn(ch.Id, kind, ch.Name, $"{ch.Role} ({ch.Mood})", ch.Position, Footprint(ch.Scale), FaceCamera, true);
-                }
+                    GameObject go = Spawn(id, kind, label, subtitle, position, footprint, rotation, solid, fitAs);
+                    if (kind == WorldObjectKind.Player) player = go;
+                });
 
                 if (missing != null)
                 {
@@ -2141,11 +1725,10 @@ namespace EchoCradle.Rpg
                 if (_selectedTarget == null || !_spawnedViews.ContainsKey(_selectedTarget.EntityId)) _selectedTarget = null;
                 else _selectedTarget = _spawnedViews[_selectedTarget.EntityId];
                 reg.Unvisited = false; // Shown: discovered.
-                // Keep the nearby areas' decoded models too, so travelling there needs no loading screen.
-                _sceneAssets.RetainOnly(AdjacentPlans(reg, plan));
+                // The models of the places around stay loaded: the player sees them and may walk there.
+                _sceneAssets.RetainOnly(_repo.Regions.Values.Where(r => r != reg && Math.Abs(r.PlaceX - reg.PlaceX) <= 1 &&
+                    Math.Abs(r.PlaceY - reg.PlaceY) <= 1).Select(r => RegionAppearancePlan.Build(_repo, r.Id)).Append(plan).ToArray());
 
-                if (_mainCamera != null)
-                    _mainCamera.backgroundColor = new Color(reg.SkyColor.R, reg.SkyColor.G, reg.SkyColor.B, 1f);
                 published = true;
                 return true;
             }
@@ -2159,34 +1742,31 @@ namespace EchoCradle.Rpg
         private static Vector3 Footprint(Vec3Data scale) => new Vector3(
             Mathf.Max(0.25f, scale?.X ?? 1f), Mathf.Max(0.25f, scale?.Y ?? 1f), Mathf.Max(0.25f, scale?.Z ?? 1f));
 
-        private static void CreatePerimeterWall(Transform parent, float w, float d, Color c)
+        private delegate void EntityVisitor(string id, WorldObjectKind kind, string label, string subtitle, Vec3Data position,
+            Vector3 footprint, Quaternion rotation, bool solid, AppearanceKind? fitAs);
+
+        /// <summary>Everybody and everything in a place and how it stands there.</summary>
+        private void ForEachEntity(RegionRecord reg, EntityVisitor visit)
         {
-            float hw = w * 0.5f;
-            float hd = d * 0.5f;
-            Vector3[] positions =
+            foreach (PropRecord prop in reg.Props)
+                visit(prop.Id, WorldObjectKind.Prop, prop.IsResolved ? prop.Label + " (Done)" : prop.Label,
+                    $"{prop.Description} | Hint: {prop.InteractionHint}", prop.Position, Footprint(prop.Scale), FaceCamera, prop.IsSolid, null);
+
+            foreach (ItemRecord item in _repo.Items.Values)
+                if (string.IsNullOrEmpty(item.OwnerEntityId) && string.Equals(item.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
+                    visit(item.Id, WorldObjectKind.Item, item.Name, item.Description, item.Position, Vector3.one * 0.75f, FaceCamera, false, null);
+
+            foreach (CharacterRecord ch in _repo.Characters.Values)
             {
-                new Vector3(0f, 0f, hd),
-                new Vector3(0f, 0f, -hd),
-                new Vector3(hw, 0f, 0f),
-                new Vector3(-hw, 0f, 0f)
-            };
-            Vector3[] scales =
-            {
-                new Vector3(w, 0.45f, 0.35f),
-                new Vector3(w, 0.45f, 0.35f),
-                new Vector3(0.35f, 0.45f, d),
-                new Vector3(0.35f, 0.45f, d)
-            };
-            Material sharedRailMat = WorldSceneFactory.CreateSolidColorMaterial(c, parent);
-            for (int i = 0; i < 4; i++)
-            {
-                GameObject rail = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                rail.name = "BoundaryRail";
-                rail.transform.SetParent(parent, false);
-                rail.transform.position = positions[i] + new Vector3(0f, 0.22f, 0f);
-                rail.transform.localScale = scales[i];
-                Renderer r = rail.GetComponent<Renderer>();
-                r.sharedMaterial = sharedRailMat;
+                if (!string.Equals(ch.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                if (ch.Kind == EntityKind.Player) // Walks away from the camera, so its front faces +Z.
+                    visit(ch.Id, WorldObjectKind.Player, ch.Name, ch.Role, ch.Position, Footprint(ch.Scale), Quaternion.identity, false, null);
+                else if (ch.IsDefeated)
+                    visit(ch.Id, WorldObjectKind.Prop, ch.Name + " (down)", "Incapacitated", ch.Position, new Vector3(0.9f, 0.5f, 1.9f), LyingDown,
+                        false, AppearanceKind.Object);
+                else
+                    visit(ch.Id, ch.IsHostile ? WorldObjectKind.Monster : WorldObjectKind.Npc, ch.Name, $"{ch.Role} ({ch.Mood})", ch.Position,
+                        Footprint(ch.Scale), FaceCamera, true, null);
             }
         }
 
@@ -2514,7 +2094,7 @@ namespace EchoCradle.Rpg
             GUI.Box(new Rect(x, y, w, 230f), "");
             GUI.Label(new Rect(x + 16f, y + 12f, w - 32f, 40f), _prepTitle, _headerStyle);
 
-            SceneAssetLibrary.Progress progress = _prepShowsBackground ? _sceneAssets.Background : _sceneAssets.Foreground;
+            SceneAssetLibrary.Progress progress = _sceneAssets.Foreground;
             PreparationStatus st = progress.Status;
             double now = progress.Preparer != null ? progress.Now : _sceneAssets.Now;
             string line1, line2 = "";
@@ -2555,7 +2135,6 @@ namespace EchoCradle.Rpg
             if (st != null)
             {
                 string totals = $"{st.UniqueCount} unique 3D models (characters with animations): {st.Cached} already stored, {st.Generated} made now" +
-                                (_prepShowsBackground ? " (prepared in the background while you played)" : "") +
                                 $"  |  elapsed {(int)(now - st.StartedAt) / 60}:{(int)(now - st.StartedAt) % 60:D2}";
                 GUI.Label(new Rect(x + 24f, y + 156f, w - 48f, 26f), totals, _feedStyle);
             }
@@ -2702,8 +2281,9 @@ namespace EchoCradle.Rpg
                 string busyText = waited >= 3f ? _busyMessage + " (" + (int)waited + " s)" : _busyMessage;
                 GUI.Box(new Rect(Screen.width * 0.5f - 190f, Screen.height - 96f, 380f, 34f), busyText, _bannerStyle);
             }
-            if (_nearbyStatus.Length > 0)
-                GUI.Label(new Rect(Screen.width - 408f, Screen.height - 96f, 400f, 34f), _nearbyStatus, _statusStyle);
+            if (_placesStatus.Length > 0)
+                GUI.Label(new Rect(Screen.width - 508f, Screen.height - 96f, 500f, 34f), _placesStatus, _statusStyle);
+            DrawBorderMessage();
 
             // Right-side drawer for Character Sheet, Inventory, Journal, or God Mode
             if (_activeTab != HudTab.None)
@@ -2717,7 +2297,7 @@ namespace EchoCradle.Rpg
             if (target == null)
             {
                 GUI.Label(new Rect(rect.x + 8f, rect.y + 8f, rect.width - 16f, rect.height - 16f),
-                    "Walk near anything labelled or Left-Click it to inspect, talk, pick up, fight, or travel.", _feedStyle);
+                    "Walk near anything labelled or Left-Click it to inspect, talk, pick up or fight.", _feedStyle);
                 return;
             }
 
@@ -2729,7 +2309,6 @@ namespace EchoCradle.Rpg
             string verb = target.Kind == WorldObjectKind.Item ? "Pick Up (F)"
                 : target.Kind == WorldObjectKind.Npc ? "Talk (F)"
                 : target.Kind == WorldObjectKind.Monster ? "Attack (F)"
-                : target.Kind == WorldObjectKind.Exit ? "Travel (F)"
                 : "Use / Attempt Check (F)";
             if (GUI.Button(new Rect(rect.x + 8f, rect.y + 88f, rect.width - 16f, 36f), verb, _buttonStyle))
                 TriggerPrimaryInteraction(target);
@@ -2811,7 +2390,7 @@ namespace EchoCradle.Rpg
                     GUI.Label(new Rect(rect.x + 16f, y + 26f, rect.width - 125f, 28f), item.Description, _feedStyle);
                     if (GUI.Button(new Rect(rect.x + rect.width - 100f, y + 12f, 84f, 32f), "Use"))
                     {
-                        SimulationResult res = RpgSimulation.UseConsumableOrItem(_repo, player.Id, item.Id, _selectedTarget?.EntityId);
+                        SimulationResult res = RpgSimulation.UseConsumableOrItem(_repo, player.Id, item.Id);
                         AppendFeed(res.Message);
                         _narratorBanner = res.Message;
                         _repo.SaveToDisk();
@@ -2870,11 +2449,6 @@ namespace EchoCradle.Rpg
                 qy += 38f;
                 if (GUI.Button(new Rect(rect.x + 12f, qy, hw, 32f), "Spawn Skeleton Key"))
                     _ = SubmitGodCommandAsync("Spawn item \"Skeleton Key\" directly into player inventory.");
-                if (GUI.Button(new Rect(rect.x + 18f + hw, qy, hw, 32f), "Unlock All Exits"))
-                    _ = SubmitGodCommandAsync("Unlock all locked exits in the current region.");
-                qy += 38f;
-                if (GUI.Button(new Rect(rect.x + 12f, qy, rect.width - 24f, 32f), "Generate & Teleport to New Frontier Area"))
-                    _ = SubmitGodCommandAsync("generate new area: Mysterious uncharted territory shaped by our adventure");
                 GUI.enabled = true;
             }
         }
@@ -3031,9 +2605,9 @@ namespace EchoCradle.Rpg
 
         private async Task ShutdownCompanionAsync()
         {
-            _nearby.CancelAll();
+            _placesCts?.Cancel();
             _appCts.Cancel();
-            try { await Task.WhenAny(_nearby.Completion, Task.Delay(6000)); } // cancels its batch (bounded)
+            try { if (_placesTask != null) await Task.WhenAny(_placesTask, Task.Delay(6000)); } // cancels its batch (bounded)
             catch (Exception) { }
             if (_preparationTask != null)
             {
@@ -3083,7 +2657,8 @@ namespace EchoCradle.Rpg
             _speechCts?.Cancel();
             _speechCts?.Dispose();
             _speechCts = null;
-            _nearby?.CancelAll();
+            ClosePlaces();
+            if (_skyMaterial != null) Destroy(_skyMaterial);
             _appCts.Cancel();
             StopVoiceCapture();
             if (_sfxInteract != null) Destroy(_sfxInteract);

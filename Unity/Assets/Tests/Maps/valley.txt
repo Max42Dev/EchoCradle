@@ -1,0 +1,38 @@
+name: Miller's Ford
+summary: A quiet river ford with a mill, a tavern and flower meadows.
+sky: #4a86c8 #cfdde4 #fff0d0 | haze 0.25 | clouds 0.45
+steep: grey rock
+legend:
+g | flower meadow | height 0 | shape hills | surface meadow grass | scatter red poppy 0.4, grass tuft 0.6
+w | oak wood | height 3 | shape rough | surface forest floor | scatter oak tree 8, fern 0.8
+r | rocky outcrop | height 9 | shape ridges | surface grey rock | scatter mossy boulder 1.6
+p | pond | height -2 | shape basin | surface pebble shore | liquid still pond water #35564a
+t | village green | height 0 | shape flat | surface short grass
+rows:
+rrwwgggggw
+rwwwggggww
+wwggggggwg
+ggggggggpp
+gggggttgpp
+gggggttggg
+ggggggtggg
+wgggggggww
+wwggggggwr
+wwwgggwwrr
+lines:
+mill stream | H10 I8 J6 | channel | width 3 | depth 1 | liquid clear water #3a6a6a
+spots:
+F5 | miller's tavern | building 10 x 8 | floors 2 | roof gable red roof tiles | walls white plaster
+H6 | stone cottage | building 7 x 6 | floors 1 | roof gable straw thatch | walls old brick
+G7 | village well | object 2.5
+surfaces:
+meadow grass | #4c6b2a | strands 0.4 #6d8f3a | stains 2.5 #5a5a2c | grains 0.05 #8aa04a | shine 0.05
+short grass | #567a30 | strands 0.25 #7a9c44 | stains 1.6 #63702f | shine 0.05
+forest floor | #4a3a26 | strands 0.5 #6a5232 | pebbles 0.3 #3a2c1c | stains 1.5 #3c4a24 | shine 0.05
+grey rock | #6f6c66 | stains 2.0 #56544e | cracks 1.6 #3a3835 | grains 0.08 #8c8880 | shine 0.15
+pebble shore | #6e6450 | pebbles 0.18 #8c8272 | grains 0.04 #5a523f | shine 0.2
+trodden earth | #7a6242 | stains 1.2 #5e4a30 | pebbles 0.12 #94805f | shine 0.05
+white plaster | #d8d0bc | stains 1.8 #b8ac90 | cracks 2.5 #8e8470 | shine 0.08
+old brick | #8c4a36 | bricks 0.3 #b0a48e | stains 1.2 #6a3a2c | shine 0.1
+red roof tiles | #94452e | bricks 0.4 #4a2418 | stains 1.4 #6e4030 | shine 0.15
+straw thatch | #a8894e | strands 0.35 #c8aa68 | stains 1.2 #7e6436 | shine 0.05

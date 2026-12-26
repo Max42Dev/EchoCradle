@@ -1,0 +1,23 @@
+name: Hollowmere Basin
+legend:
+m | deep standing water over drowned woodland, dark and still | height 0 | people no
+f | shallow flooded forest margins where stilt-houses stand on rotting pilings | height 1 | people yes
+w | dense alder carr and weeping willows clinging to wet earth | height 3 | people no
+h | mossy hummock rises above the mist, ancient roots gripping stone | height 5 | people yes
+g | grey granite outcrops thrusting through peat at the basin's southern edge | height 12 | people no
+l | pale silt banks left exposed when lake levels drop in autumn | height 2 | people no
+rows:
+mmffwwgggl
+mmfffwwlgg
+mfffffwwll
+hffffffwml
+hhhhhffwmm
+hhhhhffmmm
+whhhlffmmm
+wwhhlmfmmm
+wwwllmmmmm
+wwwwlmmmmm
+lines:
+Sunken Arden | C1 D2 E3 F4 G5 H6 | channel | width 6 | depth 3 | liquid dark peat-stained water #2a3828
+Mill Race | D5 E5 F5 G5 | path | width 3 | surface oak planking on pilings
+Fisher's Trail | A1 B2 C3 D4 E5 F6 G7 H8 I9 J10 | path | width 4 | surface packed river mud and rotten boardwalk

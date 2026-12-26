@@ -1,0 +1,305 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace EchoCradle.Rpg
+{
+    /// <summary>
+    /// Reads the text map of a model answer. Forgiving: whatever is missing, out of range or
+    /// misspelled is repaired; only a text without any legend or rows is refused.
+    /// </summary>
+    public static class GridMapReader
+    {
+        private static readonly Regex Hex = new Regex("#[0-9a-fA-F]{6}");
+        private static readonly Regex Number = new Regex(@"-?\d+(\.\d+)?");
+        private static readonly Regex Square = new Regex(@"\b[A-Ja-j](10|[1-9])\b");
+
+        public static GridMap Read(string text)
+        {
+            var map = new GridMap();
+            string section = "";
+            foreach (string raw in (text ?? "").Replace("\r", "").Split('\n'))
+            {
+                string line = raw.Trim().Trim('`', '*').Replace("<", "").Replace(">", "").Replace('_', ' ').Trim();
+                if (line.StartsWith("- ")) line = line.Substring(2).Trim();
+                if (line.Length == 0) continue;
+                Match head = Regex.Match(line, @"^(name|summary|sky|steep|legend|rows|lines|spots|surfaces)\s*:\s*(.*)$", RegexOptions.IgnoreCase);
+                if (head.Success)
+                {
+                    section = head.Groups[1].Value.ToLowerInvariant();
+                    line = head.Groups[2].Value.Trim();
+                    if (line.Length == 0) continue;
+                }
+                string[] cells = line.Split('|').Select(c => c.Trim()).ToArray();
+                switch (section)
+                {
+                    case "name": if (map.Name.Length == 0) map.Name = line; break;
+                    case "summary": map.Summary = (map.Summary + " " + line).Trim(); break;
+                    case "steep": map.SteepSurface = line; break;
+                    case "sky": ReadSky(map.Sky, line, cells); break;
+                    case "legend": ReadLegend(map, cells); break;
+                    case "rows": ReadRow(map, line); break;
+                    case "lines": ReadLine(map, line, cells); break;
+                    case "spots": ReadSpot(map, line, cells); break;
+                    case "surfaces": ReadSurface(map, cells); break;
+                }
+            }
+            Repair(map);
+            return map;
+        }
+
+        private static void ReadLegend(GridMap map, string[] cells)
+        {
+            if (cells.Length < 2 || cells[0].Length != 1 || !char.IsLetterOrDigit(cells[0][0])) return;
+            if (map.Legend.Any(l => l.Letter == cells[0])) return;
+            var legend = new MapLegend { Letter = cells[0], Description = cells[1] };
+            foreach (string cell in cells.Skip(2))
+            {
+                (string key, string value) = KeyValue(cell);
+                switch (key)
+                {
+                    case "height": legend.Height = Num(value, 0f); break;
+                    case "shape": legend.Shape = Nearest(value, GridMap.Shapes, "hills"); break;
+                    case "surface": legend.Surface = value; break;
+                    case "liquid": case "filled": legend.Liquid = Liquid(value); break;
+                    case "people": legend.People = value.StartsWith("y", StringComparison.OrdinalIgnoreCase); break;
+                    case "scatter": legend.Scatter = ReadScatter(value); break;
+                }
+            }
+            map.Legend.Add(legend);
+        }
+
+        private static List<MapScatter> ReadScatter(string value)
+        {
+            var list = new List<MapScatter>();
+            foreach (string part in value.Split(','))
+            {
+                string name = Regex.Replace(Number.Replace(part, " "), @"\b(m|meters?|metres?)\b", " ").Trim();
+                name = Regex.Replace(name, @"\s+", " ");
+                float amount = 0.35f;
+                Match word = Regex.Match(name, @"\b(few|some|many)\b", RegexOptions.IgnoreCase);
+                if (word.Success)
+                {
+                    amount = word.Value.ToLowerInvariant() == "few" ? 0.07f : word.Value.ToLowerInvariant() == "many" ? 1f : amount;
+                    name = Regex.Replace(name.Remove(word.Index, word.Length), @"\s+", " ").Trim();
+                }
+                if (name.Length < 2 || name.Equals("none", StringComparison.OrdinalIgnoreCase)) continue;
+                list.Add(new MapScatter { Name = name, Size = Clamp(Num(part, 1f), 0.15f, 25f), Amount = amount });
+            }
+            return list;
+        }
+
+        private static void ReadRow(GridMap map, string line)
+        {
+            // "1: aaab", "1 | a a b", "aabb": only letters of the map itself count.
+            string row = Regex.Replace(line, @"^\s*\d+\s*[:|.)]?\s*", "").Replace(" ", "").Replace("|", "").Replace(",", "");
+            if (row.Length > 0 && map.Rows.Count < GridMap.Size) map.Rows.Add(row);
+        }
+
+        private static void ReadLine(GridMap map, string line, string[] cells)
+        {
+            if (cells.Length < 2) return;
+            var result = new MapLine { Name = cells[0] };
+            result.Squares = Square.Matches(cells[1]).Cast<Match>().Select(m => m.Value.ToUpperInvariant()).ToList();
+            bool? channel = null;
+            foreach (string cell in cells.Skip(2))
+            {
+                (string key, string value) = KeyValue(cell);
+                switch (key)
+                {
+                    case "channel": channel = true; break;
+                    case "path": channel = false; break;
+                    case "width": result.Width = Clamp(Num(value, 4f), 1.5f, 30f); break;
+                    case "depth": result.Depth = Clamp(Num(value, 1.5f), 0.3f, 12f); break;
+                    case "liquid": case "filled": result.Liquid = Liquid(value); break;
+                    case "surface": result.Surface = value; break;
+                }
+            }
+            result.IsChannel = channel ?? (result.Liquid.Length > 0 || line.IndexOf("depth", StringComparison.OrdinalIgnoreCase) >= 0);
+            if (result.Squares.Count > 0) map.Lines.Add(result);
+        }
+
+        private static void ReadSpot(GridMap map, string line, string[] cells)
+        {
+            Match square = Square.Match(cells[0]);
+            if (!square.Success || cells.Length < 2) return;
+            var spot = new MapSpot { Square = square.Value.ToUpperInvariant(), Description = cells[1] };
+            foreach (string cell in cells.Skip(2))
+            {
+                (string key, string value) = KeyValue(cell);
+                List<float> numbers = Number.Matches(cell).Cast<Match>().Select(m => Num(m.Value, 0f)).ToList();
+                switch (key)
+                {
+                    case "building": spot.IsBuilding = true; ReadSize(spot, numbers); break;
+                    case "object": spot.IsBuilding = false; ReadSize(spot, numbers); break;
+                    case "size": ReadSize(spot, numbers); break;
+                    case "floors": spot.Floors = (int)Clamp(Num(value, 1f), 1f, 60f); break;
+                    case "roof": spot.Roof = Nearest(value.Split(' ')[0], new[] { "flat", "gable", "dome", "none" }, "flat");
+                        if (value.Contains(" ")) spot.RoofSurface = value.Substring(value.IndexOf(' ') + 1).Trim();
+                        break;
+                    case "walls": case "wall": spot.WallSurface = value; break;
+                    default: if (numbers.Count == 0) spot.WallSurface = cell; break; // The word "walls" was forgotten.
+                }
+            }
+            map.Spots.Add(spot);
+        }
+
+        private static void ReadSize(MapSpot spot, List<float> numbers)
+        {
+            if (numbers.Count == 0) return;
+            spot.Width = Math.Abs(numbers[0]);
+            spot.Depth = numbers.Count > 1 ? Math.Abs(numbers[1]) : spot.Width;
+        }
+
+        private static void ReadSurface(GridMap map, string[] cells)
+        {
+            if (cells.Length < 2) return;
+            var recipe = new SurfaceRecipe { Name = cells[0] };
+            foreach (string cell in cells.Skip(1))
+            {
+                (string key, string value) = KeyValue(cell);
+                Match color = Hex.Match(cell);
+                if (key == "shine") recipe.Shine = Clamp(Num(value, 0.1f), 0f, 0.95f);
+                else if (key == "metal") recipe.Metal = Clamp(Num(value, 1f), 0f, 1f);
+                else if (key == "glow") recipe.Glow = Clamp(Num(value, 1f), 0f, 3f);
+                else if (cell.StartsWith("#") || key == "base") { if (color.Success) recipe.Base = color.Value; }
+                else if (color.Success)
+                {
+                    string pattern = Nearest(key, SurfaceRecipe.Patterns, null);
+                    if (pattern == null || recipe.Layers.Count >= 4) continue;
+                    recipe.Layers.Add(new SurfaceLayer
+                    {
+                        Pattern = pattern, Color = color.Value,
+                        Size = Clamp(Num(Hex.Replace(value, ""), 0.5f), 0.02f, 5f)
+                    });
+                }
+            }
+            map.Surfaces.Add(recipe);
+        }
+
+        private static void ReadSky(SkyRecipe sky, string line, string[] cells)
+        {
+            List<string> colors = Hex.Matches(line).Cast<Match>().Select(m => m.Value).ToList();
+            if (colors.Count > 0) sky.Top = colors[0];
+            if (colors.Count > 1) sky.Horizon = colors[1];
+            if (colors.Count > 2) sky.Sun = colors[2];
+            foreach (string cell in cells)
+            {
+                (string key, string value) = KeyValue(cell);
+                if (key == "haze") sky.Haze = Clamp(Num(value, 0.3f), 0f, 1f);
+                if (key == "clouds") sky.Clouds = Clamp(Num(value, 0.4f), 0f, 1f);
+            }
+        }
+
+        // ---------------- Repair ----------------
+
+        private static void Repair(GridMap map)
+        {
+            if (map.Legend.Count == 0 || map.Rows.Count == 0)
+                throw new InvalidDataException("The map has no legend or no rows.");
+            foreach (MapLegend legend in map.Legend) legend.Height = Clamp(legend.Height, -20f, 80f);
+            string letters = string.Concat(map.Legend.Select(l => l.Letter));
+            for (int r = 0; r < map.Rows.Count; r++)
+            {
+                char[] row = new char[GridMap.Size];
+                char last = '\0';
+                for (int x = 0; x < GridMap.Size; x++)
+                {
+                    char c = x < map.Rows[r].Length ? map.Rows[r][x] : '\0';
+                    if (letters.IndexOf(c) < 0 && letters.IndexOf(char.ToLowerInvariant(c)) >= 0) c = char.ToLowerInvariant(c);
+                    if (c == '\0' || letters.IndexOf(c) < 0) c = last != '\0' ? last : r > 0 ? map.Rows[r - 1][x] : letters[0];
+                    row[x] = last = c;
+                }
+                map.Rows[r] = new string(row);
+            }
+            while (map.Rows.Count < GridMap.Size) map.Rows.Add(map.Rows[map.Rows.Count - 1]);
+            if (map.Name.Length > 60) map.Name = map.Name.Substring(0, 60).Trim();
+        }
+
+        /// <summary>
+        /// Place maps: every surface that is named anywhere gets a recipe (the closest known one, or a
+        /// plain one coloured from its name), and names are rewritten to the recipe's.
+        /// </summary>
+        public static void LinkSurfaces(GridMap map, IEnumerable<SurfaceRecipe> known)
+        {
+            // A surface that exists nearby keeps its look, whatever this map says about it.
+            var all = new List<SurfaceRecipe>(known ?? Enumerable.Empty<SurfaceRecipe>());
+            all.InsertRange(0, map.Surfaces.Where(own => all.All(k => !Same(k.Name, own.Name))));
+            var used = new List<SurfaceRecipe>();
+            string Link(string name, string fallback)
+            {
+                if (string.IsNullOrWhiteSpace(name)) name = fallback;
+                SurfaceRecipe found = all.FirstOrDefault(r => Same(r.Name, name)) ?? MostWordsShared(all, name);
+                if (found == null)
+                {
+                    uint hash = TerrainNoise.HashText(name);
+                    string color = "#" + (0x505050 + (hash & 0x3f3f3f)).ToString("x6");
+                    found = new SurfaceRecipe { Name = name, Base = color };
+                    found.Layers.Add(new SurfaceLayer { Pattern = "grains", Size = 0.1f, Color = "#4a4a44" });
+                    all.Add(found);
+                }
+                if (!used.Contains(found)) used.Add(found);
+                return found.Name;
+            }
+            foreach (MapLegend legend in map.Legend) legend.Surface = Link(legend.Surface, legend.Description);
+            string first = map.Legend[0].Surface;
+            map.SteepSurface = Link(map.SteepSurface, first);
+            foreach (MapLine line in map.Lines) line.Surface = Link(line.Surface, line.IsChannel ? map.SteepSurface : first);
+            foreach (MapSpot spot in map.Spots.Where(s => s.IsBuilding))
+            {
+                spot.WallSurface = Link(spot.WallSurface, map.SteepSurface);
+                spot.RoofSurface = Link(spot.RoofSurface, spot.WallSurface);
+            }
+            map.Surfaces = used;
+        }
+
+        private static SurfaceRecipe MostWordsShared(List<SurfaceRecipe> all, string name)
+        {
+            string[] words = Words(name);
+            SurfaceRecipe best = null;
+            int bestCount = 0;
+            foreach (SurfaceRecipe recipe in all)
+            {
+                int count = Words(recipe.Name).Count(w => words.Contains(w));
+                if (count > bestCount) { best = recipe; bestCount = count; }
+            }
+            return best;
+        }
+
+        private static string[] Words(string text) => (text ?? "").ToLowerInvariant().Split(' ', '-', ',', '_').Where(w => w.Length > 2).ToArray();
+        private static bool Same(string a, string b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        private static (string key, string value) KeyValue(string cell)
+        {
+            int cut = cell.IndexOfAny(new[] { ' ', ':', '=' });
+            return cut < 0 ? (cell.ToLowerInvariant(), "")
+                : (cell.Substring(0, cut).ToLowerInvariant(), cell.Substring(cut + 1).Trim(' ', ':', '='));
+        }
+
+        private static string Liquid(string value)
+        {
+            string v = Regex.Replace(value ?? "", @"^(with|by)\s+", "").Trim();
+            return v.Equals("none", StringComparison.OrdinalIgnoreCase) || v.Equals("dry", StringComparison.OrdinalIgnoreCase) ||
+                   v.Equals("empty", StringComparison.OrdinalIgnoreCase) ? "" : v;
+        }
+
+        private static string Nearest(string value, string[] allowed, string fallback)
+        {
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            foreach (string a in allowed) if (v == a) return a;
+            foreach (string a in allowed) if (v.Length >= 4 && (v.StartsWith(a.Substring(0, Math.Min(4, a.Length))))) return a;
+            return fallback;
+        }
+
+        private static float Num(string text, float fallback)
+        {
+            Match m = Number.Match(text ?? "");
+            return m.Success && float.TryParse(m.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ? f : fallback;
+        }
+
+        private static float Clamp(float v, float min, float max) => Math.Max(min, Math.Min(max, v));
+    }
+}

@@ -15,9 +15,7 @@ namespace EchoCradle.Rpg
     /// --scene-asset-smoke-load &lt;slot&gt;), waits for the loading screen to finish, captures
     /// screenshots, selects and interacts with a generated prop and NPC through the normal
     /// raycast/interaction paths, saves and writes scene-asset-smoke.json. No fakes.
-    /// With --scene-asset-smoke-nextarea it instead measures background preparation of the
-    /// next area: NPC chats while the frontier region is authored and its models are built,
-    /// then travel through that exit (loading screen? generation calls? arrival time?).
+    /// With --scene-asset-smoke-quick it talks, walks into the next place and talks again.
     /// With --scene-asset-smoke-motion it stops after the animation checks (walk, run, jump).
     /// </summary>
     public sealed class SceneAssetSmokeDriver : MonoBehaviour
@@ -110,13 +108,6 @@ namespace EchoCradle.Rpg
                 yield break;
             }
 
-            if (Array.IndexOf(args, "--scene-asset-smoke-nextarea") >= 0)
-            {
-                yield return NextAreaRun(report, steps);
-                Finish(report, steps.All(x => (bool?)x["ok"] == true));
-                yield break;
-            }
-
             // No box anywhere: every spawned entity has a generated visual and no box renderer.
             int views = 0, generated = 0, boxes = 0;
             foreach (WorldObjectView v in _game.SpawnedViews.Values)
@@ -140,7 +131,7 @@ namespace EchoCradle.Rpg
 
             // Close-ups of several kinds, then selection through the real raycast path.
             foreach (WorldObjectKind kind in new[] { WorldObjectKind.Prop, WorldObjectKind.Npc, WorldObjectKind.Monster,
-                         WorldObjectKind.Item, WorldObjectKind.Exit, WorldObjectKind.Player })
+                         WorldObjectKind.Item, WorldObjectKind.Player })
             {
                 WorldObjectView v = _game.SpawnedViews.Values.FirstOrDefault(x => x != null && x.Kind == kind);
                 if (v == null) continue;
@@ -280,12 +271,12 @@ namespace EchoCradle.Rpg
             yield return new WaitForSeconds(0.3f);
             bool started = _game.TryJump();
             bool clipPlaying = playerMotion.IsPlayingOneShot;
-            float peak = 0f;
+            float peak = 0f, floor = player.transform.position.y;
             float until = Time.realtimeSinceStartup + 3f;
             bool shot = false;
             while (_game.PlayerAirborne && Time.realtimeSinceStartup < until)
             {
-                peak = Mathf.Max(peak, player.transform.position.y);
+                peak = Mathf.Max(peak, player.transform.position.y - floor);
                 if (!shot && peak > 0.5f)
                 {
                     shot = true;
@@ -296,329 +287,87 @@ namespace EchoCradle.Rpg
             steps.Add(new JObject
             {
                 ["step"] = "player_jump",
-                ["ok"] = started && clipPlaying && peak > 0.5f && !_game.PlayerAirborne && player.transform.position.y == 0f,
+                ["ok"] = started && clipPlaying && peak > 0.5f && !_game.PlayerAirborne && Mathf.Abs(player.transform.position.y - floor) < 0.01f,
                 ["started"] = started, ["clipPlaying"] = clipPlaying, ["peakHeight"] = Math.Round(peak, 2),
                 ["landed"] = !_game.PlayerAirborne,
                 ["clipWindow"] = playerMotion.TryGetWindow(CharacterMotion.Jump, out ClipWindow jw) ? jw.ToString() : "whole clip"
             });
         }
 
-        /// <summary>Background preparation of the next area, measured on the real game paths.</summary>
-        private IEnumerator NextAreaRun(JObject report, JArray steps)
-        {
-            WorldRepository repo = _game.Repository;
-            NearbyAreaPreparation nearby = _game.NearbyPreparation;
-            float runStarted = Time.realtimeSinceStartup;
-            var timeline = new JArray();
-            report["nextAreaTimeline"] = timeline;
-            List<NearbyTarget> atEntry = NearbyAreaPlanner.Plan(repo, repo.Player?.Position);
-            NearbyTarget frontier = atEntry.FirstOrDefault(t => t.IsFrontier);
-            report["sourceRegion"] = repo.CurrentRegion.Id;
-            report["frontierExit"] = frontier?.ExitId;
-            report["nearbyTargetsAtEntry"] = new JArray(atEntry.Select(t => t.ToString()));
-            if (frontier == null)
-            {
-                steps.Add(new JObject { ["step"] = "frontier_exit", ["ok"] = false, ["error"] = "no unlocked frontier exit" });
-                yield break;
-            }
-            int generationsAtEntry = _game.SceneAssets.GenerationsStarted;
-            float lastSample = -100f;
-            CharacterRecord npc = repo.Characters.Values.FirstOrDefault(c => c.Kind == EntityKind.Npc && !c.IsHostile &&
-                                                                            !c.IsDefeated && c.RegionId == repo.CurrentRegion.Id);
-
-            void Sample(string note)
-            {
-                PreparationStatus bg = _game.SceneAssets.Background.Status;
-                timeline.Add(new JObject
-                {
-                    ["t"] = Math.Round(Time.realtimeSinceStartup - runStarted, 1), ["note"] = note ?? "",
-                    ["running"] = nearby.RunningKind.ToString(), ["runningRegion"] = nearby.RunningRegionId,
-                    ["status"] = _game.NearbyStatus, ["phase"] = _game.Phase.ToString(),
-                    ["bgUnique"] = bg?.UniqueCount ?? 0, ["bgCached"] = bg?.Cached ?? 0, ["bgGenerated"] = bg?.Generated ?? 0,
-                    ["bgCurrent"] = bg?.CurrentName ?? "", ["bgStep"] = bg?.CurrentStep ?? "", ["bgWaiting"] = bg?.WaitingReason ?? "",
-                    ["backgroundGenerations"] = _game.SceneAssets.BackgroundGenerationsStarted
-                });
-            }
-
-            // Background work that waits for memory beside the resident LLM makes no progress
-            // during play (it runs behind the loading screen on travel): stop waiting then.
-            string progressKey = "";
-            float progressAt = Time.realtimeSinceStartup;
-            const float StallSeconds = 600f;
-            bool Stalled()
-            {
-                PreparationStatus bg = _game.SceneAssets.Background.Status;
-                string key = nearby.RunningKind + "|" + nearby.RunningRegionId + "|" + (bg?.Generated ?? 0) + "|" +
-                             (bg?.CurrentName ?? "") + "|" + (bg?.CurrentStep ?? "") + "|" +
-                             _game.SceneAssets.BackgroundGenerationsStarted + "|" + nearby.Completed.Count;
-                if (key != progressKey) { progressKey = key; progressAt = Time.realtimeSinceStartup; }
-                return !string.IsNullOrEmpty(bg?.WaitingReason) && Time.realtimeSinceStartup - progressAt > StallSeconds;
-            }
-
-            string FrontierTarget() =>
-                repo.CurrentRegion.Exits.FirstOrDefault(e => e.ExitId == frontier.ExitId)?.TargetRegionId ?? "";
-
-            JObject Chat(string label, float startedAt, Task task, string replyBefore, string backgroundAtStart)
-            {
-                return new JObject
-                {
-                    ["step"] = label, ["ok"] = task.IsCompleted && !task.IsFaulted && _game.NarratorBanner != replyBefore,
-                    ["npc"] = npc?.Name, ["replySeconds"] = Math.Round(_game.LastNpcReplySeconds, 1),
-                    ["secondsIncludingDirectorBeat"] = Math.Round(Time.realtimeSinceStartup - startedAt, 1),
-                    ["backgroundAtStart"] = backgroundAtStart, ["reply"] = _game.NarratorBanner,
-                    ["error"] = task.IsFaulted ? task.Exception?.GetBaseException().Message : null
-                };
-            }
-
-            // 1) Chat while the world director authors the frontier region in the background.
-            float until = Time.realtimeSinceStartup + 120f;
-            while (nearby.RunningKind != NearbyAreaPreparation.WorkKind.Author && Time.realtimeSinceStartup < until &&
-                   FrontierTarget().Length == 0)
-                yield return null;
-            Sample("before chat 1");
-            if (npc != null)
-            {
-                string before = _game.NarratorBanner;
-                string background = nearby.RunningKind.ToString();
-                float t0 = Time.realtimeSinceStartup;
-                Task chat = _game.TalkToNpcForTestAsync(npc.Id, "What do you know about the land beyond the edge of this place?");
-                yield return Shot("chat1-thinking");
-                while (!chat.IsCompleted) yield return null;
-                steps.Add(Chat("chat_during_frontier_authoring", t0, chat, before, background));
-                _game.EndConversation();
-            }
-            Sample("after chat 1");
-
-            // 2) Chat while a background 3D model is being built.
-            until = Time.realtimeSinceStartup + 900f;
-            while (Time.realtimeSinceStartup < until &&
-                   !(nearby.RunningKind == NearbyAreaPreparation.WorkKind.Assets &&
-                     _game.SceneAssets.Background.Status?.CurrentStep == "3D model"))
-            {
-                if (Time.realtimeSinceStartup - lastSample > 10f) { Sample(null); lastSample = Time.realtimeSinceStartup; }
-                if (nearby.IsIdle) break;
-                if (Stalled()) { report["stalledBeforeChat2"] = _game.SceneAssets.Background.Status?.WaitingReason; break; }
-                yield return null;
-            }
-            Sample("before chat 2");
-            yield return Shot("region-preparing-nearby");
-            if (npc != null && nearby.RunningKind == NearbyAreaPreparation.WorkKind.Assets)
-            {
-                string before = _game.NarratorBanner;
-                float t0 = Time.realtimeSinceStartup;
-                string current = _game.SceneAssets.Background.Status?.CurrentName;
-                Task chat = _game.TalkToNpcForTestAsync(npc.Id, "Is it safe to travel there tonight?");
-                while (!chat.IsCompleted) yield return null;
-                JObject step = Chat("chat_during_background_mesh", t0, chat, before, "Assets (3D model)");
-                step["meshBeingBuilt"] = current;
-                steps.Add(step);
-                _game.EndConversation();
-            }
-            Sample("after chat 2");
-
-            // 3) Wait (bounded) until the frontier region is authored and all its models are ready.
-            string frontierRegion = "";
-            float prepStarted = Time.realtimeSinceStartup;
-            until = Time.realtimeSinceStartup + 60f * 60f;
-            while (Time.realtimeSinceStartup < until)
-            {
-                if (Time.realtimeSinceStartup - lastSample > 10f) { Sample(null); lastSample = Time.realtimeSinceStartup; }
-                frontierRegion = FrontierTarget();
-                if (frontierRegion.Length > 0 && nearby.Completed.Contains(frontierRegion)) break;
-                if (nearby.IsIdle && nearby.LastError.Length > 0) break;
-                if (Stalled()) { report["stalledInBackground"] = _game.SceneAssets.Background.Status?.WaitingReason; break; }
-                yield return new WaitForSeconds(0.5f);
-            }
-            Sample("background done");
-            RegionRecord ahead = frontierRegion.Length == 0 ? null : repo.Regions[frontierRegion];
-            report["backgroundSecondsSinceEntry"] = Math.Round(Time.realtimeSinceStartup - runStarted, 1);
-            report["backgroundGenerationCalls"] = _game.SceneAssets.BackgroundGenerationsStarted;
-            report["nearbyLastError"] = nearby.LastError;
-            steps.Add(new JObject
-            {
-                ["step"] = "frontier_prepared_in_background", ["ok"] = ahead != null && nearby.Completed.Contains(ahead.Id),
-                ["region"] = ahead?.Id, ["name"] = ahead?.Name, ["stillUnvisited"] = ahead?.Unvisited,
-                ["hiddenFromJournal"] = ahead != null && !repo.DiscoveredRegions().Contains(ahead),
-                ["exitLabelShown"] = _game.SpawnedViews.TryGetValue(frontier.ExitId, out WorldObjectView exitView) && exitView != null
-                    ? exitView.DisplayLabel : null,
-                ["waitedSeconds"] = Math.Round(Time.realtimeSinceStartup - prepStarted, 1)
-            });
-            yield return Shot("region-nearby-ready");
-
-            // 4) Travel through the prepared exit through the normal path.
-            int loadingBefore = _game.LoadingScreenShows;
-            int generationsBefore = _game.SceneAssets.GenerationsStarted;
-            float travelStarted = Time.realtimeSinceStartup;
-            Task travel = _game.TravelThroughExitForTestAsync(frontier.ExitId);
-            bool sawLoading = false;
-            until = Time.realtimeSinceStartup + 60f * 60f;
-            while (!travel.IsCompleted && Time.realtimeSinceStartup < until)
-            {
-                if (_game.Phase == GamePhase.PreparingRegion && !sawLoading)
-                {
-                    sawLoading = true;
-                    StartCoroutine(Shot("travel-loading"));
-                }
-                yield return null;
-            }
-            float arrivalSeconds = Time.realtimeSinceStartup - travelStarted;
-            EchoCradleGameController.TravelReport tr = _game.LastTravel;
-            report["travel"] = tr == null ? null : JObject.FromObject(tr);
-            report["travelStorytellerWakeSeconds"] = Math.Round(_game.LastWakeSeconds, 1);
-            report["hiddenUntilPrepared"] = _game.PendingAppearances;
-            bool arrived = _game.Phase == GamePhase.Exploring && repo.CurrentRegion.Id == frontierRegion;
-            steps.Add(new JObject
-            {
-                ["step"] = "travel_uses_prepared_area", ["ok"] = arrived && tr != null && tr.Ok,
-                ["arrivalSeconds"] = Math.Round(arrivalSeconds, 2),
-                ["loadingScreenShown"] = _game.LoadingScreenShows != loadingBefore || sawLoading,
-                ["generationCallsDuringTravel"] = _game.SceneAssets.GenerationsStarted - generationsBefore,
-                ["frontierAuthoredAhead"] = tr?.FrontierAuthoredAhead, ["adoptedBackground"] = tr?.AdoptedBackgroundAssets,
-                ["arrivedRegion"] = repo.CurrentRegion.Id, ["visitedNow"] = !repo.CurrentRegion.Unvisited
-            });
-            yield return new WaitForSeconds(1f);
-            yield return Shot("arrived-region");
-            int views = 0, generated = 0;
-            foreach (WorldObjectView v in _game.SpawnedViews.Values)
-            {
-                if (v == null) continue;
-                views++;
-                if (v.transform.Find(SceneAssetLibrary.VisualName) != null) generated++;
-            }
-            steps.Add(new JObject { ["step"] = "arrived_all_generated", ["ok"] = views > 0 && views == generated,
-                ["entities"] = views, ["generatedVisuals"] = generated });
-            WorldObjectView close = _game.SpawnedViews.Values.FirstOrDefault(x => x != null && x.Kind == WorldObjectKind.Npc) ??
-                                    _game.SpawnedViews.Values.FirstOrDefault(x => x != null && x.Kind == WorldObjectKind.Prop);
-            if (close != null)
-            {
-                FrameEntity(close);
-                yield return Shot("arrived-closeup");
-                _game.ClearCameraOverride();
-            }
-            // Preparation of the next areas starts from the new region.
-            yield return new WaitForSeconds(3f);
-            Sample("after arrival");
-            yield return Shot("arrived-follow-camera");
-            // 5) Chat in the new region: the LLM was restored after the loading screen.
-            CharacterRecord arrivedNpc = repo.Characters.Values.FirstOrDefault(c => c.Kind == EntityKind.Npc && !c.IsHostile &&
-                                                                                   !c.IsDefeated && c.RegionId == repo.CurrentRegion.Id);
-            if (arrivedNpc != null)
-            {
-                npc = arrivedNpc;
-                string before = _game.NarratorBanner;
-                float t0 = Time.realtimeSinceStartup;
-                Task chat = _game.TalkToNpcForTestAsync(npc.Id, "What happened here before I arrived?");
-                while (!chat.IsCompleted) yield return null;
-                steps.Add(Chat("chat_after_travel", t0, chat, before, nearby.RunningKind.ToString()));
-                _game.EndConversation();
-                Sample("after chat 3");
-            }
-            report["nearbyTargetsAfterArrival"] = new JArray(NearbyAreaPlanner.Plan(repo, repo.Player?.Position).Select(t => t.ToString()));
-            report["generationCallsTotal"] = _game.SceneAssets.GenerationsStarted - generationsAtEntry;
-            _game.Repository.SaveToDisk();
-            report["saveFolder"] = _game.Repository.SaveFolder;
-        }
-
         /// <summary>
-        /// --scene-asset-smoke-quick (about 10 min): is the language model loaded during play?
-        /// No background preparation; chat, then travel to a neighbour with exactly one model
-        /// missing, so the loading screen generates one model (may evict the LLM) and wakes the
-        /// LLM before play resumes; then chat again. Both replies should come within seconds.
-        /// A loaded save travels to a prepared neighbour; a new game first writes one and shows
-        /// it with this region's models (all but one).
+        /// --scene-asset-smoke-quick: look around, talk, walk over the border into a place that was
+        /// generated in the background meanwhile, talk again. No loading screen may appear.
         /// </summary>
         private IEnumerator QuickRun(JObject report, JArray steps)
         {
-            _game.SuspendNearbyPreparationForTest();
             WorldRepository repo = _game.Repository;
-            JObject ChatStep(string label, float t0, Task chat, string before) => new JObject
-            {
-                ["step"] = label, ["ok"] = chat.IsCompleted && !chat.IsFaulted && _game.NarratorBanner != before &&
-                                         _game.LastNpcReplySeconds < 60,
-                ["replySeconds"] = Math.Round(_game.LastNpcReplySeconds, 1),
-                ["secondsIncludingDirectorBeat"] = Math.Round(Time.realtimeSinceStartup - t0, 1),
-                ["reply"] = _game.NarratorBanner,
-                ["error"] = chat.IsFaulted ? chat.Exception?.GetBaseException().Message : null
-            };
             IEnumerator Talk(string label, string message)
             {
                 CharacterRecord npc = repo.Characters.Values.FirstOrDefault(c => c.Kind == EntityKind.Npc && !c.IsHostile &&
                                                                                 !c.IsDefeated && c.RegionId == repo.CurrentRegion.Id);
-                if (npc == null)
-                {
-                    steps.Add(new JObject { ["step"] = label, ["ok"] = false, ["error"] = "no NPC here" });
-                    yield break;
-                }
+                if (npc == null) yield break; // Nobody lives in the wild.
                 string before = _game.NarratorBanner;
-                float t0 = Time.realtimeSinceStartup;
                 Task chat = _game.TalkToNpcForTestAsync(npc.Id, message);
                 while (!chat.IsCompleted) yield return null;
-                steps.Add(ChatStep(label, t0, chat, before));
+                steps.Add(new JObject
+                {
+                    ["step"] = label, ["ok"] = !chat.IsFaulted && _game.NarratorBanner != before && _game.LastNpcReplySeconds < 60,
+                    ["replySeconds"] = Math.Round(_game.LastNpcReplySeconds, 1), ["reply"] = _game.NarratorBanner,
+                    ["error"] = chat.Exception?.GetBaseException().Message
+                });
                 _game.EndConversation();
             }
 
-            yield return Talk("chat_before_travel", "What is the news around here?");
+            yield return LookAround("start");
+            yield return Talk("chat_before_walk", "What is the news around here?");
 
-            RegionExit exit = repo.CurrentRegion.Exits.FirstOrDefault(e => !e.IsLocked && !string.IsNullOrEmpty(e.TargetRegionId) &&
-                                                                          repo.Regions.ContainsKey(e.TargetRegionId) &&
-                                                                          e.TargetRegionId != repo.CurrentRegion.Id);
-            if (exit == null)
+            string from = repo.CurrentRegion.Id;
+            int loadingBefore = _game.LoadingScreenShows;
+            float started = Time.realtimeSinceStartup, nextLog = 0f;
+            IEnumerator walk = _game.WalkToNextPlaceForTest(3600f);
+            bool shot = false;
+            while (walk.MoveNext())
             {
-                exit = repo.CurrentRegion.Exits.FirstOrDefault(e => !e.IsLocked && string.IsNullOrEmpty(e.TargetRegionId));
-                if (exit == null)
+                if (Time.realtimeSinceStartup > nextLog)
                 {
-                    steps.Add(new JObject { ["step"] = "travel", ["ok"] = false, ["error"] = "no unlocked exit" });
-                    yield break;
+                    nextLog = Time.realtimeSinceStartup + 15f;
+                    Debug.Log("SCENE_ASSET_SMOKE_PLACES " + _game.PlacesStatus);
                 }
-                float authorStarted = Time.realtimeSinceStartup;
-                Task<RegionRecord> author = _game.AuthorFrontierForTestAsync(exit);
-                while (!author.IsCompleted) yield return null;
-                steps.Add(new JObject
+                if (!shot && _game.WalkOverride != null)
                 {
-                    ["step"] = "neighbour_written", ["ok"] = !author.IsFaulted && !author.IsCanceled,
-                    ["seconds"] = Math.Round(Time.realtimeSinceStartup - authorStarted, 1),
-                    ["error"] = author.Exception?.GetBaseException().Message
-                });
-                if (author.IsFaulted || author.IsCanceled) yield break;
-                List<AppearanceRequest> stock = RegionAppearancePlan.Build(repo, repo.CurrentRegion.Id).Unique.ToList();
-                foreach (AppearanceRequest request in RegionAppearancePlan.Build(repo, exit.TargetRegionId).Unique)
-                {
-                    if (stock.Any(s => s.Key == request.Key)) continue; // The player, or the same thing here.
-                    AppearanceRequest source = stock.FirstOrDefault(s => s.Kind == request.Kind) ??
-                                               stock.First(s => s.Kind == AppearanceKind.Object);
-                    _game.SceneAssets.ReuseForTest(source.Key, request);
+                    shot = true;
+                    StartCoroutine(Shot("walking"));
                 }
+                yield return walk.Current;
             }
-            AppearanceRequest dropped = RegionAppearancePlan.Build(repo, exit.TargetRegionId).Unique
-                .FirstOrDefault(r => r.Kind == AppearanceKind.Object);
-            if (dropped != null) _game.SceneAssets.ForgetForTest(dropped.Key);
-            report["droppedAppearance"] = dropped?.DisplayName;
-
-            int generationsBefore = _game.SceneAssets.GenerationsStarted;
-            float travelStarted = Time.realtimeSinceStartup;
-            Task travel = _game.TravelThroughExitForTestAsync(exit.ExitId);
-            bool sawLoading = false;
-            while (!travel.IsCompleted)
-            {
-                if (_game.Phase == GamePhase.PreparingRegion && !sawLoading)
-                {
-                    sawLoading = true;
-                    StartCoroutine(Shot("travel-loading"));
-                }
-                yield return null;
-            }
-            EchoCradleGameController.TravelReport tr = _game.LastTravel;
+            RegionRecord now = repo.CurrentRegion;
             steps.Add(new JObject
             {
-                ["step"] = "travel_with_one_generation", ["ok"] = tr != null && tr.Ok && repo.CurrentRegion.Id == exit.TargetRegionId,
-                ["seconds"] = Math.Round(Time.realtimeSinceStartup - travelStarted, 1), ["loadingScreenShown"] = sawLoading,
-                ["generationCalls"] = _game.SceneAssets.GenerationsStarted - generationsBefore,
-                ["storytellerWakeSeconds"] = Math.Round(_game.LastWakeSeconds, 1), ["error"] = tr?.Error
+                ["step"] = "walk_into_next_place",
+                ["ok"] = now.Id != from && _game.LoadingScreenShows == loadingBefore && _game.Phase == GamePhase.Exploring,
+                ["seconds"] = Math.Round(Time.realtimeSinceStartup - started, 1), ["place"] = now.Name,
+                ["square"] = WorldAtlas.Key(now.PlaceX, now.PlaceY), ["loadingScreens"] = _game.LoadingScreenShows - loadingBefore,
+                ["placesShown"] = _game.ShownPlaceCount, ["borderMessage"] = _game.LastBorderMessage
             });
-            yield return Shot("arrived");
-            yield return Talk("chat_after_travel", "What happened here before I arrived?");
-            yield return Talk("chat_again", "Thank you. Anything else I should know?");
-            _game.Repository.SaveToDisk();
+            yield return LookAround("next-place");
+            yield return Talk("chat_after_walk", "What happened here before I arrived?");
+            repo.SaveToDisk();
+            report["saveFolder"] = repo.SaveFolder;
+            report["places"] = new JArray(repo.Regions.Values.Select(r => $"{WorldAtlas.Key(r.PlaceX, r.PlaceY)} {r.Name}"));
+        }
+
+        /// <summary>Pictures from the player's own camera and from above.</summary>
+        private IEnumerator LookAround(string name)
+        {
+            yield return Shot(name + "-follow");
+            WorldObjectView player = _game.SpawnedViews.Values.FirstOrDefault(v => v != null && v.Kind == WorldObjectKind.Player);
+            if (player == null) yield break;
+            Vector3 p = player.transform.position;
+            _game.SetCameraOverride(p + new Vector3(0f, 9f, -24f), p + new Vector3(0f, 2f, 10f));
+            yield return Shot(name + "-wide");
+            _game.SetCameraOverride(new Vector3(-50f, 75f, -85f), Vector3.zero);
+            yield return Shot(name + "-above");
+            _game.ClearCameraOverride();
         }
 
         private void FrameEntity(WorldObjectView v)

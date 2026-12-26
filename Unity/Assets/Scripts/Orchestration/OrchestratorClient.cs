@@ -404,6 +404,36 @@ namespace EchoCradle.Orchestration
             });
         }
 
+        /// <summary>A one-shot plain text answer outside the conversation session (world maps, background work).</summary>
+        public Task<string> PlainTextAsync(JArray messages, int maxTokens, float? temperature, int deadlineMs,
+            CancellationToken cancellationToken = default,
+            OrchestratorPriority priority = OrchestratorPriority.Interactive,
+            OrchestratorReasoning? reasoning = null)
+        {
+            JArray copy = messages == null ? null : (JArray)messages.DeepClone();
+            return Task.Run(async () =>
+            {
+                OrchestratorImages.ValidateMessages(copy);
+                if (!OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, null, null))
+                    throw new OrchestratorException("INVALID_TEXT");
+                using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Lifetime))
+                {
+                    var spec = new JObject
+                    {
+                        ["kind"] = "text",
+                        ["priority"] = OrchestratorPriorities.Wire(priority),
+                        ["messages"] = copy,
+                        ["max_tokens"] = maxTokens,
+                        ["deadline_ms"] = deadlineMs,
+                        ["streaming"] = false
+                    };
+                    OrchestratorTextOptions.Apply(spec, temperature, reasoning, null, null);
+                    JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
+                    return OrchestratorWire.Text(result["text"]);
+                }
+            });
+        }
+
         public async Task ResetSessionAsync(JArray tools, Func<string, JObject, JObject> toolHandler,
             CancellationToken cancellationToken = default)
         {

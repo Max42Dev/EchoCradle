@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -15,7 +16,7 @@ namespace EchoCradle.Rpg
     /// Setting-agnostic World, Plot & Rules Architect.
     /// When the local AI orchestrator is connected, campaign premise, custom RPG vocabulary
     /// (attributes, skills, survival pool), regions, inhabitants, creatures, landmarks/props,
-    /// items, situations, and frontier leads are authored directly via strict grammar-constrained
+    /// items and situations are authored directly via strict grammar-constrained
     /// JSON schemas with zero genre-polluting template injection.
     /// Offline deterministic mode remains available purely for headless unit tests (`client == null`).
     /// </summary>
@@ -89,19 +90,18 @@ namespace EchoCradle.Rpg
             ProgressionKernel.InitializeEntityProgression(player, manifest, level: 1, backgroundSkills: bgSkills);
             repo.Characters[player.Id] = player;
 
-            onProgress?.Invoke("Authoring starting locale, inhabitants, landmarks, items, and plot situation…");
-            RegionRecord startRegion = await AuthorRegionBundleAsync(
-                repo,
-                regionConcept: foundation.OpeningBrief,
-                arrivalDirection: "south",
-                returnRegionId: "",
-                returnLabel: "",
-                isStartingArea: true,
-                token: token);
+            onProgress?.Invoke("Drawing the world map…");
+            repo.Atlas.Seed = seed;
+            GridMap world = await WriteMapAsync("map", "world", new GameStore(repo).Values(PromptAudience.Author)
+                .Set("area.opening", foundation.OpeningBrief), seed, token, OrchestratorPriority.Blocking);
+            repo.Atlas.World = world;
+            RegionRecord startRegion = await AuthorPlaceAsync(repo, StartPlace, StartPlace, foundation.OpeningBrief, onProgress, token);
 
             repo.Campaign.CurrentRegionId = startRegion.Id;
             player.RegionId = startRegion.Id;
             player.Position = new Vec3Data(startRegion.SpawnPoint.X, 0f, startRegion.SpawnPoint.Z);
+            startRegion.Unvisited = false;
+            repo.BumpSceneVersion();
 
             repo.RecordEvent(
                 "campaign.start",
@@ -112,49 +112,103 @@ namespace EchoCradle.Rpg
             return repo;
         }
 
+        /// <summary>The story starts in the middle of the world.</summary>
+        public const int StartPlace = WorldAtlas.PlacesPerSide / 2 + GridMap.Size / 2;
+
         /// <summary>
-        /// Authors the region behind <paramref name="fromExit"/> and links the exit to it.
-        /// It stays <see cref="RegionRecord.Unvisited"/> (hidden) until the player arrives, and does not
-        /// change the current scene, so it can also be written ahead of time while the player is still in
-        /// <paramref name="sourceRegion"/>. Its content reflects events up to now, not travel time.
+        /// Writes one 150 m square of the world: its area map if it is the first place there, its own map
+        /// and, where people live, the inhabitants and their story. It stays
+        /// <see cref="RegionRecord.Unvisited"/> (hidden) until the player walks in, so it can be written
+        /// ahead of time. Only a cancelled call fails: a missing answer is replaced by a neutral map.
         /// </summary>
-        public async Task<RegionRecord> GenerateFrontierRegionAsync(
-            WorldRepository repo,
-            RegionExit fromExit,
-            Action<string> onProgress = null,
-            CancellationToken token = default,
-            OrchestratorPriority priority = OrchestratorPriority.Blocking,
-            RegionRecord sourceRegion = null)
+        /// <param name="opening">Where the story begins; empty for every other place.</param>
+        public async Task<RegionRecord> AuthorPlaceAsync(WorldRepository repo, int x, int y, string opening = "",
+            Action<string> onProgress = null, CancellationToken token = default, OrchestratorPriority priority = OrchestratorPriority.Blocking)
         {
-            onProgress?.Invoke($"Authoring uncharted region beyond '{fromExit.Label}'…");
-            RegionRecord current = sourceRegion ?? repo.CurrentRegion;
+            if (!WorldAtlas.Inside(x, y)) throw new ArgumentOutOfRangeException(nameof(x));
+            RegionRecord existing = repo.RegionAt(x, y);
+            if (existing != null) return existing;
+            WorldAtlas atlas = repo.Atlas;
+            uint seed = SceneAppearance.DeriveSeed(repo.Campaign.Seed, "place|" + WorldAtlas.Key(x, y));
 
-            string opposite = OppositeDirection(fromExit.Direction);
-            string concept = string.IsNullOrWhiteSpace(fromExit.TargetConcept) ? fromExit.Label : fromExit.TargetConcept;
-
-            // The region seed depends only on where the exit is (campaign seed, source region, exit),
-            // never on when it is authored: ahead of time and on travel give the same seed, and the
-            // shared gameplay RNG stream (skill checks, combat) is not consumed at a timing-dependent moment.
-            uint regionSeed = SceneAppearance.DeriveSeed(repo.Campaign.Seed,
-                "frontier-region|" + (current?.Id ?? "") + "|" + (fromExit.ExitId ?? ""));
-            RegionRecord generated = await AuthorRegionBundleAsync(
-                repo,
-                regionConcept: concept,
-                fromExit: fromExit,
-                arrivalDirection: opposite,
-                returnRegionId: current?.Id ?? "",
-                returnLabel: current != null ? "Return to " + current.Name : "Back",
-                isStartingArea: false,
-                token: token,
-                priority: priority,
-                seed: regionSeed);
-
-            lock (repo.SyncRoot)
+            int areaX = x / GridMap.Size, areaY = y / GridMap.Size;
+            if (!atlas.Areas.ContainsKey(WorldAtlas.Key(areaX, areaY)))
             {
-                fromExit.TargetRegionId = generated.Id;
-                repo.SaveToDisk();
+                onProgress?.Invoke("Drawing the map of the area…");
+                string WorldSquare(int ax, int ay) => ax < 0 || ay < 0 || ax >= GridMap.Size || ay >= GridMap.Size ? "" : atlas.World.At(ax, ay).Description;
+                PromptValues about = new GameStore(repo).Values(PromptAudience.Author)
+                    .Set("area.opening", opening).Set("area.description", WorldSquare(areaX, areaY))
+                    .Set("area.north", WorldSquare(areaX, areaY + 1)).Set("area.south", WorldSquare(areaX, areaY - 1))
+                    .Set("area.east", WorldSquare(areaX + 1, areaY)).Set("area.west", WorldSquare(areaX - 1, areaY))
+                    .Set("area.names", string.Join(", ", atlas.Areas.Values.Select(a => a.Name)));
+                GridMap area = await WriteMapAsync("area", "area",
+                    about, SceneAppearance.DeriveSeed(repo.Campaign.Seed, "area|" + WorldAtlas.Key(areaX, areaY)), token, priority);
+                lock (repo.SyncRoot) atlas.AddArea(areaX, areaY, area);
             }
-            return generated;
+
+            onProgress?.Invoke("Drawing the map of the place…");
+            MapLegend square = atlas.Square(x, y);
+            List<AssetOrigin> things = atlas.OfferedAt(x, y, atlas.Things, 10);
+            List<AssetOrigin> surfaces = atlas.OfferedAt(x, y, atlas.Surfaces, 10);
+            List<RegionRecord> near = WorldAtlas.Sides.Select(s => repo.RegionAt(x + s.dx, y + s.dy)).Where(r => r != null).ToList();
+            SkyRecipe sky = near.FirstOrDefault()?.Map?.Sky;
+            GridMap map = await WriteMapAsync("place", "place", new GameStore(repo).Values(PromptAudience.Author)
+                .Set("area.opening", opening).Set("area.name", atlas.Areas[WorldAtlas.AreaKeyOf(x, y)].Name)
+                .Set("place.description", square.Description)
+                .Set("place.north", Neighbour(repo, x, y + 1)).Set("place.south", Neighbour(repo, x, y - 1))
+                .Set("place.east", Neighbour(repo, x + 1, y)).Set("place.west", Neighbour(repo, x - 1, y))
+                .Set("place.lines", string.Join("; ", atlas.LinesThrough(x, y).Select(DescribeLine)))
+                .Set("place.things", string.Join(", ", things.Select(t => t.Name + " " + t.Size.ToString("0.##", CultureInfo.InvariantCulture))))
+                .Set("place.surfaces", string.Join(", ", surfaces.Select(s => s.Name)))
+                .Set("place.sky", sky == null ? "" : $"{sky.Top} {sky.Horizon} {sky.Sun} | haze {sky.Haze.ToString("0.##", CultureInfo.InvariantCulture)} | clouds {sky.Clouds.ToString("0.##", CultureInfo.InvariantCulture)}")
+                .Set("place.names", string.Join(", ", repo.Regions.Values.Select(r => r.Name).Reverse().Take(20))), seed, token, priority);
+            GridMapReader.LinkSurfaces(map, surfaces.Select(s => s.Surface));
+            PlaceGround ground = await Task.Run(() => PlaceGroundBuilder.Build(atlas, x, y, map), token);
+
+            onProgress?.Invoke("Authoring inhabitants, landmarks, items, and plot situation…");
+            return await AuthorRegionBundleAsync(repo, x, y, seed, map, ground, square, opening, token, priority);
+        }
+
+        private static string Neighbour(WorldRepository repo, int x, int y)
+        {
+            RegionRecord there = repo.RegionAt(x, y);
+            string square = repo.Atlas.Square(x, y)?.Description ?? "";
+            return there == null ? square : there.Name + ", " + square;
+        }
+
+        /// <summary>"river Morn (channel, 8 m wide) from A4 in the west to F10 in the south"</summary>
+        private static string DescribeLine(CrossingLine crossing)
+        {
+            string At(Vector2? point, string side)
+            {
+                if (point == null) return "the middle";
+                int sx = Mathf.Clamp(Mathf.RoundToInt(point.Value.x / 15f + 4.5f), 0, 9), sy = Mathf.Clamp(Mathf.RoundToInt(point.Value.y / 15f + 4.5f), 0, 9);
+                return GridMap.SquareName(sx, sy) + " in the " + side;
+            }
+            return $"{crossing.Line.Name} ({(crossing.Line.IsChannel ? "channel" : "path")}, {crossing.Line.Width:0} m wide) from " +
+                   At(crossing.Entry, crossing.EntrySide) + " to " + At(crossing.Exit, crossing.ExitSide);
+        }
+
+        /// <summary>One map in the text form of the prompt file; two tries, then a neutral map.</summary>
+        private async Task<GridMap> WriteMapAsync(string prompt, string level, PromptValues values, uint seed,
+            CancellationToken token, OrchestratorPriority priority)
+        {
+            for (int attempt = 1; _client != null && attempt <= 2; attempt++)
+            {
+                try
+                {
+                    JArray messages = _prompts.Load("world/" + prompt).Render(values.Set("retry", RetryText("world/map_retry", attempt)));
+                    string answer = await _client.PlainTextAsync(messages, 2200, attempt == 1 ? 0.7f : 0.4f, AuthoringDeadlineMs, token,
+                        priority, OrchestratorReasoning.Off);
+                    return GridMapReader.Read(answer);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception error)
+                {
+                    Debug.LogWarning($"[WorldGenerationCoordinator] Map '{prompt}' attempt {attempt} failed: {error.Message}");
+                }
+            }
+            return FallbackMaps.Read(level, seed);
         }
 
         // ---------------- Campaign Foundation & Rules Authoring ----------------
@@ -315,67 +369,46 @@ namespace EchoCradle.Rpg
         public static BodyShape ParseBody(JToken humanoid) =>
             humanoid != null && humanoid.Type == JTokenType.Boolean && !(bool)humanoid ? BodyShape.Creature : BodyShape.Humanoid;
 
-        private async Task<RegionRecord> AuthorRegionBundleAsync(
-            WorldRepository repo,
-            string regionConcept,
-            string arrivalDirection,
-            string returnRegionId,
-            string returnLabel,
-            bool isStartingArea,
-            CancellationToken token,
-            OrchestratorPriority priority = OrchestratorPriority.Blocking,
-            uint? seed = null,
-            RegionExit fromExit = null)
+        private async Task<RegionRecord> AuthorRegionBundleAsync(WorldRepository repo, int x, int y, uint seed, GridMap map,
+            PlaceGround ground, MapLegend square, string opening, CancellationToken token, OrchestratorPriority priority)
         {
-            uint regSeed;
-            int regionNumber;
-            lock (repo.SyncRoot)
-            {
-                regSeed = seed ?? repo.Rng.NextUInt();
-                regionNumber = repo.Regions.Count + 1;
-            }
-
+            bool isStart = !string.IsNullOrEmpty(opening);
             var region = new RegionRecord
             {
-                Id = "region." + regionNumber.ToString("D2"),
-                Seed = regSeed,
-                Name = isStartingArea ? "Crossroads" : "Uncharted Reach " + regionNumber,
-                Summary = regionConcept,
-                BiomeStyle = repo.Campaign.WorldTheme,
-                Width = 34f,
-                Depth = 34f,
-                GroundColor = WorldRepository.SeededColor(repo.Campaign.WorldTheme + ":ground:" + regSeed, regSeed, 0.22f, 0.36f),
-                SkyColor = WorldRepository.SeededColor(repo.Campaign.WorldTheme + ":sky:" + regSeed, regSeed, 0.12f, 0.28f),
-                Unvisited = !isStartingArea
+                Id = "region.draft",
+                Seed = seed,
+                PlaceX = x,
+                PlaceY = y,
+                Map = map,
+                Name = map.Name,
+                Summary = map.Summary.Length > 0 ? map.Summary : square.Description,
+                Unvisited = true
             };
-
             var createdChars = new List<CharacterRecord>();
             var createdItems = new List<ItemRecord>();
             var createdSits = new List<SituationRecord>();
 
-            if (!string.IsNullOrEmpty(returnRegionId))
+            // Only where somebody lives there are people and a story; the wild is just the wild.
+            if (isStart || square.People)
             {
-                region.Exits.Add(new RegionExit
+                if (_client == null)
+                    PopulateOfflineDeterministicRegion(repo, region, isStart ? opening : square.Description, isStart, createdChars, createdItems, createdSits);
+                else
                 {
-                    ExitId = region.Id + ".exit.back",
-                    Label = returnLabel,
-                    Direction = arrivalDirection,
-                    TargetRegionId = returnRegionId,
-                    TargetConcept = returnLabel
-                });
+                    // No ConfigureAwait(false): the commit below runs on the caller's context (Unity's main
+                    // thread), so authoring ahead of time never mutates the world under main-thread readers.
+                    JObject blueprint = null;
+                    try { blueprint = await RequestLlmRegionBlueprintAsync(repo, region, square, opening, token, priority); }
+                    catch (InvalidOperationException error) when (!isStart)
+                    {
+                        Debug.LogWarning("Place without people: " + error.Message);
+                    }
+                    if (blueprint != null) ApplyRegionBlueprint(repo, region, blueprint, createdChars, createdItems, createdSits);
+                    if (map.Name.Length > 0) region.Name = map.Name;
+                    if (map.Summary.Length > 0) region.Summary = map.Summary;
+                }
             }
-
-            if (_client != null)
-            {
-                // No ConfigureAwait(false): the commit below runs on the caller's context (Unity's main
-                // thread), so authoring ahead of time never mutates the world under main-thread readers.
-                JObject blueprint = await RequestLlmRegionBlueprintAsync(repo, regionConcept, returnRegionId, fromExit, token, priority);
-                ApplyRegionBlueprint(repo, region, blueprint, createdChars, createdItems, createdSits);
-            }
-            else
-            {
-                PopulateOfflineDeterministicRegion(repo, region, regionConcept, isStartingArea, createdChars, createdItems, createdSits);
-            }
+            if (region.Name.Length == 0) region.Name = "Wilds " + WorldAtlas.Key(x, y);
 
             lock (repo.SyncRoot)
             {
@@ -403,26 +436,11 @@ namespace EchoCradle.Rpg
                     repo.Situations[sit.Id] = sit;
                 }
 
-                // Re-key exit IDs cleanly under the finalized region slug
-                for (int i = 0; i < region.Exits.Count; i++)
-                {
-                    RegionExit ex = region.Exits[i];
-                    ex.ExitId = string.IsNullOrEmpty(ex.TargetRegionId)
-                        ? WorldRepository.SlugId(region.Id + ".exit", ex.Label, i + 1)
-                        : region.Id + ".exit.back";
-                }
-
-                var allRegionChars = new List<CharacterRecord>(createdChars);
-                if (isStartingArea && repo.Player != null)
-                    allRegionChars.Add(repo.Player);
-
-                RpgSimulation.LayoutRegionDeterministically(
-                    region,
-                    allRegionChars,
-                    createdItems.Where(i => string.IsNullOrEmpty(i.OwnerEntityId)).ToList());
+                RpgSimulation.LayoutPlace(region, ground, createdChars, createdItems);
+                repo.Atlas.Remember(x, y, map);
+                repo.KeepGround(region.Id, ground);
                 repo.Regions[region.Id] = region;
-                // A new frontier region changes nothing the player sees before arriving there.
-                if (isStartingArea) repo.BumpSceneVersion();
+                if (!isStart) repo.SaveToDisk(); // The new game saves itself when it is complete.
             }
 
             return region;
@@ -430,14 +448,13 @@ namespace EchoCradle.Rpg
 
         private async Task<JObject> RequestLlmRegionBlueprintAsync(
             WorldRepository repo,
-            string regionConcept,
-            string sourceRegionId,
-            RegionExit fromExit,
+            RegionRecord region,
+            MapLegend square,
+            string opening,
             CancellationToken token,
             OrchestratorPriority priority)
         {
             JObject schema = _prompts.Json<JObject>("world/region.schema");
-            string sourceName = repo.Regions.TryGetValue(sourceRegionId ?? "", out RegionRecord source) ? source.Name : "";
 
             Exception lastError = null;
             for (int attempt = 1; attempt <= 2; attempt++)
@@ -445,9 +462,9 @@ namespace EchoCradle.Rpg
                 try
                 {
                     JArray messages = _prompts.Load("world/region").Render(new GameStore(repo).Values(PromptAudience.Author)
-                        .Set("area.opening", fromExit == null ? regionConcept : "")
-                        .Set("area.frontier", fromExit == null ? "" : regionConcept)
-                        .Set("area.direction", fromExit?.Direction).Set("area.from", sourceName)
+                        .Set("area.opening", opening)
+                        .Set("place.name", region.Name).Set("place.description", square.Description).Set("place.summary", region.Map.Summary)
+                        .Set("place.buildings", string.Join("; ", region.Map.Spots.Select(s => s.Description)))
                         .Set("retry", RetryText("world/region_retry", attempt)));
 
                     return await _client.StructuredJsonAsync(
@@ -625,24 +642,6 @@ namespace EchoCradle.Rpg
                 });
             }
 
-            if (blueprint["frontier_exit"] is JObject exitObj)
-            {
-                string dir = CleanLine((string)exitObj["direction"], "north").ToLowerInvariant();
-                if (region.Exits.Any(e => string.Equals(e.Direction, dir, StringComparison.OrdinalIgnoreCase)))
-                    dir = region.Exits.All(e => e.Direction != "north") ? "north"
-                        : (region.Exits.All(e => e.Direction != "east") ? "east" : "west");
-
-                string label = CleanLine((string)exitObj["label"], $"Passage {dir}");
-                string targetConcept = CleanLine((string)exitObj["target_concept"], label);
-                region.Exits.Add(new RegionExit
-                {
-                    ExitId = region.Id + ".exit.frontier",
-                    Label = label,
-                    Direction = dir,
-                    TargetRegionId = "",
-                    TargetConcept = targetConcept
-                });
-            }
         }
 
         /// <summary>
@@ -775,15 +774,6 @@ namespace EchoCradle.Rpg
                 Clues = new List<string> { $"Speak with {guide.Name}", $"Inspect {region.Props[0].Label}" }
             });
 
-            string dir = region.Exits.All(e => e.Direction != "north") ? "north" : "east";
-            region.Exits.Add(new RegionExit
-            {
-                ExitId = region.Id + ".exit.frontier",
-                Label = $"Way Beyond {region.Name}",
-                Direction = dir,
-                TargetRegionId = "",
-                TargetConcept = $"Unexplored {repo.Campaign.WorldTheme} territory beyond {region.Name}"
-            });
         }
 
         public static RulesManifest BuildFallbackManifest(string worldTheme, uint seed)
@@ -958,16 +948,6 @@ namespace EchoCradle.Rpg
                     return candidate;
             }
             return firstValid ?? "Frontier";
-        }
-
-        private static string OppositeDirection(string dir)
-        {
-            string d = (dir ?? "north").ToLowerInvariant();
-            if (d.Contains("north")) return "south";
-            if (d.Contains("south")) return "north";
-            if (d.Contains("east")) return "west";
-            if (d.Contains("west")) return "east";
-            return "south";
         }
     }
 }

@@ -309,18 +309,6 @@ namespace EchoCradle.Rpg
         public ColorRgbData Color { get; set; } = new ColorRgbData(0.5f, 0.5f, 0.55f);
     }
 
-    public sealed class RegionExit
-    {
-        public string ExitId { get; set; } = "";
-        public string Label { get; set; } = "";
-        public string Direction { get; set; } = "north"; // north, south, east, west
-        public string TargetRegionId { get; set; } = "";
-        public string TargetConcept { get; set; } = "";
-        public bool IsLocked { get; set; }
-        public string UnlockTagOrItemId { get; set; } = "";
-        public Vec3Data Position { get; set; } = new Vec3Data();
-    }
-
     public sealed class RegionRecord
     {
         public int SchemaVersion { get; set; } = 1;
@@ -329,17 +317,16 @@ namespace EchoCradle.Rpg
         public uint Seed { get; set; }
         public string Name { get; set; } = "";
         public string Summary { get; set; } = "";
-        public string BiomeStyle { get; set; } = "";
-        public float Width { get; set; } = 32f;
-        public float Depth { get; set; } = 32f;
-        public ColorRgbData GroundColor { get; set; } = new ColorRgbData(0.24f, 0.28f, 0.24f);
-        public ColorRgbData SkyColor { get; set; } = new ColorRgbData(0.14f, 0.18f, 0.26f);
-        public Vec3Data SpawnPoint { get; set; } = new Vec3Data(0f, 0f, -8f);
+        /// <summary>Which 150 m square of the world this is (see <see cref="WorldAtlas"/>).</summary>
+        public int PlaceX { get; set; }
+        public int PlaceY { get; set; }
+        /// <summary>The map the ground is computed from. Null: flat ground (small tests).</summary>
+        public GridMap Map { get; set; }
+        /// <summary>Metres from the middle of the place, like all positions here; Y counts from the ground.</summary>
+        public Vec3Data SpawnPoint { get; set; } = new Vec3Data();
         public List<PropRecord> Props { get; set; } = new List<PropRecord>();
-        public List<RegionExit> Exits { get; set; } = new List<RegionExit>();
         /// <summary>
-        /// Authored ahead of time (background preparation of the area behind a frontier exit)
-        /// and not entered yet. Such a region, its people, items and situations are hidden from
+        /// Written ahead of time (the squares around the player) and not entered yet. Such a region, its people, items and situations are hidden from
         /// everything player-facing (journal, narrator, prompts, God Mode) until the first visit.
         /// </summary>
         public bool Unvisited { get; set; }

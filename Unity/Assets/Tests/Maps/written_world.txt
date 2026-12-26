@@ -1,0 +1,22 @@
+name: Valdreth
+legend:
+w | Wild highland moors and peat bogs where sheep-herders eke a living; wind-bent standing stones hum with old magic
+f | Dense oak forests thick with game trails; woodcutters and poachers share uneasy truce under ancient canopy law
+m | Fertile river valley farmland of wheat and orchard; serfs toil for distant lords beneath manor-house towers
+h | Hills rich in iron ore and coal seams; clockwork-smiths hammer gears and springs in soot-stained forge-villages
+d | Sheer granite gorge walls where the great dam holds back a black lake; dwarven engineers maintain its ancient mechanisms
+l | Deep forested lowlands around mist-shired lakes; fisherfolk navigate drowned woodlands and whisper of what sleeps beneath
+s | Snowbound northern peaks and passes; few dare climb here where dragon-ley lines bleed heat from the stone
+c | Crowded walled cities with cathedral spires and guildhalls; merchants, knights, and artificers vie for power and patronage
+r | Wide navigable rivers and their muddy estuaries; bargefolk and sailors carry ore, grain, and rumors between settlements
+rows:
+ssssrrcccm
+sssrrcccmm
+fddrrcmmmh
+fffdrclhhh
+ffffrdlhfh
+fffrdllhhh
+ffmrrlllhh
+fmmlrllhhh
+fmmrlldhhh
+mmmrdddddh

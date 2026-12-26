@@ -10,11 +10,13 @@ change or restart is needed.
 | `narrator/action` + `.tools` | The player types a free action |
 | `director/beat` + `.tools` | The world reacts to what the player did |
 | `god/command` + `.tools` | God Mode |
-| `world/foundation`, `world/region` + `.schema`, `_retry` | New world, new region |
+| `world/foundation`, `world/region` + `.schema`, `_retry` | New world, the people and the story of a place |
+| `world/map`, `world/area`, `world/place`, `map_retry` | The maps: world (15 km), area (1.5 km), place (150 m) |
 | `interview/turn` + `.tools`, `questions.json` | The interview before a new game |
 | `storyteller/wake` | Loads the language model back after picture and 3D work |
 | `text/shorten` | Makes the short versions |
-| `image/object`, `exit`, `character`, `creature` | Pictures the 3D models are made from |
+| `image/object`, `character`, `creature` | Pictures the 3D models are made from |
+| `image/thing` | The same for plants, rocks and other things of a map; without the world's style |
 
 The service's own texts are in `orchestrator/orchestrator/prompts/`.
 
@@ -54,7 +56,7 @@ Read from the save when used (`Scripts/Rpg/GameStore.cs`).
 `mood`, `inventory`, `relationships`, `nearby`, `region.name`, `region.summary`, `memories.summary`,
 `memories.recent`, `conversation.summary`. For pictures it is the thing shown: `name`, `appearance`.
 
-Some files get extra values from their caller: `input`, `events.new`, `god.world`, `area.*`, `retry`,
+Some files get extra values from their caller: `input`, `events.new`, `god.world`, `area.*`, `place.*`, `retry`,
 `recorded`, `missing`, `question`, `opening`, `text`, `words`.
 
 Memories, events and the player's lines in `# history` start with a mark made by the game, for example

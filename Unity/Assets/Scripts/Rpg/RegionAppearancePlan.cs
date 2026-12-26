@@ -5,7 +5,7 @@ namespace EchoCradle.Rpg
 {
     /// <summary>
     /// Every appearance one region needs before it may be shown: the player, every
-    /// character there (defeated ones reuse their mesh), props, ground items and exits.
+    /// character there (defeated ones reuse their mesh), props, ground items and the things of its map.
     /// Identical appearances share one request (deduplicated by key).
     /// </summary>
     public sealed class RegionAppearancePlan
@@ -57,11 +57,18 @@ namespace EchoCradle.Rpg
                         !string.Equals(item.RegionId, region.Id, StringComparison.OrdinalIgnoreCase)) continue;
                     plan.Add(item.Id, SceneAppearance.ForItem(item, campaign));
                 }
-                foreach (RegionExit exit in region.Exits)
-                    plan.Add(exit.ExitId, SceneAppearance.ForExit(exit, campaign));
+                if (region.Map == null) return plan;
+                foreach (MapLegend legend in region.Map.Legend)
+                    foreach (MapScatter thing in legend.Scatter)
+                        plan.Add(ThingId(thing.Name), SceneAppearance.ForThing(thing.Name, campaign));
+                foreach (MapSpot spot in region.Map.Spots)
+                    if (!spot.IsBuilding) plan.Add(ThingId(spot.Description), SceneAppearance.ForThing(spot.Description, campaign));
             }
             return plan;
         }
+
+        /// <summary>A thing of the map (plant, rock, well): the same name is the same model, in every place.</summary>
+        public static string ThingId(string name) => "thing:" + (name ?? "").Trim().ToLowerInvariant();
 
         private void Add(string entityId, AppearanceRequest request)
         {

@@ -64,14 +64,14 @@ namespace EchoCradle.Rpg
             return BuildObject(item.Name, item.Description, campaign);
         }
 
-        /// <summary>Exits and portals become a generated gateway described from the exit label.</summary>
-        public static AppearanceRequest ForExit(RegionExit exit, CampaignData campaign)
+        /// <summary>
+        /// Something the map of a place names: a plant, a rock, a well.
+        /// Its picture is made without the world's style: a strong style turns every sack into its emblem.
+        /// </summary>
+        public static AppearanceRequest ForThing(string name, CampaignData campaign)
         {
-            if (exit == null) throw new ArgumentNullException(nameof(exit));
-            if (campaign == null) throw new ArgumentNullException(nameof(campaign));
-            string label = Clip(exit.Label, MaxNameChars);
-            if (string.IsNullOrWhiteSpace(label)) label = "path onward";
-            return Create("image/exit", label, "", AppearanceKind.Object, campaign, exit.Label);
+            string label = Clip((name ?? "").Trim().ToLowerInvariant(), MaxNameChars);
+            return Create("image/thing", string.IsNullOrWhiteSpace(label) ? "object" : label, "", AppearanceKind.Object, campaign, name);
         }
 
         public static AppearanceRequest ForCharacter(CharacterRecord character, CampaignData campaign)

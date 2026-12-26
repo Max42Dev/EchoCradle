@@ -8,8 +8,7 @@
     "threat",
     "props",
     "items",
-    "situation",
-    "frontier_exit"
+    "situation"
   ],
   "properties": {
     "name": {
@@ -210,41 +209,6 @@
         }
       },
       "description": "Open-ended plot situation connecting the locals, threat, and landmarks with multiple ways to engage."
-    },
-    "frontier_exit": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "label",
-        "direction",
-        "target_concept"
-      ],
-      "properties": {
-        "label": {
-          "type": "string",
-          "description": "Visible route, gate, trail, or passage name",
-          "minLength": 3,
-          "maxLength": 52
-        },
-        "direction": {
-          "type": "string",
-          "description": "Compass direction",
-          "minLength": 4,
-          "maxLength": 5,
-          "enum": [
-            "north",
-            "east",
-            "west"
-          ]
-        },
-        "target_concept": {
-          "type": "string",
-          "description": "What uncharted locale lies beyond and why someone might go there",
-          "minLength": 8,
-          "maxLength": 170
-        }
-      },
-      "description": "Route leading onward to an unexplored neighboring area."
     }
   },
   "description": "Complete setting-authentic region bundle authored for the campaign."

@@ -1,0 +1,597 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using EchoCradle.Orchestration;
+using UnityEngine;
+
+namespace EchoCradle.Rpg
+{
+    /// <summary>
+    /// The land around the player. The current place lies at the Unity origin and its eight neighbours
+    /// around it. They are written, built and furnished in the background; a place that is not ready
+    /// blocks its border. Walking over a border moves everything by one place, so nobody notices it.
+    /// </summary>
+    public sealed partial class EchoCradleGameController
+    {
+        private const int GroundLayer = 8, StructureLayer = 9, SmallLayer = 10, MediumLayer = 11;
+        private const float Place = WorldAtlas.PlaceSize;
+        private const int MaxModelTries = 2;
+
+        private sealed class ShownPlace
+        {
+            public RegionRecord Region;
+            public PlaceView View;
+            /// <summary>Plants, rocks and other things of the map; null until built.</summary>
+            public GameObject Things;
+            public bool ThingsComplete;
+            /// <summary>People and objects as seen from the neighbouring place (not touchable).</summary>
+            public GameObject Entities;
+            public bool Gone;
+        }
+
+        private readonly Dictionary<(int, int), ShownPlace> _places = new Dictionary<(int, int), ShownPlace>();
+        private readonly Dictionary<string, int> _modelTries = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private readonly SurfaceLibrary _surfaces = new SurfaceLibrary();
+        private Material _skyMaterial;
+        private SkyRecipe _skyFrom, _skyTo;
+        private float _skyBlend = 1f;
+        private CancellationTokenSource _placesCts;
+        private Task _placesTask;
+        private bool _placesSuspended;
+        private string _placesWork = "", _placesStatus = "";
+        private (int, int) _placesWorkAt;
+        private float _placesStatusAt;
+        /// <summary>The square whose closed border the player ran into: it comes first, even before the language model.</summary>
+        private (int, int)? _wantedPlace;
+        private CancellationTokenSource _modelsCts;
+        private string _borderMessage = "";
+        private float _borderMessageUntil;
+        /// <summary>Height of whatever the player stands on.</summary>
+        private float _groundY;
+        /// <summary>The place <see cref="_groundY"/> belongs to: a rebuilt scene keeps the player on the bridge.</summary>
+        private string _groundRegionId = "";
+
+        /// <summary>Automated play-tests walk in this direction (x, z) as if a key was held.</summary>
+        public Vector2? WalkOverride { get; set; }
+        /// <summary>The HUD line about the squares around the player ("" when all are ready).</summary>
+        public string PlacesStatus => _placesStatus;
+        public int ShownPlaceCount => _places.Values.Count(p => p.View.Built);
+        /// <summary>The border message shown last (play-test evidence).</summary>
+        public string LastBorderMessage => _borderMessage;
+
+        // ---------------- Show ----------------
+
+        private PlaceGround CurrentGround => _repo?.CurrentRegion == null ? PlaceGround.Flat : _repo.GroundOf(_repo.CurrentRegion);
+
+        private bool IsPlaceShown(RegionRecord region) =>
+            region != null && _places.TryGetValue((region.PlaceX, region.PlaceY), out ShownPlace place) && place.Region == region && place.View.Built;
+
+        /// <summary>Builds the ground of a place in small steps; waits if that already runs.</summary>
+        private async Task ShowPlaceAsync(RegionRecord region, CancellationToken token)
+        {
+            WorldRepository repo = _repo;
+            var key = (region.PlaceX, region.PlaceY);
+            if (_places.TryGetValue(key, out ShownPlace running) && running.Region == region)
+            {
+                while (!running.View.Built && !running.Gone) await Awaitable.NextFrameAsync(token);
+                if (!running.Gone) return;
+            }
+            PlaceGround ground = await Task.Run(() => repo.GroundOf(region), token);
+            if (_repo != repo) return;
+            var place = new ShownPlace { Region = region, View = new PlaceView(ground, _surfaces) };
+            _places[key] = place;
+            PutPlace(place);
+            try
+            {
+                IEnumerator steps = place.View.Build(repo.Atlas.Seed, MapAt);
+                while (!place.Gone && steps.MoveNext()) await Awaitable.NextFrameAsync(token);
+            }
+            catch (Exception)
+            {
+                Forget(key);
+                throw;
+            }
+            if (place.Gone) return;
+            // The neighbours now know what to mix with at the border.
+            foreach (ShownPlace other in _places.Values.ToList())
+            {
+                if (other == place || !other.View.Built || Mathf.Abs(other.Region.PlaceX - region.PlaceX) > 1 ||
+                    Mathf.Abs(other.Region.PlaceY - region.PlaceY) > 1) continue;
+                IEnumerator paint = other.View.Repaint(repo.Atlas.Seed, MapAt);
+                while (!other.Gone && paint.MoveNext()) await Awaitable.NextFrameAsync(token);
+            }
+        }
+
+        private GridMap MapAt(int x, int y) => _repo?.RegionAt(x, y)?.Map;
+
+        private void PutPlace(ShownPlace place)
+        {
+            RegionRecord here = _repo?.CurrentRegion;
+            if (here == null) return;
+            place.View.Root.transform.position = new Vector3((place.Region.PlaceX - here.PlaceX) * Place, 0f, (place.Region.PlaceY - here.PlaceY) * Place);
+        }
+
+        private void Forget((int, int) key)
+        {
+            if (!_places.TryGetValue(key, out ShownPlace place)) return;
+            place.Gone = true;
+            place.View.Dispose();
+            _places.Remove(key);
+        }
+
+        /// <summary>
+        /// Copies of the things the map scatters, each kind from one model. Kinds without a model yet
+        /// are left out; the caller builds again when the models are ready.
+        /// </summary>
+        private async Task FurnishAsync(ShownPlace place, CancellationToken token)
+        {
+            RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, place.Region.Id);
+            var root = new GameObject("Things");
+            root.transform.SetParent(place.View.Root.transform, false);
+            var patterns = new Dictionary<string, (GameObject pattern, Bounds bounds)>();
+            bool complete = true;
+            var holder = new GameObject("Patterns");
+            holder.transform.SetParent(root.transform, false);
+            holder.SetActive(false);
+
+            (GameObject pattern, Bounds bounds) Pattern(string name, float size)
+            {
+                string id = RegionAppearancePlan.ThingId(name);
+                if (patterns.TryGetValue(id + size, out (GameObject, Bounds) known)) return known;
+                var pattern = new GameObject(name);
+                pattern.transform.SetParent(holder.transform, false);
+                if (!_sceneAssets.TrySpawn(plan, id, pattern.transform, Vector3.one * size, Quaternion.identity, null, out Bounds bounds))
+                {
+                    complete = false;
+                    pattern = null;
+                }
+                else
+                {
+                    int layer = size < 1.2f ? SmallLayer : size < 3f ? MediumLayer : StructureLayer;
+                    foreach (Renderer renderer in pattern.GetComponentsInChildren<Renderer>(true))
+                    {
+                        renderer.gameObject.layer = layer;
+                        if (size < 1.2f) renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        foreach (Material material in renderer.sharedMaterials)
+                            if (material != null) material.enableInstancing = true;
+                    }
+                    if (size >= 1.2f)
+                    {
+                        // Tall things (trees) block only at their trunk.
+                        var body = new GameObject("Body") { layer = StructureLayer };
+                        body.transform.SetParent(pattern.transform, false);
+                        BoxCollider box = body.AddComponent<BoxCollider>();
+                        bool tall = size > 3f && bounds.size.y > bounds.size.x * 1.2f;
+                        box.center = bounds.center;
+                        box.size = Vector3.Scale(bounds.size, tall ? new Vector3(0.18f, 1f, 0.18f) : new Vector3(0.8f, 0.95f, 0.8f));
+                    }
+                }
+                return patterns[id + size] = (pattern, bounds);
+            }
+
+            void Copy(string name, float size, Vector2 at, float yaw, float scale)
+            {
+                GameObject pattern = Pattern(name, size).pattern;
+                if (pattern == null) return;
+                GameObject copy = Instantiate(pattern, root.transform, false);
+                copy.transform.localPosition = new Vector3(at.x, place.View.Ground.HeightAt(at.x, at.y) - 0.04f * size, at.y);
+                copy.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
+                copy.transform.localScale = Vector3.one * scale;
+            }
+
+            foreach (PlacedSpot spot in place.View.Ground.Spots)
+                if (!spot.Spot.IsBuilding) Copy(spot.Spot.Description, spot.Spot.Width, spot.Position, spot.Yaw, 1f);
+            int count = 0;
+            foreach (PlacedScatter thing in place.View.Ground.Scatter)
+            {
+                Copy(thing.Kind.Name, thing.Kind.Size, thing.Position, thing.Yaw, thing.Scale);
+                if (++count % 80 == 0) await Awaitable.NextFrameAsync(token);
+                if (place.Gone) return;
+            }
+            if (place.Things != null) Destroy(place.Things);
+            place.Things = root;
+            place.ThingsComplete = complete;
+        }
+
+        /// <summary>The scene of the current place was built: everything around it follows.</summary>
+        private void ArrangePlaces()
+        {
+            RegionRecord here = _repo.CurrentRegion;
+            foreach ((int, int) key in _places.Keys.ToList())
+                if (Mathf.Abs(key.Item1 - here.PlaceX) > 1 || Mathf.Abs(key.Item2 - here.PlaceY) > 1) Forget(key);
+            foreach (ShownPlace place in _places.Values)
+            {
+                PutPlace(place);
+                if (place.Region != here) continue;
+                if (place.Entities != null) Destroy(place.Entities);
+                place.Entities = null;
+            }
+            Physics.SyncTransforms();
+            GridMap map = here.Map;
+            if (map == null || map.Sky == _skyTo) return;
+            _skyFrom = _skyTo ?? map.Sky;
+            _skyTo = map.Sky;
+            _skyBlend = _skyFrom == _skyTo ? 1f : 0f;
+            PlaceView.ApplySky(_skyFrom, _skyTo, _skyBlend, _sunLight, ref _skyMaterial);
+            _mainCamera.clearFlags = CameraClearFlags.Skybox;
+        }
+
+        private void UpdateSky()
+        {
+            if (_skyBlend >= 1f || _skyTo == null) return;
+            _skyBlend = Mathf.Min(1f, _skyBlend + Time.deltaTime / 5f);
+            PlaceView.ApplySky(_skyFrom, _skyTo, _skyBlend, _sunLight, ref _skyMaterial);
+        }
+
+        /// <summary>Leaving the world: no work, no land.</summary>
+        private void ClosePlaces()
+        {
+            _placesCts?.Cancel();
+            _placesCts = null;
+            foreach ((int, int) key in _places.Keys.ToList()) Forget(key);
+            _modelTries.Clear();
+            _surfaces.Clear();
+            _skyFrom = _skyTo = null;
+            _wantedPlace = null;
+            _placesWork = _placesStatus = _borderMessage = _groundRegionId = "";
+            if (_mainCamera != null) _mainCamera.clearFlags = CameraClearFlags.SolidColor;
+        }
+
+        // ---------------- Background work ----------------
+
+        private void StartPlacesWork()
+        {
+            if (_placesCts != null || _placesSuspended) return;
+            _placesCts = CancellationTokenSource.CreateLinkedTokenSource(_appCts.Token);
+            _placesTask = PlacesWorkAsync(_repo, _placesCts.Token);
+        }
+
+        /// <summary>Automated play-tests: nothing happens in the background.</summary>
+        public void SuspendPlacesForTest()
+        {
+            _placesSuspended = true;
+            _placesCts?.Cancel();
+        }
+
+        private async Task PlacesWorkAsync(WorldRepository repo, CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                bool worked = false;
+                try
+                {
+                    worked = _phase == GamePhase.Exploring && await NextPlaceStepAsync(repo, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (Exception error) { Debug.LogWarning("PLACES step failed: " + error); }
+                finally { _placesWork = ""; }
+                try { if (!worked) await Task.Delay(400, token); }
+                catch (OperationCanceledException) { return; }
+            }
+        }
+
+        /// <summary>The most useful next step around the player; false when there is nothing to do right now.</summary>
+        private async Task<bool> NextPlaceStepAsync(WorldRepository repo, CancellationToken token)
+        {
+            RegionRecord here = repo.CurrentRegion;
+            if (here == null || here.Map == null || _playerObject == null) return false;
+            var order = PlaceOrder.Around(here.PlaceX, here.PlaceY, _playerObject.transform.position);
+
+            // 1. Land that is already written appears at once.
+            foreach ((int x, int y) in order)
+            {
+                RegionRecord region = repo.RegionAt(x, y);
+                if (region == null || IsPlaceShown(region)) continue;
+                Work(x, y, "building the land");
+                await ShowPlaceAsync(region, token);
+                return true;
+            }
+            // 2. New things in the place the player is in.
+            if (PendingAppearances > 0 && ModelTries(here) < MaxModelTries)
+            {
+                Work(here.PlaceX, here.PlaceY, "making new things");
+                await PrepareModelsAsync(here, token);
+                RequestSceneRefresh();
+                return true;
+            }
+            var squares = order.Prepend((here.PlaceX, here.PlaceY)).OrderBy(p => _wantedPlace == p ? 0 : 1).ToList(); // Stable: nearest first.
+            // 3. Things and people of every place whose models are there.
+            foreach ((int x, int y) in squares)
+            {
+                RegionRecord region = repo.RegionAt(x, y);
+                if (region == null || !_places.TryGetValue((x, y), out ShownPlace place) || !place.View.Built) continue;
+                bool ready = _sceneAssets.IsReady(RegionAppearancePlan.Build(repo, region.Id));
+                if (ready ? place.Things == null || !place.ThingsComplete : place.Things == null && ModelTries(region) >= MaxModelTries)
+                {
+                    Work(x, y, "placing its things");
+                    await FurnishAsync(place, token);
+                    return true;
+                }
+                if (ready && place.Entities == null && region != here && repo.CurrentRegion == here) ShowEntitiesOf(place);
+            }
+            // 4. Maps: quick, and the land around the player appears early. The language model answers the player first.
+            if (MayStartBackgroundAuthoring)
+                foreach ((int x, int y) in squares)
+                {
+                    if (repo.RegionAt(x, y) != null) continue;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    Work(x, y, "writing its map");
+                    RegionRecord region = await _worldArchitect.AuthorPlaceAsync(repo, x, y, "", null, token, OrchestratorPriority.Background);
+                    Debug.Log($"PLACE_WRITTEN at={x},{y} name=\"{region.Name}\" seconds={clock.Elapsed.TotalSeconds:F1}");
+                    return true;
+                }
+            // 5. Models: slow. Places that only use known things need none and come first.
+            RegionRecord next = null;
+            foreach ((int x, int y) in squares)
+            {
+                RegionRecord region = repo.RegionAt(x, y);
+                if (region == null || ModelTries(region) >= MaxModelTries) continue;
+                RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, region.Id);
+                if (_sceneAssets.IsReady(plan)) continue;
+                bool stored = _sceneAssets.IsStored(plan);
+                if (next == null || stored) next = region;
+                if (stored || _wantedPlace == (x, y)) break;
+            }
+            if (next == null) return false;
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                Work(next.PlaceX, next.PlaceY, "making its 3D models");
+                PreparationResult result = await PrepareModelsAsync(next, token);
+                Debug.Log($"PLACE_MODELS at={next.PlaceX},{next.PlaceY} ok={result?.Ok} cached={result?.Cached} generated={result?.Timings.Count} seconds={clock.Elapsed.TotalSeconds:F1}");
+                return true;
+            }
+        }
+
+        private void Work(int x, int y, string what)
+        {
+            _placesWork = what;
+            _placesWorkAt = (x, y);
+        }
+
+        private int ModelTries(RegionRecord region) => _modelTries.TryGetValue(region.Id, out int n) ? n : 0;
+
+        private async Task<PreparationResult> PrepareModelsAsync(RegionRecord region, CancellationToken token)
+        {
+            while (_sceneAssets.IsPreparingBackground) await Awaitable.NextFrameAsync(token);
+            using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                _modelsCts = stop;
+                try
+                {
+                    Task<PreparationResult> preparing = _sceneAssets.PrepareRegionAsync(RegionAppearancePlan.Build(_repo, region.Id), stop.Token, background: true);
+                    if (_wantedPlace == (region.PlaceX, region.PlaceY)) await RaiseModelsAsync(token);
+                    PreparationResult result = await preparing;
+                    if (result.Ok) _modelTries.Remove(region.Id);
+                    else _modelTries[region.Id] = ModelTries(region) + 1;
+                    return result;
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; } // Another place is wanted first.
+                finally
+                {
+                    _modelsCts = null;
+                    // Wanted models may have pushed the language model out of memory: load it again for the next talk.
+                    if (_wantedPlace == (region.PlaceX, region.PlaceY)) _ = WakeStorytellerAsync();
+                }
+            }
+        }
+
+        private async Task RaiseModelsAsync(CancellationToken token)
+        {
+            try { await _sceneAssets.PromoteBackgroundAsync(token); }
+            catch (Exception error) when (!token.IsCancellationRequested) { Debug.LogWarning("PLACES raise failed: " + error.Message); }
+        }
+
+        /// <summary>The player stands at the closed border of this square.</summary>
+        private void WantPlace(int x, int y)
+        {
+            if (_wantedPlace == (x, y)) return;
+            _wantedPlace = (x, y);
+            if (_modelsCts == null) return;
+            if (_placesWorkAt == (x, y)) _ = RaiseModelsAsync(_placesCts.Token);
+            else _modelsCts.Cancel(); // What is finished stays stored.
+        }
+
+        private void ShowEntitiesOf(ShownPlace place)
+        {
+            RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, place.Region.Id);
+            place.Entities = new GameObject("Entities");
+            place.Entities.transform.SetParent(place.View.Root.transform, false);
+            PlaceGround ground = place.View.Ground;
+            lock (_repo.SyncRoot)
+                ForEachEntity(place.Region, (id, kind, label, subtitle, position, footprint, rotation, solid, fitAs) =>
+                {
+                    if (kind == WorldObjectKind.Player) return;
+                    var go = new GameObject(label);
+                    go.transform.SetParent(place.Entities.transform, false);
+                    go.transform.localPosition = OnGround(ground, position);
+                    if (!_sceneAssets.TrySpawn(plan, id, go.transform, footprint, rotation, fitAs, out _)) Destroy(go);
+                });
+        }
+
+        private static Vector3 OnGround(PlaceGround ground, Vec3Data p) =>
+            new Vector3(p.X, ground.HeightAt(p.X, p.Z) + Mathf.Max(0f, p.Y), p.Z);
+
+        // ---------------- Borders ----------------
+
+        /// <summary>Written, built, and its models are there (or were given up after two tries).</summary>
+        public bool IsPlaceReady(int x, int y)
+        {
+            RegionRecord region = _repo?.RegionAt(x, y);
+            return region != null && IsPlaceShown(region) && _places[(x, y)].Things != null &&
+                   (ModelTries(region) >= MaxModelTries || _sceneAssets.IsReady(RegionAppearancePlan.Build(_repo, region.Id)));
+        }
+
+        /// <summary>The player stepped over the border: go on into the next place, or stop there.</summary>
+        private Vector3 CrossBorder(Vector3 position)
+        {
+            const float half = Place * 0.5f;
+            int dx = position.x > half ? 1 : position.x < -half ? -1 : 0, dy = position.z > half ? 1 : position.z < -half ? -1 : 0;
+            if (dx == 0 && dy == 0) return position;
+            RegionRecord here = _repo.CurrentRegion;
+            int x = here.PlaceX + dx, y = here.PlaceY + dy;
+            if (WorldAtlas.Inside(x, y) && IsPlaceReady(x, y))
+            {
+                EnterNextPlace(_repo.RegionAt(x, y), dx, dy, position);
+                return _playerObject.transform.position;
+            }
+            if (WorldAtlas.Inside(x, y)) WantPlace(x, y);
+            if (Time.realtimeSinceStartup > _borderMessageUntil - 2.5f)
+            {
+                _borderMessage = !WorldAtlas.Inside(x, y) ? "The world ends here."
+                    : $"Square ({x}, {y}) is not ready yet" + (_placesWork.Length > 0 && _placesWorkAt == (x, y) ? ": " + _placesWork + "…" : ".");
+                _borderMessageUntil = Time.realtimeSinceStartup + 3f;
+            }
+            const float stop = half - 0.05f;
+            return new Vector3(Mathf.Clamp(position.x, -stop, stop), position.y, Mathf.Clamp(position.z, -stop, stop));
+        }
+
+        private void EnterNextPlace(RegionRecord next, int dx, int dy, Vector3 position)
+        {
+            var shift = new Vector3(-dx * Place, 0f, -dy * Place);
+            position += shift;
+            bool first = next.Unvisited;
+            _wantedPlace = null;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            RpgSimulation.EnterPlace(_repo, next.Id, new Vec3Data(position.x, 0f, position.z));
+            _groundRegionId = next.Id; // Same height on both sides of the border.
+            _camera.Shift(shift);
+            _mainCamera.transform.position += shift;
+            _selectedTarget = null;
+            _activeNpcConversationId = "";
+            Rebuild3DRegionScene(RegionAppearancePlan.Build(_repo, next.Id), allowPending: true);
+            _narratorBanner = $"{next.Name} — {next.Summary}";
+            AppendFeed(first ? $"[New place] {next.Name}. {next.Summary}" : $"[Place] {next.Name}");
+            _repo.SaveToDisk();
+            if (first && _voiceEnabled) _ = SpeakTextAsync(_narratorBanner);
+            Debug.Log($"PLACE_ENTERED at={next.PlaceX},{next.PlaceY} name=\"{next.Name}\" first={first} ms={clock.ElapsedMilliseconds}");
+        }
+
+        // ---------------- Walking ----------------
+
+        /// <summary>One step on the land, on bridges and into buildings; slides along walls. False when blocked.</summary>
+        private bool WalkStep(Vector3 direction, float speed)
+        {
+            PlaceGround ground = CurrentGround;
+            Vector3 from = _playerObject.transform.position;
+            float height = ground.HeightAt(from.x, from.z);
+            bool onLand = _groundY < height + 0.1f;
+            float rise = (ground.HeightAt(from.x + direction.x * 0.5f, from.z + direction.z * 0.5f) - height) * 2f;
+            if (onLand && rise > 0f) speed /= 1f + 1.4f * rise;
+            if (onLand && ground.WaterAt(from.x, from.z) > height + 1f) speed *= 0.45f;
+            Vector3 step = direction * (speed * Time.deltaTime);
+            return TryStep(ground, from, step, onLand) || TryStep(ground, from, new Vector3(step.x, 0f, 0f), onLand) ||
+                   TryStep(ground, from, new Vector3(0f, 0f, step.z), onLand);
+        }
+
+        private bool TryStep(PlaceGround ground, Vector3 from, Vector3 step, bool onLand)
+        {
+            if (step.sqrMagnitude < 1e-9f || !CanStand(ground, from, from + step, onLand)) return false;
+            Vector3 position = CrossBorder(from + step);
+            _playerObject.transform.position = position;
+            StandOnGround();
+            Vec3Data stored = _repo.Player?.Position;
+            if (stored != null)
+            {
+                stored.X = position.x; // The height comes from the ground.
+                stored.Y = 0f;
+                stored.Z = position.z;
+            }
+            return true;
+        }
+
+        private bool CanStand(PlaceGround ground, Vector3 from, Vector3 to, bool onLand)
+        {
+            Vector3 way = (to - from).normalized * 0.5f;
+            if (onLand && (ground.HeightAt(from.x + way.x, from.z + way.z) - ground.HeightAt(from.x, from.z)) * 2f > 1.8f) return false; // A cliff.
+            if (WouldCollideWithSolidProp(_repo.CurrentRegion, to, 0.55f)) return false;
+            return !TouchesStructure(to) || TouchesStructure(from); // Never stuck inside something.
+        }
+
+        private bool TouchesStructure(Vector3 at)
+        {
+            float feet = _groundY + _jumpOffset;
+            return Physics.CheckCapsule(new Vector3(at.x, feet + 0.8f, at.z), new Vector3(at.x, feet + 1.5f, at.z), 0.32f,
+                1 << StructureLayer, QueryTriggerInteraction.Ignore);
+        }
+
+        /// <summary>Feet on the land, the floor or the bridge below; a drop becomes a fall.</summary>
+        private void StandOnGround()
+        {
+            Vector3 at = _playerObject.transform.position;
+            PlaceGround ground = CurrentGround;
+            float height = ground.HeightAt(at.x, at.z);
+            float water = ground.WaterAt(at.x, at.z);
+            if (water > height + 1.2f) height = water - 1.2f; // Swimming.
+            if (Physics.Raycast(new Vector3(at.x, _groundY + _jumpOffset + 0.75f, at.z), Vector3.down, out RaycastHit hit, 60f,
+                    1 << StructureLayer, QueryTriggerInteraction.Ignore) && hit.point.y > height)
+                height = hit.point.y;
+            float drop = _groundY - height;
+            if (_jumpOffset > 0f || drop > 0.6f) _jumpOffset = Mathf.Max(0f, _jumpOffset + drop);
+            _groundY = height;
+            at.y = _groundY + _jumpOffset;
+            _playerObject.transform.position = at;
+        }
+
+        // ---------------- HUD ----------------
+
+        private void UpdatePlacesStatus()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now < _placesStatusAt) return;
+            _placesStatusAt = now + 1f;
+            RegionRecord here = _repo.CurrentRegion;
+            if (here?.Map == null) return;
+            int ready = 0, all = 0;
+            for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dy == 0 || !WorldAtlas.Inside(here.PlaceX + dx, here.PlaceY + dy)) continue;
+                all++;
+                if (IsPlaceReady(here.PlaceX + dx, here.PlaceY + dy)) ready++;
+            }
+            bool waiting = _modelsCts != null && !string.IsNullOrEmpty(_sceneAssets.Background.Status?.WaitingReason);
+            string work = _placesWork.Length > 0 ? $" — ({_placesWorkAt.Item1}, {_placesWorkAt.Item2}): {_placesWork}" +
+                    (waiting ? " (waits for free memory; walk to a border to make that place now)" : "")
+                : InConversation || _busy ? " — paused while you talk" : "";
+            _placesStatus = ready == all ? "" : $"Square ({here.PlaceX}, {here.PlaceY}), {ready} of {all} around it ready{work}";
+        }
+
+        private void DrawBorderMessage()
+        {
+            if (Time.realtimeSinceStartup < _borderMessageUntil)
+                GUI.Box(new Rect(Screen.width * 0.5f - 230f, Screen.height * 0.62f, 460f, 34f), _borderMessage, _bannerStyle);
+        }
+
+        // ---------------- Play-tests ----------------
+
+        /// <summary>Walks to a border and over it as soon as the place behind it is ready.</summary>
+        public IEnumerator WalkToNextPlaceForTest(float timeoutSeconds)
+        {
+            float until = Time.realtimeSinceStartup + timeoutSeconds;
+            RegionRecord start = _repo.CurrentRegion;
+            while (_repo.RegionAt(start.PlaceX + 1, start.PlaceY) == null && Time.realtimeSinceStartup < until) yield return null;
+            (int dx, int dy)? way = (1, 0);
+            foreach ((string _, int dx, int dy) in WorldAtlas.Sides)
+                if (IsPlaceReady(start.PlaceX + dx, start.PlaceY + dy)) way = (dx, dy);
+            float side = 0f, turned = 0f;
+            Vector3 last = _playerObject.transform.position;
+            while (way != null && _repo.CurrentRegion == start && Time.realtimeSinceStartup < until)
+            {
+                // Around obstacles: a little sideways whenever it does not get on.
+                Vector3 at = _playerObject.transform.position;
+                if (Time.realtimeSinceStartup > turned)
+                {
+                    side = (at - last).magnitude < 1f ? (side <= 0f ? 1.5f : -1.5f) : 0f;
+                    last = at;
+                    turned = Time.realtimeSinceStartup + 0.8f;
+                }
+                WalkOverride = new Vector2(way.Value.dx + way.Value.dy * side, way.Value.dy + way.Value.dx * side).normalized;
+                yield return null;
+            }
+            WalkOverride = null;
+        }
+    }
+}

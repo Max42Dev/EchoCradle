@@ -55,6 +55,9 @@ namespace EchoCradle.Rpg
         /// <summary>Next frame starts exactly at the player (new region, loaded save).</summary>
         public void Snap() => _hasPivot = false;
 
+        /// <summary>The world was moved under the player: the view does not notice.</summary>
+        public void Shift(Vector3 by) => _pivot += by;
+
         /// <summary>Moves the orbit pivot toward the player's feet + pivot height and returns it.</summary>
         public Vector3 UpdatePivot(Vector3 playerFeet, float deltaTime)
         {

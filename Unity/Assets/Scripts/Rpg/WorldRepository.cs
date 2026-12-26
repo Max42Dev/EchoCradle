@@ -51,6 +51,10 @@ namespace EchoCradle.Rpg
         public Dictionary<string, EpisodeRecord> Episodes { get; } = new Dictionary<string, EpisodeRecord>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, ConversationRecord> Conversations { get; } = new Dictionary<string, ConversationRecord>(StringComparer.OrdinalIgnoreCase);
         public StoryRecord Story { get; private set; } = new StoryRecord();
+        /// <summary>The world and area maps.</summary>
+        public WorldAtlas Atlas { get; private set; } = new WorldAtlas();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PlaceGround> _grounds =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, PlaceGround>(StringComparer.OrdinalIgnoreCase);
         public List<RemovedRecord> Removed { get; } = new List<RemovedRecord>();
         public List<DurableEvent> Events { get; } = new List<DurableEvent>();
         public HashSet<string> AwardLedger { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -556,6 +560,26 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <summary>The place at a world square, or null while it is not written.</summary>
+        public RegionRecord RegionAt(int x, int y)
+        {
+            lock (_sync)
+            {
+                foreach (RegionRecord region in Regions.Values)
+                    if (region.PlaceX == x && region.PlaceY == y) return region;
+                return null;
+            }
+        }
+
+        /// <summary>The computed ground of a place. The first call takes about 0.2 s: make it on a worker thread.</summary>
+        public PlaceGround GroundOf(RegionRecord region)
+        {
+            if (region?.Map == null) return PlaceGround.Flat;
+            return _grounds.GetOrAdd(region.Id, _ => PlaceGroundBuilder.Build(Atlas, region.PlaceX, region.PlaceY, region.Map));
+        }
+
+        public void KeepGround(string regionId, PlaceGround ground) => _grounds[regionId] = ground;
+
         private void WriteBundleAtPath(string targetRoot)
         {
             Directory.CreateDirectory(targetRoot);
@@ -571,6 +595,7 @@ namespace EchoCradle.Rpg
             WriteAtomicJson(Path.Combine(targetRoot, "campaign.json"), Campaign);
             WriteAtomicJson(Path.Combine(targetRoot, "rules", "manifest.json"), Manifest);
 
+            WriteAtomicJson(Path.Combine(targetRoot, "world", "atlas.json"), Atlas);
             CleanDirectoryJson(Path.Combine(targetRoot, "world", "regions"), Regions.Keys);
             foreach (RegionRecord reg in Regions.Values)
                 WriteAtomicJson(Path.Combine(targetRoot, "world", "regions", SafeFileName(reg.Id) + ".json"), reg);
@@ -660,6 +685,9 @@ namespace EchoCradle.Rpg
                 ?? throw new InvalidDataException("Invalid manifest.json");
             ProgressionKernel.ValidateManifest(repo.Manifest);
 
+            repo.Atlas = JsonConvert.DeserializeObject<WorldAtlas>(
+                File.ReadAllText(Path.Combine(full, "world", "atlas.json"), Encoding.UTF8))
+                ?? throw new InvalidDataException("Invalid atlas.json");
             foreach (string file in Directory.GetFiles(Path.Combine(full, "world", "regions"), "*.json"))
             {
                 RegionRecord reg = JsonConvert.DeserializeObject<RegionRecord>(File.ReadAllText(file, Encoding.UTF8));

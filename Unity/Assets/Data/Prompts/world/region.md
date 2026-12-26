@@ -16,5 +16,6 @@ The story so far: {story.short}
 What happened recently:{story.recent}
 Secret background, unknown to the player and to every character. Hint at it only through traces on props and items. Never let a name, description, goal, trait or situation state it, name a culprit, or show that a character knows of it:{story.hidden}
 Area role: Opening hub locale. {area.opening}
-Area role: Newly discovered frontier locale. {area.frontier}
-Reached heading {area.direction} from {area.from}
+The place is already built. Everybody and everything you add belongs into it: {place.name}. {place.description}
+What a visitor notices there: {place.summary}
+Already standing there, do not add these again as props: {place.buildings}

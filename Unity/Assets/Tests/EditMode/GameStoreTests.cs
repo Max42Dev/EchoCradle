@@ -7,6 +7,7 @@ using EchoCradle.Interview;
 using EchoCradle.Orchestration;
 using EchoCradle.Prompts;
 using EchoCradle.Rpg;
+using EchoCradle.Tests;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
@@ -37,6 +38,12 @@ public sealed class GameStoreTests
     private static SummaryKeeper Keeper(Func<string> answer) => new SummaryKeeper(new TextShortener(PromptLibrary.Game,
         (messages, schema, maxTokens, token) => Task.FromResult(new JObject { ["summary"] = answer() })));
 
+    private static PromptValues Empty(PromptValues values, params string[] names)
+    {
+        foreach (string name in names) values.Set(name, "");
+        return values;
+    }
+
     [Test]
     public async Task EveryPromptFile_RendersWithTheValuesTheGameProvides()
     {
@@ -55,12 +62,18 @@ public sealed class GameStoreTests
             ["god/command"] = new PromptValues().Set("god.world", "{}").Set("input", "x"),
             ["world/foundation"] = new PromptValues().Set("world.style", "a").Set("player.name", "n").Set("player.concept", "b").Set("world.tone", "c").Set("retry", ""),
             ["world/foundation_retry"] = new PromptValues(),
-            ["world/region"] = store.Values(PromptAudience.Author).Set("area.opening", "x").Set("area.frontier", "")
-                .Set("area.direction", "").Set("area.from", "").Set("retry", ""),
+            ["world/region"] = store.Values(PromptAudience.Author).Set("area.opening", "x").Set("place.name", "")
+                .Set("place.description", "").Set("place.summary", "").Set("place.buildings", "").Set("retry", ""),
+            ["world/map"] = store.Values(PromptAudience.Author).Set("area.opening", "x").Set("retry", ""),
+            ["world/map_retry"] = new PromptValues(),
+            ["world/area"] = Empty(store.Values(PromptAudience.Author), "area.opening", "area.description", "area.north", "area.south",
+                "area.east", "area.west", "area.names", "retry"),
+            ["world/place"] = Empty(store.Values(PromptAudience.Author), "area.opening", "area.name", "place.description", "place.north",
+                "place.south", "place.east", "place.west", "place.lines", "place.things", "place.surfaces", "place.sky", "place.names", "retry"),
             ["world/region_retry"] = new PromptValues(),
             ["interview/turn"] = new PromptValues().Set("opening", "").Set("recorded", "{}").Set("missing", "[]").Set("question", "?"),
             ["text/shorten"] = new PromptValues().Set("text", "x").Set("words", "20"),
-            ["image/object"] = Picture(), ["image/exit"] = Picture(), ["image/character"] = Picture(), ["image/creature"] = Picture()
+            ["image/object"] = Picture(), ["image/thing"] = Picture(), ["image/character"] = Picture(), ["image/creature"] = Picture()
         };
         string folder = Path.Combine(PromptLibrary.ProjectRoot(), "Assets", "Data", "Prompts");
         string[] files = Directory.GetFiles(folder, "*.md", SearchOption.AllDirectories)
@@ -265,16 +278,15 @@ public sealed class GameStoreTests
     }
 
     [Test]
-    public async Task ARegionWrittenWhileTravelling_StaysHiddenUntilArrival()
+    public async Task APlaceWrittenAhead_StaysHiddenUntilArrival()
     {
         WorldRepository repo = await World();
-        RegionExit exit = repo.CurrentRegion.Exits.First(e => string.IsNullOrEmpty(e.TargetRegionId));
-        RegionRecord next = await new WorldGenerationCoordinator(null).GenerateFrontierRegionAsync(repo, exit);
+        RegionRecord next = await WorldPlaceTests.PeopledPlaceAsync(new WorldGenerationCoordinator(null), repo);
         SituationRecord ahead = repo.Situations.Values.First(s => s.RegionId == next.Id);
-        ahead.Description = "Something waits beyond the exit.";
+        ahead.Description = "Something waits over there.";
         PromptValues values = new GameStore(repo).Values(PromptAudience.PlayerFacing);
         Assert.That(Value(values, "story.situations"), Does.Not.Contain(ahead.Description));
-        Assert.That(RpgSimulation.TravelToRegion(repo, next.Id).Ok, Is.True);
+        Assert.That(RpgSimulation.EnterPlace(repo, next.Id).Ok, Is.True);
         Assert.That(Value(values, "story.situations"), Does.Contain(ahead.Description));
     }
 
@@ -295,9 +307,8 @@ public sealed class GameStoreTests
         repo.SaveToDisk();
         repo.SaveToDisk();
         Assert.That(RestorePoints(), Is.EqualTo(2), "Resting, once.");
-        RegionExit exit = repo.CurrentRegion.Exits.First(e => string.IsNullOrEmpty(e.TargetRegionId));
-        RegionRecord next = await new WorldGenerationCoordinator(null).GenerateFrontierRegionAsync(repo, exit);
-        Assert.That(RpgSimulation.TravelToRegion(repo, next.Id).Ok, Is.True);
+        RegionRecord next = await WorldPlaceTests.PeopledPlaceAsync(new WorldGenerationCoordinator(null), repo);
+        Assert.That(RpgSimulation.EnterPlace(repo, next.Id).Ok, Is.True);
         repo.SaveToDisk();
         Assert.That(RestorePoints(), Is.EqualTo(3), "Arriving.");
         for (int i = 0; i < 25; i++) repo.SaveToDisk(restorePoint: true);
@@ -326,7 +337,7 @@ public sealed class GameStoreTests
     public async Task RemovedAndChangedRecordsAreKept()
     {
         WorldRepository repo = await World();
-        var god = new GodModeAgentService(null, null);
+        var god = new GodModeAgentService(null);
         PropRecord prop = repo.CurrentRegion.Props[0];
         god.ExecuteGodTool(repo, "god_delete_object", new JObject { ["target_id"] = prop.Id }, new List<string>());
         SituationRecord situation = repo.Situations.Values.First();

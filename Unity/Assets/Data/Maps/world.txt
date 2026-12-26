@@ -1,0 +1,17 @@
+name: Unmapped World
+legend:
+o | open country with a few settlements
+h | hilly land with bare rock
+w | dense wild growth
+l | low wet land with still water
+rows:
+hhhwwwwooo
+hhwwwwoooo
+hwwwoooool
+wwooooooll
+wooooooool
+wooooooowl
+ooooooowww
+ollooowwwh
+lllloowwhh
+lllooowhhh

@@ -1,0 +1,20 @@
+name: Example Vale
+legend:
+f | farmland and meadows | height 9 | people yes
+h | wooded hills | height 22 | people no
+m | rocky mountains | height 45 | people no
+v | river valley | height 4 | people no
+rows:
+mmhhhhhhmm
+mhhffffhhm
+hhffvffffh
+hffvvfffff
+ffvvffffff
+ffvfffffff
+fvvfffffhh
+fvffffhhhm
+vvfffhhmmm
+vffffhhmmm
+lines:
+Silver River | D1 D3 C5 B8 A10 | channel | width 9 | depth 2.5 | liquid clear river water #2c5c5e
+Old Road | A6 C6 E6 J5 | path | width 4 | surface trodden earth
