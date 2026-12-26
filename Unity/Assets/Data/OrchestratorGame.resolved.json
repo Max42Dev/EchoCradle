@@ -10,20 +10,20 @@
       "residency": "staged"
     },
     "pipelines": {
-      "agentic": "granite-4.2-8b-q4km:cuda",
+      "agentic": "qwen4-35b-a3b-ud-q4kxl:cuda",
       "tts": "kokoro-en-v0_19:cpu",
       "stt": "sensevoice-small:cpu",
-      "image": "placeholder-image:cpu",
-      "image_to_3d": "placeholder-box:cpu",
-      "animation": "placeholder-motion:cpu"
+      "image": "dreamshaper-8:cuda"
     },
     "provisioning": {
       "startup_prefetch": true,
+      "preload": true,
       "priority": [
-        "agentic",
-        "tts",
         "stt",
+        "tts",
+        "agentic",
         "image",
+        "object_3d",
         "image_to_3d",
         "animation"
       ]
@@ -38,17 +38,18 @@
       {
         "id": "cuda:0",
         "total_vram_gib": 22.494140625,
-        "free_vram_gib": 21.6259765625,
+        "free_vram_gib": 21.892578125,
         "name": "NVIDIA L4",
         "backend": "cuda",
         "game_vram_used_gib": null,
-        "shared_system_memory_gib": 7.692146301269531,
+        "shared_system_memory_gib": 15.400154113769531,
         "shared_system_memory_unknown_reason": null
       }
     ],
-    "available_ram_gib": 10.588504791259766,
-    "free_disk_gib": 62.91872024536133,
-    "probed_at": 1794837162.1211164,
+    "available_ram_gib": 26.196735382080078,
+    "free_disk_gib": 351.64604568481445,
+    "probed_at": 1798317873.9924383,
+    "available_commit_gib": 43.31570768356323,
     "assumptions": [
       "Legacy GB fields are binary GiB (MiB/1024 and bytes/1024**3)",
       "Legacy total RAM, pooled free VRAM and old reserve/slack are not used",
@@ -57,28 +58,28 @@
       "DXGI shared system memory is capacity, overlaps RAM and is never dedicated VRAM"
     ]
   },
-  "catalog_revision": "fe48f183e802f4fdc9ca8e588db3a6cbc007ec8647739efa011046909cc9a27a",
+  "catalog_revision": "da96d9835b01ed102ffd66f19702548c79b286a17fb4300002d967166efa3d74",
   "selections": {
     "agentic": {
-      "id": "granite-4.2-8b-q4km:cuda",
-      "label": "Granite 4.2 / granite-4.2-8b-q4km (cuda)",
+      "id": "qwen4-35b-a3b-ud-q4kxl:cuda",
+      "label": "Qwen4 / qwen4-35b-a3b-ud-q4kxl (cuda)",
       "capability": "agentic",
       "model_ids": [
-        "granite-4.2-8b-q4km"
+        "qwen4-35b-a3b-ud-q4kxl"
       ],
       "asset_ids": [
-        "granite-4.2-8b-q4km",
-        "runtime:llama.cpp:b11471:win-cuda-12.4-x64"
+        "qwen4-35b-a3b-ud-q4kxl",
+        "runtime:strata:0.1.89:win-cuda13-x64"
       ],
-      "peak_vram_gib": 7.5,
-      "resident_vram_gib": null,
-      "peak_ram_gib": 2.0,
-      "resident_ram_gib": null,
-      "quality": 0.88,
+      "peak_vram_gib": 15.143164000000002,
+      "resident_vram_gib": 15.143164000000002,
+      "peak_ram_gib": 21.720000000000002,
+      "resident_ram_gib": 21.720000000000002,
+      "quality": 0.95,
       "devices": [
         "cuda"
       ],
-      "adapter": "llama.cpp",
+      "adapter": "strata",
       "adapter_available": true,
       "stack_complete": false,
       "eligible": true,
@@ -86,34 +87,43 @@
       "distribution_eligible": false,
       "audit_warnings": [
         "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
-        "Native binary closure/notice delivery not fully audited: llama.cpp, LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies"
+        "Native binary closure/notice delivery not fully audited: Strata, its bundled Python packages and CUDA cuBLAS"
       ],
       "audit_reasons": [
         "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
-        "Native binary closure/notice delivery not fully audited: llama.cpp, LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies",
+        "Native binary closure/notice delivery not fully audited: Strata, its bundled Python packages and CUDA cuBLAS",
         "Complete transitive stack has not been audited",
-        "Missing exact EU/commercial/anonymous evidence: runtime:llama.cpp:b11471:win-cuda-12.4-x64"
+        "Missing exact EU/commercial/anonymous evidence: runtime:strata:0.1.89:win-cuda13-x64"
       ],
       "eligibility_evidence": [
         {
-          "asset_id": "granite-4.2-8b-q4km",
-          "revision": "93f3f6a8938ee922b784cf4e5b4203cd3428df8f",
+          "asset_id": "qwen4-35b-a3b-ud-q4kxl",
+          "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
           "license_expression": "Apache-2.0",
-          "license_source": "https://huggingface.co/ibm-granite/granite-4.2-8b/raw/a7042144125ce5ae64f89610e8289647fc000b9a/README.md",
-          "download_source": "https://huggingface.co/ibm-granite/granite-4.2-8b-GGUF/resolve/93f3f6a8938ee922b784cf4e5b4203cd3428df8f/granite-4.2-8b-Q4_K_M.gguf",
+          "license_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/849378c8db0d4537b7c6731738147378729d8920/LICENSE",
+          "download_source": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
           "checked_at": "2026-10-25",
           "eu_commercial": true,
           "anonymous_download": true,
-          "notes": "Official original and GGUF cards declare Apache-2.0; original explicitly permits unrestricted commercial use and links Apache license text. No separate LICENSE file in model repo."
+          "notes": "Official Qwen/Qwen4-35B-A3B and unsloth/Qwen4-35B-A3B-GGUF declare Apache-2.0 (LICENSE files present, repos not gated); anonymous HEAD on all three files returned 302 to the HF CDN; sha256 from HF LFS metadata and verified locally after download on 2026-12-05. Not a runtime or complete-stack approval."
         }
       ],
       "shared_resources": [],
       "workload_limits": {
         "resource_profile": "provisional, unmeasured",
-        "context": 8192
+        "context": 32768,
+        "max_context": 262144,
+        "placement": "experts in RAM, 8.8 GiB of them cached in VRAM"
       },
       "adapter_options": {
-        "n_gpu_layers": 99
+        "vram_budget_gib": 15.143164
+      },
+      "placement": {
+        "gpu_base_vram_gib": 6.3,
+        "expert_gib": 19.92,
+        "experts": 10240,
+        "host_ram_gib": 1.8,
+        "kv_gib_per_1k_tokens": 0.027
       }
     },
     "tts": {
@@ -129,8 +139,8 @@
       ],
       "peak_vram_gib": 0.0,
       "resident_vram_gib": null,
-      "peak_ram_gib": 0.8,
-      "resident_ram_gib": null,
+      "peak_ram_gib": 0.65,
+      "resident_ram_gib": 0.35,
       "quality": 0.88,
       "devices": [
         "cpu"
@@ -189,8 +199,8 @@
       ],
       "peak_vram_gib": 0.0,
       "resident_vram_gib": null,
-      "peak_ram_gib": 1.2,
-      "resident_ram_gib": null,
+      "peak_ram_gib": 0.6,
+      "resident_ram_gib": 0.25,
       "quality": 0.95,
       "devices": [
         "cpu"
@@ -237,120 +247,174 @@
       "adapter_options": {}
     },
     "image": {
-      "id": "placeholder-image:cpu",
-      "label": "placeholder-image:cpu (labeled box placeholder)",
+      "id": "dreamshaper-8:cuda",
+      "label": "dreamshaper-8:cuda (resident visual worker)",
       "capability": "image",
       "model_ids": [],
       "asset_ids": [
-        "placeholder:image"
+        "visual:image"
       ],
-      "peak_vram_gib": 0.0,
-      "resident_vram_gib": 0.0,
-      "peak_ram_gib": 0.05,
-      "resident_ram_gib": 0.0,
-      "quality": 0.25,
+      "peak_vram_gib": 3.4,
+      "resident_vram_gib": 2.2,
+      "peak_ram_gib": 3.0,
+      "resident_ram_gib": 1.8,
+      "quality": 1.0,
       "devices": [
-        "cpu"
+        "cuda"
       ],
-      "adapter": "visual-placeholder",
+      "adapter": "visual-worker",
       "adapter_available": true,
       "stack_complete": false,
       "eligible": true,
       "eligibility_reasons": [],
       "distribution_eligible": false,
       "audit_warnings": [
-        "Deterministic CPU placeholder asset generator (colored labeled boxes)"
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Cached-only visual workers; automatic visual provisioning is unavailable"
       ],
       "audit_reasons": [
-        "Deterministic CPU placeholder asset generator (colored labeled boxes)",
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Cached-only visual workers; automatic visual provisioning is unavailable",
         "Complete transitive stack has not been audited",
-        "Missing exact EU/commercial/anonymous evidence: placeholder:image"
+        "Missing exact EU/commercial/anonymous evidence: visual:image"
       ],
       "eligibility_evidence": [],
       "shared_resources": [],
       "workload_limits": {
-        "resource_profile": "placeholder-cpu"
+        "resource_profile": "measured resident worker + headroom (0113)"
       },
       "adapter_options": {
-        "placeholder": true
+        "deployment_config": "D:\\EchoCradle\\visual.json"
+      }
+    },
+    "object_3d": {
+      "id": "dust-research-v1-4b-q4km:cuda",
+      "label": "dust-research-v1-4b-q4km:cuda (Dust 4B sand3d programs, built in Blender)",
+      "capability": "object_3d",
+      "model_ids": [],
+      "asset_ids": [
+        "visual:object_3d"
+      ],
+      "peak_vram_gib": 5.2,
+      "resident_vram_gib": 5.2,
+      "peak_ram_gib": 2.0,
+      "resident_ram_gib": 1.2,
+      "quality": 1.0,
+      "devices": [
+        "cuda"
+      ],
+      "adapter": "visual-worker",
+      "adapter_available": true,
+      "stack_complete": false,
+      "eligible": true,
+      "eligibility_reasons": [],
+      "distribution_eligible": false,
+      "audit_warnings": [
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Dust weights are CC BY-NC 4.0 (non-commercial); local free-game use only",
+        "Cached-only visual workers; automatic visual provisioning is unavailable"
+      ],
+      "audit_reasons": [
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Dust weights are CC BY-NC 4.0 (non-commercial); local free-game use only",
+        "Cached-only visual workers; automatic visual provisioning is unavailable",
+        "Complete transitive stack has not been audited",
+        "Missing exact EU/commercial/anonymous evidence: visual:object_3d"
+      ],
+      "eligibility_evidence": [],
+      "shared_resources": [],
+      "workload_limits": {
+        "resource_profile": "measured at load (2026-12-21)",
+        "parallel_jobs": 5
+      },
+      "adapter_options": {
+        "deployment_config": "D:\\EchoCradle\\visual.json"
       }
     },
     "image_to_3d": {
-      "id": "placeholder-box:cpu",
-      "label": "placeholder-box:cpu (labeled box placeholder)",
+      "id": "triposg:cuda",
+      "label": "triposg:cuda (TripoSG + BiRefNet, projected albedo)",
       "capability": "image_to_3d",
       "model_ids": [],
       "asset_ids": [
-        "placeholder:image_to_3d"
+        "visual:image_to_3d"
       ],
-      "peak_vram_gib": 0.0,
-      "resident_vram_gib": 0.0,
-      "peak_ram_gib": 0.05,
-      "resident_ram_gib": 0.0,
-      "quality": 0.25,
+      "peak_vram_gib": 9.0,
+      "resident_vram_gib": 4.8,
+      "peak_ram_gib": 8.5,
+      "resident_ram_gib": 2.2,
+      "quality": 2.0,
       "devices": [
-        "cpu"
+        "cuda"
       ],
-      "adapter": "visual-placeholder",
+      "adapter": "visual-worker",
       "adapter_available": true,
       "stack_complete": false,
       "eligible": true,
       "eligibility_reasons": [],
       "distribution_eligible": false,
       "audit_warnings": [
-        "Deterministic CPU placeholder asset generator (colored labeled boxes)"
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Non-commercial or unaudited licence terms may apply; local free-game use only",
+        "Cached-only visual workers; automatic visual provisioning is unavailable"
       ],
       "audit_reasons": [
-        "Deterministic CPU placeholder asset generator (colored labeled boxes)",
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Non-commercial or unaudited licence terms may apply; local free-game use only",
+        "Cached-only visual workers; automatic visual provisioning is unavailable",
         "Complete transitive stack has not been audited",
-        "Missing exact EU/commercial/anonymous evidence: placeholder:image_to_3d"
+        "Missing exact EU/commercial/anonymous evidence: visual:image_to_3d"
       ],
       "eligibility_evidence": [],
       "shared_resources": [],
       "workload_limits": {
-        "resource_profile": "placeholder-cpu"
+        "resource_profile": "measured resident worker + headroom (0113)",
+        "parallel_jobs": 2
       },
       "adapter_options": {
-        "placeholder": true
+        "deployment_config": "D:\\EchoCradle\\visual.json"
       }
     },
     "animation": {
-      "id": "placeholder-motion:cpu",
-      "label": "placeholder-motion:cpu (labeled box placeholder)",
+      "id": "unirig-retarget:cuda",
+      "label": "unirig-retarget:cuda (resident rig and motion models, Blender retargeting)",
       "capability": "animation",
       "model_ids": [],
       "asset_ids": [
-        "placeholder:animation"
+        "visual:animation"
       ],
-      "peak_vram_gib": 0.0,
-      "resident_vram_gib": 0.0,
-      "peak_ram_gib": 0.05,
-      "resident_ram_gib": 0.0,
-      "quality": 0.25,
+      "peak_vram_gib": 5.4,
+      "resident_vram_gib": 2.2,
+      "peak_ram_gib": 7.0,
+      "resident_ram_gib": 3.9,
+      "quality": 1.0,
       "devices": [
-        "cpu"
+        "cuda"
       ],
-      "adapter": "visual-placeholder",
+      "adapter": "visual-worker",
       "adapter_available": true,
       "stack_complete": false,
       "eligible": true,
       "eligibility_reasons": [],
       "distribution_eligible": false,
       "audit_warnings": [
-        "Deterministic CPU placeholder asset generator (colored labeled boxes)"
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Cached-only visual workers; automatic visual provisioning is unavailable"
       ],
       "audit_reasons": [
-        "Deterministic CPU placeholder asset generator (colored labeled boxes)",
+        "Visual full-stack distribution audit is incomplete; no approval is recorded",
+        "Cached-only visual workers; automatic visual provisioning is unavailable",
         "Complete transitive stack has not been audited",
-        "Missing exact EU/commercial/anonymous evidence: placeholder:animation"
+        "Missing exact EU/commercial/anonymous evidence: visual:animation"
       ],
       "eligibility_evidence": [],
       "shared_resources": [],
       "workload_limits": {
-        "resource_profile": "placeholder-cpu"
+        "resource_profile": "measured with 3 jobs at once (2026-12-22)",
+        "parallel_jobs": 3
       },
       "adapter_options": {
-        "placeholder": true
+        "deployment_config": "D:\\EchoCradle\\visual.json"
       }
     }
   },
@@ -358,54 +422,58 @@
   "budget": {
     "device_id": "cuda:0",
     "total_vram_gib": 22.494140625,
-    "free_vram_gib": 21.6259765625,
+    "free_vram_gib": 21.892578125,
     "unconsumed_game_vram_reserve_gib": 4.0,
     "safety_margin_gib": 2.2494140625,
-    "ai_vram_gib": 15.3765625,
-    "available_ram_gib": 10.588504791259766,
+    "ai_vram_gib": 15.6431640625,
+    "available_ram_gib": 26.196735382080078,
     "game_ram_reserve_gib": 0.0,
-    "ai_ram_gib": 10.588504791259766
+    "ai_ram_gib": 26.196735382080078
   },
   "accounting": {
-    "summed_peak_vram_gib": 7.5,
-    "summed_peak_ram_gib": 4.15,
-    "resident_peak_vram_gib": 7.5,
-    "resident_peak_ram_gib": 4.15,
-    "scheduled_peak_vram_gib": 7.5,
-    "scheduled_peak_ram_gib": 2.0,
+    "summed_peak_vram_gib": 38.143164000000006,
+    "summed_peak_ram_gib": 43.47,
+    "resident_peak_vram_gib": 38.143164000000006,
+    "resident_peak_ram_gib": 43.47,
+    "scheduled_peak_vram_gib": 15.143164000000002,
+    "scheduled_peak_ram_gib": 21.720000000000002,
     "on_demand_peaks_gib": {
       "agentic": {
-        "vram_gib": 7.5,
-        "ram_gib": 2.0
+        "vram_gib": 15.143164000000002,
+        "ram_gib": 21.720000000000002
       },
       "tts": {
         "vram_gib": 0.0,
-        "ram_gib": 0.8
+        "ram_gib": 0.65
       },
       "stt": {
         "vram_gib": 0.0,
-        "ram_gib": 1.2
+        "ram_gib": 0.6
       },
       "image": {
-        "vram_gib": 0.0,
-        "ram_gib": 0.05
+        "vram_gib": 3.4,
+        "ram_gib": 3.0
+      },
+      "object_3d": {
+        "vram_gib": 5.2,
+        "ram_gib": 2.0
       },
       "image_to_3d": {
-        "vram_gib": 0.0,
-        "ram_gib": 0.05
+        "vram_gib": 9.0,
+        "ram_gib": 8.5
       },
       "animation": {
-        "vram_gib": 0.0,
-        "ram_gib": 0.05
+        "vram_gib": 5.4,
+        "ram_gib": 7.0
       }
     },
     "shared_asset_ids": [],
-    "normalized_quality": 0.5
+    "normalized_quality": 1.0
   },
   "reasons": {
     "agentic": [
       "Exact pin retained",
-      "Selected granite-4.2-8b-q4km:cuda under staged accounting"
+      "Selected qwen4-35b-a3b-ud-q4kxl:cuda under staged accounting"
     ],
     "tts": [
       "Exact pin retained",
@@ -417,25 +485,29 @@
     ],
     "image": [
       "Exact pin retained",
-      "Selected placeholder-image:cpu under staged accounting"
+      "Selected dreamshaper-8:cuda under staged accounting"
+    ],
+    "object_3d": [
+      "Joint normalized-quality optimum",
+      "Selected dust-research-v1-4b-q4km:cuda under staged accounting"
     ],
     "image_to_3d": [
-      "Exact pin retained",
-      "Selected placeholder-box:cpu under staged accounting"
+      "Joint normalized-quality optimum",
+      "Selected triposg:cuda under staged accounting"
     ],
     "animation": [
-      "Exact pin retained",
-      "Selected placeholder-motion:cpu under staged accounting"
+      "Joint normalized-quality optimum",
+      "Selected unirig-retarget:cuda under staged accounting"
     ]
   },
   "warnings": [
     "Staged residency: independent on-demand peaks, not coexistence guarantees; inactive models may be unloaded under memory pressure",
     "No reliable game attribution; full game reserve conservatively subtracted",
     "Startup estimates are not reservations; runtime admission must recheck memory",
-    "granite-4.2-8b-q4km:cuda: Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
-    "granite-4.2-8b-q4km:cuda: Native binary closure/notice delivery not fully audited: llama.cpp, LLVM OpenMP, CUDA cudart/cuBLAS and bundled UI dependencies",
-    "granite-4.2-8b-q4km:cuda: Complete transitive stack has not been audited",
-    "granite-4.2-8b-q4km:cuda: Missing exact EU/commercial/anonymous evidence: runtime:llama.cpp:b11471:win-cuda-12.4-x64",
+    "qwen4-35b-a3b-ud-q4kxl:cuda: Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
+    "qwen4-35b-a3b-ud-q4kxl:cuda: Native binary closure/notice delivery not fully audited: Strata, its bundled Python packages and CUDA cuBLAS",
+    "qwen4-35b-a3b-ud-q4kxl:cuda: Complete transitive stack has not been audited",
+    "qwen4-35b-a3b-ud-q4kxl:cuda: Missing exact EU/commercial/anonymous evidence: runtime:strata:0.1.89:win-cuda13-x64",
     "kokoro-en-v0_19:cpu: Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
     "kokoro-en-v0_19:cpu: Exact Kokoro v0.19 voice bank, tokens and espeak-ng-data provenance/notice/source obligations incomplete",
     "kokoro-en-v0_19:cpu: Speech extra is unpinned and not automatically provisioned: sherpa-onnx/core, ONNX Runtime, NumPy, sounddevice/PortAudio, CFFI",
@@ -451,39 +523,29 @@
     "sensevoice-small:cpu: Missing exact EU/commercial/anonymous evidence: sensevoice-small",
     "sensevoice-small:cpu: Missing exact EU/commercial/anonymous evidence: runtime:sherpa-onnx",
     "sensevoice-small:cpu: Missing exact EU/commercial/anonymous evidence: silero-vad",
-    "placeholder-image:cpu: Deterministic CPU placeholder asset generator (colored labeled boxes)",
-    "placeholder-image:cpu: Complete transitive stack has not been audited",
-    "placeholder-image:cpu: Missing exact EU/commercial/anonymous evidence: placeholder:image",
-    "placeholder-box:cpu: Deterministic CPU placeholder asset generator (colored labeled boxes)",
-    "placeholder-box:cpu: Complete transitive stack has not been audited",
-    "placeholder-box:cpu: Missing exact EU/commercial/anonymous evidence: placeholder:image_to_3d",
-    "placeholder-motion:cpu: Deterministic CPU placeholder asset generator (colored labeled boxes)",
-    "placeholder-motion:cpu: Complete transitive stack has not been audited",
-    "placeholder-motion:cpu: Missing exact EU/commercial/anonymous evidence: placeholder:animation",
-    "Unknown resident VRAM: runtime admission must conservatively reserve full peaks",
-    "Unknown resident RAM: runtime admission reserves full RAM peaks even when loaded"
+    "dreamshaper-8:cuda: Visual full-stack distribution audit is incomplete; no approval is recorded",
+    "dreamshaper-8:cuda: Cached-only visual workers; automatic visual provisioning is unavailable",
+    "dreamshaper-8:cuda: Complete transitive stack has not been audited",
+    "dreamshaper-8:cuda: Missing exact EU/commercial/anonymous evidence: visual:image",
+    "dust-research-v1-4b-q4km:cuda: Visual full-stack distribution audit is incomplete; no approval is recorded",
+    "dust-research-v1-4b-q4km:cuda: Dust weights are CC BY-NC 4.0 (non-commercial); local free-game use only",
+    "dust-research-v1-4b-q4km:cuda: Cached-only visual workers; automatic visual provisioning is unavailable",
+    "dust-research-v1-4b-q4km:cuda: Complete transitive stack has not been audited",
+    "dust-research-v1-4b-q4km:cuda: Missing exact EU/commercial/anonymous evidence: visual:object_3d",
+    "triposg:cuda: Visual full-stack distribution audit is incomplete; no approval is recorded",
+    "triposg:cuda: Non-commercial or unaudited licence terms may apply; local free-game use only",
+    "triposg:cuda: Cached-only visual workers; automatic visual provisioning is unavailable",
+    "triposg:cuda: Complete transitive stack has not been audited",
+    "triposg:cuda: Missing exact EU/commercial/anonymous evidence: visual:image_to_3d",
+    "unirig-retarget:cuda: Visual full-stack distribution audit is incomplete; no approval is recorded",
+    "unirig-retarget:cuda: Cached-only visual workers; automatic visual provisioning is unavailable",
+    "unirig-retarget:cuda: Complete transitive stack has not been audited",
+    "unirig-retarget:cuda: Missing exact EU/commercial/anonymous evidence: visual:animation",
+    "Unknown resident VRAM: runtime admission must conservatively reserve full peaks"
   ],
   "excluded_candidates": {
-    "granite-4.2-3b-q4km:cuda": [
-      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
-    ],
-    "k2-horizon-7b-q4km:cuda": [
-      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
-    ],
-    "qwen2.5-1.5b-instruct-q4km:cuda": [
-      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
-    ],
-    "qwen2.5-14b-instruct-q4km:cuda": [
-      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
-    ],
-    "qwen2.5-3b-instruct-q4km:cuda": [
-      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
-    ],
-    "qwen2.5-7b-instruct-q4km:cuda": [
-      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
-    ],
-    "qwen3-8b-q4km:cuda": [
-      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    "trellis-image-large:cuda": [
+      "Cached deployment incomplete: Missing configured path: trellis_checkout"
     ],
     "piper-en-amy-low:cpu": [
       "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
@@ -500,13 +562,19 @@
     "zipformer-en-streaming:cpu": [
       "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
     ],
-    "dreamshaper-8:cuda": [
+    "placeholder-image:cpu": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "placeholder-object-box:cpu": [
+      "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
+    ],
+    "placeholder-box:cpu": [
       "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
     ],
     "triposr:cuda": [
       "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
     ],
-    "unirig-retarget:cuda": [
+    "placeholder-motion:cpu": [
       "Not selected under pins, device budgets, residency policy and joint quality/resource/ID tie-breaks"
     ]
   }
