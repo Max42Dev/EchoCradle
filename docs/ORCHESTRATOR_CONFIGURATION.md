@@ -23,6 +23,9 @@ Precedence, highest first:
 
 `ECHOCRADLE_HOME` replaces the application root, including `models/`. Other
 platforms use `XDG_DATA_HOME/EchoCradle` or `~/.local/share/EchoCradle`.
+On a rented PC with an empty local SSD, `tools/setup_fast_disk.ps1` copies the store
+and the visual workers there; `fast-disk.json` in the home then makes the
+orchestrator use the copy ([setup](SETUP.md#rented-pc-models-on-the-local-ssd)).
 Prefer absolute paths; Unity resolves explicit relative settings against its
 project directory. An explicit/environment-selected missing file fails; only a
 missing default file means defaults. Blank/whitespace files and `{}` mean defaults.
