@@ -108,8 +108,9 @@ stored in this project. This is a development installation, not a standalone
 redistributable: adjust these paths on another machine and obtain appropriate
 model/runtime licences before shipping.
 
-To attach rather than own a service, set `ECHOCRADLE_SERVICE_URL` and
-`ECHOCRADLE_SERVICE_TOKEN` in the environment inherited by Unity. Never place a
+To use a running service instead of starting one, pass `--orchestrator 127.0.0.1:PORT`
+(see the standalone service in `orchestrator/README.md`); the token comes from that
+service's token file. Never place a
 token in config, arguments or source. Attached clients never shut down the
 service; owned clients request graceful shutdown and contain descendants in a
 Windows kill-on-close Job Object.

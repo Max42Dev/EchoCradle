@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using Newtonsoft.Json.Linq;
 
@@ -12,6 +13,9 @@ namespace EchoCradle.Interview
         public string PackageRoot { get; }
         public string ConfigPath { get; }
 
+        /// <summary>Port of the running service to use (<c>--orchestrator 127.0.0.1:PORT</c>); null starts an own one.</summary>
+        public int? OrchestratorPort { get; }
+
         public InterviewLaunchOptions(JObject config, string projectRoot, string[] arguments)
         {
             TextOnly = Array.IndexOf(arguments, "--text-only") >= 0 || (bool?)config["textOnly"] == true;
@@ -19,6 +23,18 @@ namespace EchoCradle.Interview
             PackageRoot = Resolve(projectRoot, Option(arguments, "--orchestrator-root") ?? (string)config["service"]["packageRoot"]);
             string path = Option(arguments, "--orchestrator-config") ?? (string)config["service"]["configPath"];
             ConfigPath = string.IsNullOrWhiteSpace(path) ? null : Resolve(projectRoot, path);
+            string address = Option(arguments, "--orchestrator");
+            OrchestratorPort = address == null ? (int?)null : LoopbackPort(address);
+        }
+
+        private static int LoopbackPort(string address)
+        {
+            string[] parts = address.Split(':');
+            if (parts.Length == 2 && (parts[0] == "127.0.0.1" || parts[0] == "localhost") &&
+                int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int port) &&
+                port >= 1 && port <= 65535)
+                return port;
+            throw new ArgumentException("--orchestrator needs 127.0.0.1:PORT or localhost:PORT");
         }
 
         public static string Resolve(string root, string value) =>

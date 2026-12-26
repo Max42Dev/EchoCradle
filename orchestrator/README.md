@@ -155,6 +155,22 @@ readiness and capability errors. No AI capability may gate game entry; use pendi
 error UI or scripted fallbacks. Attached clients never shut down the service,
 although its bearer token authorizes shutdown under `spawned_owner=True` (default).
 
+### Standalone service for many game starts
+
+From this folder, with the game's configuration:
+
+```powershell
+../.venv/Scripts/python.exe -m orchestrator.service --standalone --port 5010 --config-path ../Unity/Assets/Data/OrchestratorGame.json
+```
+
+Then start the game with `--orchestrator 127.0.0.1:5010`: it uses this service and only
+disconnects when it quits, so the models stay loaded. Restart the service when its code or
+configuration changed; Ctrl+C stops it. No client can shut it down. The access token is made
+at start and kept in `%LOCALAPPDATA%\EchoCradle\service-5010.token`, readable by the current
+user only, until the service stops (Python clients: `service_token.read_token(5010)`).
+When a client disappears, its session jobs are cancelled with its socket; its other jobs
+once nobody has asked about them for a minute.
+
 ### Application API
 
 API shape only: this requires an existing config and complete eligible deployments;

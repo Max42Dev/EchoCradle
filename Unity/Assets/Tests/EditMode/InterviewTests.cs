@@ -10,6 +10,32 @@ using UnityEngine;
 
 public sealed class InterviewTests
 {
+    private static InterviewLaunchOptions Launch(params string[] arguments) => new InterviewLaunchOptions(
+        new JObject { ["service"] = new JObject { ["pythonExecutable"] = "python.exe", ["packageRoot"] = "orchestrator" } },
+        Path.GetTempPath(), arguments);
+
+    [Test]
+    public void LaunchOptions_OrchestratorAddress_SelectsARunningService()
+    {
+        Assert.That(Launch("game.exe").OrchestratorPort, Is.Null, "By default the game starts its own service.");
+        Assert.That(Launch("game.exe", "--orchestrator", "127.0.0.1:5010").OrchestratorPort, Is.EqualTo(5010));
+        Assert.That(Launch("game.exe", "--orchestrator", "localhost:5010", "--text-only").OrchestratorPort, Is.EqualTo(5010));
+    }
+
+    [TestCase("192.168.0.4:5010")]
+    [TestCase("example.com:5010")]
+    [TestCase("127.0.0.1")]
+    [TestCase("127.0.0.1:")]
+    [TestCase("127.0.0.1:0")]
+    [TestCase("127.0.0.1:65536")]
+    [TestCase("127.0.0.1:-1")]
+    [TestCase("http://127.0.0.1:5010")]
+    [TestCase("--text-only")]
+    public void LaunchOptions_InvalidOrchestratorAddress_IsRejected(string address)
+    {
+        Assert.Throws<ArgumentException>(() => Launch("game.exe", "--orchestrator", address));
+    }
+
     private JObject Configuration() => JObject.Parse(File.ReadAllText(Path.Combine(Application.dataPath, "Data/Interview.json")));
 
     [Test]

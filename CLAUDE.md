@@ -19,6 +19,8 @@ package, so pytest must run from inside `orchestrator/`.
 | Orchestrator tests | `../.venv/Scripts/python.exe -m pytest tests -q` (`orchestrator/`) |
 | Config GUI | `.venv/Scripts/python.exe -m orchestrator.configuration_gui` (`orchestrator/`) |
 | Timeline of the last game run | `../.venv/Scripts/python.exe -m orchestrator.timeline` (`orchestrator/`) |
+| Keep an orchestrator running for many game starts (Ctrl+C stops it; restart it only when it changed) | `../.venv/Scripts/python.exe -m orchestrator.service --standalone --port 5010 --config-path ../Unity/Assets/Data/OrchestratorGame.json` (`orchestrator/`) |
+| Start the game against it | `Unity/Builds/Windows/EchoCradle.exe --orchestrator 127.0.0.1:5010` (root) |
 | Tool bindings check | `dotnet run --project tools/ToolDefinitions/ToolDefinitions.csproj -- --check` (root) |
 | Regenerate bindings | same without `-- --check`; commit the `.g.cs` with its source |
 | Unity EditMode tests | `"C:/Program Files/Unity/Hub/Editor/6000.6.3f1/Editor/Unity.exe" -batchmode -nographics -projectPath Unity -executeMethod EchoCradle.Editor.ProjectTests.Run -logFile <scratch>/unity.log` (root; Editor closed). Results in `Unity/Logs/project-nunit-tests.xml`. **Never use `-runTests`**: UTF's prebuild hangs in `PerformanceTesting.TestRunBuilder` (see `Unity/Assets/Tests/Editor/README.md`). |
