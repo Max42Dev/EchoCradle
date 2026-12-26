@@ -369,6 +369,15 @@ namespace EchoCradle.Rpg
         public static BodyShape ParseBody(JToken humanoid) =>
             humanoid != null && humanoid.Type == JTokenType.Boolean && !(bool)humanoid ? BodyShape.Creature : BodyShape.Humanoid;
 
+        /// <summary>The model sometimes repeats a name: "Mill Lane" two squares north becomes "Mill Lane North".</summary>
+        private static string UnusedName(string name, int x, int y, WorldRepository repo)
+        {
+            RegionRecord same = repo.Regions.Values.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (same == null || name.Length == 0) return name;
+            string side = (y < same.PlaceY ? "North" : y > same.PlaceY ? "South" : "") + (x < same.PlaceX ? "west" : x > same.PlaceX ? "east" : "");
+            return $"{name} {char.ToUpperInvariant(side[0])}{side.Substring(1)}";
+        }
+
         private async Task<RegionRecord> AuthorRegionBundleAsync(WorldRepository repo, int x, int y, uint seed, GridMap map,
             PlaceGround ground, MapLegend square, string opening, CancellationToken token, OrchestratorPriority priority)
         {
@@ -380,7 +389,7 @@ namespace EchoCradle.Rpg
                 PlaceX = x,
                 PlaceY = y,
                 Map = map,
-                Name = map.Name,
+                Name = UnusedName(map.Name, x, y, repo),
                 Summary = map.Summary.Length > 0 ? map.Summary : square.Description,
                 Unvisited = true
             };
@@ -404,7 +413,7 @@ namespace EchoCradle.Rpg
                         Debug.LogWarning("Place without people: " + error.Message);
                     }
                     if (blueprint != null) ApplyRegionBlueprint(repo, region, blueprint, createdChars, createdItems, createdSits);
-                    if (map.Name.Length > 0) region.Name = map.Name;
+                    if (map.Name.Length > 0) region.Name = UnusedName(map.Name, x, y, repo);
                     if (map.Summary.Length > 0) region.Summary = map.Summary;
                 }
             }

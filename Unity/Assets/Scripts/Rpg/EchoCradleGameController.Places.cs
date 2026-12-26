@@ -46,6 +46,8 @@ namespace EchoCradle.Rpg
         private float _placesStatusAt;
         /// <summary>The square whose closed border the player ran into: it comes first, even before the language model.</summary>
         private (int, int)? _wantedPlace;
+        private (int, int) _pushedPlace;
+        private float _pushedSince, _lastPush;
         private CancellationTokenSource _modelsCts;
         private string _borderMessage = "";
         private float _borderMessageUntil;
@@ -289,16 +291,8 @@ namespace EchoCradle.Rpg
                 await ShowPlaceAsync(region, token);
                 return true;
             }
-            // 2. New things in the place the player is in.
-            if (PendingAppearances > 0 && ModelTries(here) < MaxModelTries)
-            {
-                Work(here.PlaceX, here.PlaceY, "making new things");
-                await PrepareModelsAsync(here, token);
-                RequestSceneRefresh();
-                return true;
-            }
             var squares = order.Prepend((here.PlaceX, here.PlaceY)).OrderBy(p => _wantedPlace == p ? 0 : 1).ToList(); // Stable: nearest first.
-            // 3. Things and people of every place whose models are there.
+            // 2. Things and people of every place whose models are there.
             foreach ((int x, int y) in squares)
             {
                 RegionRecord region = repo.RegionAt(x, y);
@@ -312,8 +306,10 @@ namespace EchoCradle.Rpg
                 }
                 if (ready && place.Entities == null && region != here && repo.CurrentRegion == here) ShowEntitiesOf(place);
             }
-            // 4. Maps: quick, and the land around the player appears early. The language model answers the player first.
-            if (MayStartBackgroundAuthoring)
+            RegionRecord wanted = _wantedPlace == null ? null : repo.RegionAt(_wantedPlace.Value.Item1, _wantedPlace.Value.Item2);
+            bool wantedOpen = wanted == null || ModelTries(wanted) >= MaxModelTries || _sceneAssets.IsReady(RegionAppearancePlan.Build(repo, wanted.Id));
+            // 3. Maps: quick, and the land around the player appears early. The language model answers the player first.
+            if (wantedOpen && MayStartBackgroundAuthoring)
                 foreach ((int x, int y) in squares)
                 {
                     if (repo.RegionAt(x, y) != null) continue;
@@ -323,7 +319,16 @@ namespace EchoCradle.Rpg
                     Debug.Log($"PLACE_WRITTEN at={x},{y} name=\"{region.Name}\" seconds={clock.Elapsed.TotalSeconds:F1}");
                     return true;
                 }
-            // 5. Models: slow. Places that only use known things need none and come first.
+            else if (wantedOpen && _wantedPlace == null && squares.Any(p => repo.RegionAt(p.Item1, p.Item2) == null))
+                return false; // The maps go on after the talk; slow models must not block them.
+            // 4. Models: slow. Wanted places first, then new things right here, then places that only use known things.
+            if (wantedOpen && PendingAppearances > 0 && ModelTries(here) < MaxModelTries)
+            {
+                Work(here.PlaceX, here.PlaceY, "making new things");
+                await PrepareModelsAsync(here, token);
+                RequestSceneRefresh();
+                return true;
+            }
             RegionRecord next = null;
             foreach ((int x, int y) in squares)
             {
@@ -362,7 +367,7 @@ namespace EchoCradle.Rpg
                 try
                 {
                     Task<PreparationResult> preparing = _sceneAssets.PrepareRegionAsync(RegionAppearancePlan.Build(_repo, region.Id), stop.Token, background: true);
-                    if (_wantedPlace == (region.PlaceX, region.PlaceY)) await RaiseModelsAsync(token);
+                    if (IsUrgent(region)) await RaiseModelsAsync(token);
                     PreparationResult result = await preparing;
                     if (result.Ok) _modelTries.Remove(region.Id);
                     else _modelTries[region.Id] = ModelTries(region) + 1;
@@ -373,10 +378,14 @@ namespace EchoCradle.Rpg
                 {
                     _modelsCts = null;
                     // Wanted models may have pushed the language model out of memory: load it again for the next talk.
-                    if (_wantedPlace == (region.PlaceX, region.PlaceY)) _ = WakeStorytellerAsync();
+                    if (IsUrgent(region) && (PendingAppearances == 0 || region == _repo?.CurrentRegion)) _ = WakeStorytellerAsync();
                 }
             }
         }
+
+        /// <summary>The wanted place; and while the language model has made room anyway, new things right here.</summary>
+        private bool IsUrgent(RegionRecord region) =>
+            _wantedPlace != null && (_wantedPlace == (region.PlaceX, region.PlaceY) || region == _repo?.CurrentRegion);
 
         private async Task RaiseModelsAsync(CancellationToken token)
         {
@@ -384,10 +393,14 @@ namespace EchoCradle.Rpg
             catch (Exception error) when (!token.IsCancellationRequested) { Debug.LogWarning("PLACES raise failed: " + error.Message); }
         }
 
-        /// <summary>The player stands at the closed border of this square.</summary>
+        /// <summary>The player keeps pushing against the closed border of this square.</summary>
         private void WantPlace(int x, int y)
         {
-            if (_wantedPlace == (x, y)) return;
+            float now = Time.realtimeSinceStartup;
+            if (_pushedPlace != (x, y) || now - _lastPush > 0.5f) _pushedSince = now;
+            _pushedPlace = (x, y);
+            _lastPush = now;
+            if (_wantedPlace == (x, y) || now - _pushedSince < 1f) return;
             _wantedPlace = (x, y);
             if (_modelsCts == null) return;
             if (_placesWorkAt == (x, y)) _ = RaiseModelsAsync(_placesCts.Token);
@@ -437,7 +450,7 @@ namespace EchoCradle.Rpg
                 EnterNextPlace(_repo.RegionAt(x, y), dx, dy, position);
                 return _playerObject.transform.position;
             }
-            if (WorldAtlas.Inside(x, y)) WantPlace(x, y);
+            if (WorldAtlas.Inside(x, y) && (dx == 0 || dy == 0)) WantPlace(x, y); // A corner is not meant.
             if (Time.realtimeSinceStartup > _borderMessageUntil - 2.5f)
             {
                 _borderMessage = !WorldAtlas.Inside(x, y) ? "The world ends here."
@@ -453,6 +466,7 @@ namespace EchoCradle.Rpg
             var shift = new Vector3(-dx * Place, 0f, -dy * Place);
             position += shift;
             bool first = next.Unvisited;
+            if (_wantedPlace != null) _ = WakeStorytellerAsync();
             _wantedPlace = null;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             RpgSimulation.EnterPlace(_repo, next.Id, new Vec3Data(position.x, 0f, position.z));
@@ -584,7 +598,8 @@ namespace EchoCradle.Rpg
                 Vector3 at = _playerObject.transform.position;
                 if (Time.realtimeSinceStartup > turned)
                 {
-                    side = (at - last).magnitude < 1f ? (side <= 0f ? 1.5f : -1.5f) : 0f;
+                    bool atBorder = Mathf.Max(Mathf.Abs(at.x), Mathf.Abs(at.z)) > Place * 0.5f - 1f;
+                    side = !atBorder && (at - last).magnitude < 1f ? (side <= 0f ? 1.5f : -1.5f) : 0f;
                     last = at;
                     turned = Time.realtimeSinceStartup + 0.8f;
                 }
