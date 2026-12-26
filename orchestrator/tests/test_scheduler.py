@@ -417,10 +417,11 @@ def test_eviction_spares_models_that_queued_jobs_still_need(rig):
     r.finish("first-image")
     r.submit("speech", "tts")
     r.finish("speech")
+    r.admission.load_seconds.update(image=20, tts=2)
     r.scheduler.submit("mesh", "image_to_3d", "blocking")  # needs an idle model gone
     r.scheduler.submit("next-image", "image", "blocking", ("mesh",))
     r.scheduler.pump()
-    # The image worker is older, but queued work needs it: the idle TTS goes first.
+    # The image worker is older, but queued work needs it and it loads slowly: TTS goes.
     assert r.admission.evictions == ["tts"]
     assert r.hosts["image"].loaded_model_id == "image"
 

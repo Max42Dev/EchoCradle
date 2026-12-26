@@ -320,17 +320,17 @@ class RuntimeAdmission:
 
         Only models holding the short ``resource`` qualify: unloading a CPU-only
         model never frees VRAM (``None``: any idle model). Tiers: other idle models,
-        then ``retain`` roles, then ``keep`` roles (queued work needs them); a higher
-        tier is touched only when the lower tiers together cannot cover
+        then ``retain`` roles and ``keep`` roles (queued work needs them); the second
+        tier is touched only when the first one together cannot cover
         ``shortfall``. Among those, a model that covers the shortfall alone goes first
         (one reload instead of several), then the cheapest to reload, then the least
         recently used, then load order. A fresh snapshot after each unload decides
-        whether more must go. While another model works, a ``retain`` role waits for it
-        instead of evicting another one: a voice job of 0.8 GiB threw out the LLM, 200 s
-        to load again (exp. 0124).
+        whether more must go. While another model works, a job waits for it instead
+        of evicting a ``retain`` role: a 3D job threw out the LLM (70-200 s to load again)
+        only to run beside a picture that was ready 6 s later.
         """
         order = {other: index for index, other in enumerate(self._leases)}
-        waits = role in self.retain and any(other != role for other in self._active)
+        waits = any(other != role for other in self._active)
         candidates = [other for other in self._leases
                       if other != role and other not in self._active
                       and other not in protected and other not in self._loading
@@ -338,15 +338,13 @@ class RuntimeAdmission:
                       and (resource is None or self._share(other, resource) > 0)]
 
         def tier(other: str) -> int:
-            return 2 if other in keep else 1 if other in self.retain else 0
+            return int(other in self.retain or other in keep)
 
         pool = candidates
         if resource is not None:
-            for limit in (0, 1):
-                lower = [other for other in candidates if tier(other) <= limit]
-                if lower and sum(self._bound(o, resource) for o in lower) >= shortfall:
-                    pool = lower
-                    break
+            idle = [other for other in candidates if tier(other) == 0]
+            if idle and sum(self._bound(o, resource) for o in idle) >= shortfall:
+                pool = idle
         return sorted(pool, key=lambda other: (
             resource is not None and self._bound(other, resource) < shortfall,
             tier(other), self._reload_cost(other),
@@ -568,7 +566,7 @@ class RuntimeAdmission:
 
         ``reserve``: roles whose workspace must stay free while they are resident.
         ``protected``: roles never evicted for this job. ``keep``: roles evicted only
-        after all others (queued work needs them). ``exclusive`` refuses a role that
+        after unneeded ones (queued work needs them). ``exclusive`` refuses a role that
         already runs as many jobs as its pipeline's ``parallel_jobs`` (default 1: one
         model instance never runs two jobs at once). Jobs after the first of a parallel
         role share its workspace reservation (the pipeline's peak covers every slot).

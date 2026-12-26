@@ -159,14 +159,28 @@ def test_retained_interactive_models_go_after_idle_workers(rig):
     assert tight.hosts["image_to_3d"].loaded_model_id == "image_to_3d"
 
 
-def test_keep_roles_are_evicted_last(rig):
+def test_of_the_needed_models_the_quickest_to_reload_goes(rig):
     r = rig({"agentic": (6, 6, 0, 0), "image": (6, 6, 0, 0), "image_to_3d": (6, 6, 0, 0)},
             vram=14, retain=("agentic",))
-    r.run("image")
-    r.run("agentic")
+    r.run("image", seconds=20)
+    r.run("agentic", seconds=70)
     ticket = r.admission.admit("image_to_3d", keep=("image",))
-    assert ticket.evicted == ("agentic",)
     ticket.release()
+    assert ticket.evicted == ("image",)
+
+
+def test_a_job_waits_for_running_work_instead_of_evicting_the_llm(rig):
+    # A mesh threw the LLM out to run beside a picture that was ready 6 s later.
+    r = rig({"agentic": (6, 6, 0, 0), "image": (6, 6, 0, 0), "image_to_3d": (6, 6, 0, 0)},
+            vram=14, retain=("agentic",))
+    r.run("agentic")
+    picture = r.admission.admit("image")
+    try:
+        with r.admission.use(picture), pytest.raises(AdmissionError):
+            r.admission.admit("image_to_3d")
+    finally:
+        picture.release()
+    assert r.run("image_to_3d") == ["image"]
 
 
 def test_hopeless_requests_evict_nothing(rig):
