@@ -48,7 +48,9 @@ namespace EchoCradle.Tests
         public void PlaceMaps_WrittenByTheModel_AreReadAndBuilt(string name)
         {
             GridMap map = GridMapReader.Read(MapText(name));
-            GridMapReader.LinkSurfaces(map, null);
+            var road = new MapLine { Name = "area road", Surface = "packed basalt gravel" };
+            GridMapReader.LinkSurfaces(map, null, new[] { road });
+            Assert.That(map.Surfaces.Any(s => s.Name == road.Surface), "A road of the area map needs a surface too.");
             Assert.That(map.Rows.Count, Is.EqualTo(10));
             Assert.That(map.Rows.All(r => r.Length == 10));
             Assert.That(map.Name, Is.Not.Empty);
@@ -94,6 +96,7 @@ namespace EchoCradle.Tests
             var architect = new WorldGenerationCoordinator(null);
             RegionRecord here = repo.CurrentRegion;
             PlaceGround a = repo.GroundOf(here);
+            Assert.That(a.PathSurfaces.All(p => here.Map.Surfaces.Any(s => s.Name == p)));
             PlaceGround east = repo.GroundOf(await architect.AuthorPlaceAsync(repo, here.PlaceX + 1, here.PlaceY));
             PlaceGround north = repo.GroundOf(await architect.AuthorPlaceAsync(repo, here.PlaceX, here.PlaceY + 1));
             for (int i = -75; i <= 75; i += 5)

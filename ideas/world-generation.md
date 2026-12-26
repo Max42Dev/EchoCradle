@@ -75,8 +75,8 @@ Not possible with one height per point: caves, overhangs, floating islands.
   frame; the player does not notice.
 - One background loop serves the 8 squares. First all maps (about 20 s each), so the land appears early;
   then the models, places that only reuse known things first. It writes nothing while the player talks.
-- Models need more memory than Qwen4 leaves free on a 32 GB PC, so they may wait. When the player walks
-  to a closed border, that square comes first and Qwen4 makes room; it is loaded again afterwards.
+- Qwen4 stays loaded and gives graphics memory back step by step while models are made. If that is not
+  enough, background models wait. When the player pushes against a closed border, that square comes first.
 - A square opens when all of that is done. If its models fail twice, it opens without them.
 - The player walks on the land, on bridges and into buildings, slower uphill and in deep water; cliffs
   and walls block.

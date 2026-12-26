@@ -42,9 +42,7 @@ namespace EchoCradle.Editor
                 atlas.AddArea(5, 5, area);
                 var maps = new Dictionary<(int, int), GridMap>();
                 GridMap map = Read(file);
-                GridMapReader.LinkSurfaces(map, Array.Empty<SurfaceRecipe>());
-                foreach (CrossingLine line in atlas.LinesThrough(x, y))
-                    line.Line.Surface = map.Surfaces.Any(s => s.Name == line.Line.Surface) ? line.Line.Surface : map.SteepSurface;
+                GridMapReader.LinkSurfaces(map, Array.Empty<SurfaceRecipe>(), atlas.LinesThrough(x, y).Select(l => l.Line).Where(l => !l.IsChannel).ToList());
                 maps[(x, y)] = map;
                 var library = new SurfaceLibrary();
                 var clock = System.Diagnostics.Stopwatch.StartNew();

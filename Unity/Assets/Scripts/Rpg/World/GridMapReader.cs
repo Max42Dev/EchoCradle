@@ -221,9 +221,10 @@ namespace EchoCradle.Rpg
 
         /// <summary>
         /// Place maps: every surface that is named anywhere gets a recipe (the closest known one, or a
-        /// plain one coloured from its name), and names are rewritten to the recipe's.
+        /// plain one coloured from its name), and names are rewritten to the recipe's. <paramref name="ways"/>
+        /// are the paths of the area map that run through this place.
         /// </summary>
-        public static void LinkSurfaces(GridMap map, IEnumerable<SurfaceRecipe> known)
+        public static void LinkSurfaces(GridMap map, IEnumerable<SurfaceRecipe> known, IEnumerable<MapLine> ways)
         {
             // A surface that exists nearby keeps its look, whatever this map says about it.
             var all = new List<SurfaceRecipe>(known ?? Enumerable.Empty<SurfaceRecipe>());
@@ -248,6 +249,7 @@ namespace EchoCradle.Rpg
             string first = map.Legend[0].Surface;
             map.SteepSurface = Link(map.SteepSurface, first);
             foreach (MapLine line in map.Lines) line.Surface = Link(line.Surface, line.IsChannel ? map.SteepSurface : first);
+            foreach (MapLine way in ways) way.Surface = Link(way.Surface, first);
             foreach (MapSpot spot in map.Spots.Where(s => s.IsBuilding))
             {
                 spot.WallSurface = Link(spot.WallSurface, map.SteepSurface);

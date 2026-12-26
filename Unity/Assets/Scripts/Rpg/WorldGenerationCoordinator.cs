@@ -162,7 +162,11 @@ namespace EchoCradle.Rpg
                 .Set("place.surfaces", string.Join(", ", surfaces.Select(s => s.Name)))
                 .Set("place.sky", sky == null ? "" : $"{sky.Top} {sky.Horizon} {sky.Sun} | haze {sky.Haze.ToString("0.##", CultureInfo.InvariantCulture)} | clouds {sky.Clouds.ToString("0.##", CultureInfo.InvariantCulture)}")
                 .Set("place.names", string.Join(", ", repo.Regions.Values.Select(r => r.Name).Reverse().Take(20))), seed, token, priority);
-            GridMapReader.LinkSurfaces(map, surfaces.Select(s => s.Surface));
+            // A way looks the same in every place it runs through.
+            List<MapLine> ways = atlas.LinesThrough(x, y).Select(l => l.Line).Where(l => !l.IsChannel).Distinct().ToList();
+            lock (repo.SyncRoot)
+                GridMapReader.LinkSurfaces(map, surfaces.Concat(atlas.Surfaces.Where(s => ways.Any(w => w.Surface == s.Name)))
+                    .Select(s => s.Surface).Distinct(), ways);
             PlaceGround ground = await Task.Run(() => PlaceGroundBuilder.Build(atlas, x, y, map), token);
 
             onProgress?.Invoke("Authoring inhabitants, landmarks, items, and plot situation…");
@@ -185,7 +189,7 @@ namespace EchoCradle.Rpg
                 int sx = Mathf.Clamp(Mathf.RoundToInt(point.Value.x / 15f + 4.5f), 0, 9), sy = Mathf.Clamp(Mathf.RoundToInt(point.Value.y / 15f + 4.5f), 0, 9);
                 return GridMap.SquareName(sx, sy) + " in the " + side;
             }
-            return $"{crossing.Line.Name} ({(crossing.Line.IsChannel ? "channel" : "path")}, {crossing.Line.Width:0} m wide) from " +
+            return $"{crossing.Line.Name} ({(crossing.Line.IsChannel ? "channel" : "path")}, {crossing.Line.Width:0} m wide{(crossing.Line.IsChannel || crossing.Line.Surface.Length == 0 ? "" : ", surface " + crossing.Line.Surface)}) from " +
                    At(crossing.Entry, crossing.EntrySide) + " to " + At(crossing.Exit, crossing.ExitSide);
         }
 

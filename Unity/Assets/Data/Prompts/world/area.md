@@ -16,7 +16,7 @@ lines:
 
 Rules:
 - 5 to 9 letters. "height" is metres of the ground, 0 to 60: the lowest places 0 to 5, mountains or high platforms 30 to 60. Neighbouring places differ by 20 m at most.
-- "people yes" only where somebody lives or works, about one place in five. The squares E5, F5, E6 and F6 are "people yes".
+- "people yes" only where somebody lives or works, about one place in five. The squares E5, F5, E6 and F6 are "people yes"; F6, where the story begins, is a built-up place with several buildings and shows the world at its most typical.
 - Lines run through several places. 1 to 4 lines: "channel" lowers the ground (river, canal, lava stream, trench); add "liquid" with a colour only if something flows in it, and "glow 1" if it shines. "path" is a way to walk (road, trail, corridor, runway). A channel follows low places. A path connects the places with people. List the squares a line passes, in order. A line that leaves the area ends at the edge of the map.
 - Everything must fit the world and this area, whatever it is.
 {retry}

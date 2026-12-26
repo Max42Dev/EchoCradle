@@ -468,6 +468,7 @@ namespace EchoCradle.Rpg
             bool first = next.Unvisited;
             if (_wantedPlace != null) _ = WakeStorytellerAsync();
             _wantedPlace = null;
+            _borderMessageUntil = 0f;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             RpgSimulation.EnterPlace(_repo, next.Id, new Vec3Data(position.x, 0f, position.z));
             _groundRegionId = next.Id; // Same height on both sides of the border.
