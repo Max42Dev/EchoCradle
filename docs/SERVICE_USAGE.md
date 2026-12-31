@@ -98,7 +98,7 @@ From `orchestrator/` in a PowerShell terminal:
 
 The service makes its own token and keeps it in `service-5010.token` in the application
 home (`%LOCALAPPDATA%\EchoCradle`), readable by the current user only, until it stops.
-The game uses it with `--orchestrator 127.0.0.1:5010`.
+The game finds it by that file and uses it; `--orchestrator 127.0.0.1:5010` names one port.
 
 The service prints one bootstrap JSON line (port, instance ID, protocol version),
 then logs to stderr. Bootstrap is not a readiness guarantee. There is one uvicorn

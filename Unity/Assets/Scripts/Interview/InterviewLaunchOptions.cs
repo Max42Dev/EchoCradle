@@ -13,8 +13,11 @@ namespace EchoCradle.Interview
         public string PackageRoot { get; }
         public string ConfigPath { get; }
 
-        /// <summary>Port of the running service to use (<c>--orchestrator 127.0.0.1:PORT</c>); null starts an own one.</summary>
+        /// <summary>Port of the running service to use (<c>--orchestrator 127.0.0.1:PORT</c>); null finds a running one or starts an own one.</summary>
         public int? OrchestratorPort { get; }
+
+        /// <summary>The command line describes the service to start, so a running one is not used instead.</summary>
+        public bool StartsOwnService { get; }
 
         public InterviewLaunchOptions(JObject config, string projectRoot, string[] arguments)
         {
@@ -25,6 +28,8 @@ namespace EchoCradle.Interview
             ConfigPath = string.IsNullOrWhiteSpace(path) ? null : Resolve(projectRoot, path);
             string address = Option(arguments, "--orchestrator");
             OrchestratorPort = address == null ? (int?)null : LoopbackPort(address);
+            StartsOwnService = address == null && Array.Exists(arguments, argument =>
+                argument == "--orchestrator-python" || argument == "--orchestrator-root" || argument == "--orchestrator-config");
         }
 
         private static int LoopbackPort(string address)

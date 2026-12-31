@@ -339,13 +339,17 @@ namespace EchoCradle.Rpg
             OwnedOrchestrator owner = null;
             try
             {
-                owner = _launchOptions.OrchestratorPort is int port
-                    ? await OwnedOrchestrator.AttachAsync(port, _appCts.Token)
-                    : await OwnedOrchestrator.StartAsync(
+                if (_launchOptions.OrchestratorPort is int port)
+                    owner = await OwnedOrchestrator.AttachAsync(port, _appCts.Token);
+                else if (!_launchOptions.StartsOwnService)
+                    owner = await OwnedOrchestrator.AttachToRunningAsync(_appCts.Token);
+                if (owner == null)
+                    owner = await OwnedOrchestrator.StartAsync(
                         _launchOptions.Python,
                         _launchOptions.PackageRoot,
                         _appCts.Token,
                         _launchOptions.ConfigPath);
+                Debug.Log(owner.IsOwned ? "ORCHESTRATOR started by the game" : "ORCHESTRATOR already running, the game uses it");
                 if (_appCts.IsCancellationRequested)
                 {
                     await owner.CloseAsync();

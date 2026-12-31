@@ -183,6 +183,36 @@ public sealed class OrchestrationTransportTests
     }
 
     [Test]
+    public async Task AttachToRunning_FindsTheServiceBesideALeftoverTokenFile()
+    {
+        using (new TemporaryHome())
+        using (var service = new FakeService())
+        {
+            var unused = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            unused.Start();
+            int dead = ((IPEndPoint)unused.LocalEndpoint).Port;
+            unused.Stop();
+            File.WriteAllText(OwnedOrchestrator.TokenPath(dead), "old-token");
+            Assert.That(await OwnedOrchestrator.AttachToRunningAsync(), Is.Null, "A leftover file is no running service.");
+
+            File.WriteAllText(OwnedOrchestrator.TokenPath(new Uri(service.Url).Port), "test-token");
+            OwnedOrchestrator game = await OwnedOrchestrator.AttachToRunningAsync();
+            Assert.That(game, Is.Not.Null);
+            Assert.That(game.IsOwned, Is.False);
+            await game.CloseAsync();
+            Assert.That(service.BadAuthorization, Is.False);
+            Assert.That(service.Shutdowns, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task AttachToRunning_NoTokenFile_FindsNothing()
+    {
+        using (new TemporaryHome())
+            Assert.That(await OwnedOrchestrator.AttachToRunningAsync(), Is.Null);
+    }
+
+    [Test]
     public async Task Attach_NoServiceOnThePort_FailsClearly()
     {
         using (new TemporaryHome())
@@ -739,6 +769,13 @@ public sealed class OrchestrationTransportTests
                 while (!_stop.IsCancellationRequested)
                 {
                     var connection = await _listener.AcceptTcpClientAsync();
+                    // Somebody may only look whether anything listens here, like AttachToRunningAsync.
+                    if (await Task.Run(() => connection.Client.Poll(-1, System.Net.Sockets.SelectMode.SelectRead) &&
+                            connection.Client.Available == 0))
+                    {
+                        connection.Dispose();
+                        continue;
+                    }
                     TcpContext context = await TcpContext.ReadAsync(connection, Url);
                     TcpRequest request = context.Request;
                     TcpResponse response = context.Response;

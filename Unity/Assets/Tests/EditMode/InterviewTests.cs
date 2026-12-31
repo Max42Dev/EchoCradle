@@ -17,7 +17,9 @@ public sealed class InterviewTests
     [Test]
     public void LaunchOptions_OrchestratorAddress_SelectsARunningService()
     {
-        Assert.That(Launch("game.exe").OrchestratorPort, Is.Null, "By default the game starts its own service.");
+        Assert.That(Launch("game.exe").OrchestratorPort, Is.Null, "By default the game looks for a running service.");
+        Assert.That(Launch("game.exe").StartsOwnService, Is.False);
+        Assert.That(Launch("game.exe", "--orchestrator-config", "other.json").StartsOwnService, Is.True);
         Assert.That(Launch("game.exe", "--orchestrator", "127.0.0.1:5010").OrchestratorPort, Is.EqualTo(5010));
         Assert.That(Launch("game.exe", "--orchestrator", "localhost:5010", "--text-only").OrchestratorPort, Is.EqualTo(5010));
     }

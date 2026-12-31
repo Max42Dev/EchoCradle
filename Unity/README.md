@@ -108,9 +108,10 @@ stored in this project. This is a development installation, not a standalone
 redistributable: adjust these paths on another machine and obtain appropriate
 model/runtime licences before shipping.
 
-To use a running service instead of starting one, pass `--orchestrator 127.0.0.1:PORT`
-(see the standalone service in `orchestrator/README.md`); the token comes from that
-service's token file. Never place a
+The game uses a standalone service that is already running (see `orchestrator/README.md`)
+and starts its own only when there is none. It finds the service by its token file;
+`--orchestrator 127.0.0.1:PORT` insists on one port. With `--orchestrator-config`, `--orchestrator-python`
+or `--orchestrator-root` the game always starts its own. Never place a
 token in config, arguments or source. Attached clients never shut down the
 service; owned clients request graceful shutdown and contain descendants in a
 Windows kill-on-close Job Object.

@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -18,13 +20,51 @@ namespace EchoCradle.Orchestration
 
         private OwnedOrchestrator() { }
 
-        /// <summary>Where a standalone service on this port keeps its token (orchestrator/service_token.py).</summary>
-        public static string TokenPath(int port)
+        private static string Home()
         {
             string home = Environment.GetEnvironmentVariable("ECHOCRADLE_HOME");
-            if (string.IsNullOrEmpty(home))
-                home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EchoCradle");
-            return Path.Combine(home, "service-" + port + ".token");
+            return string.IsNullOrEmpty(home)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EchoCradle")
+                : home;
+        }
+
+        /// <summary>Where a standalone service on this port keeps its token (orchestrator/service_token.py).</summary>
+        public static string TokenPath(int port) => Path.Combine(Home(), "service-" + port + ".token");
+
+        /// <summary>
+        /// Uses the standalone service that runs on this PC, found by its token file; null when none
+        /// runs. Only one service can own the models, so the game must not start a second one.
+        /// </summary>
+        public static Task<OwnedOrchestrator> AttachToRunningAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.Run(async () =>
+            {
+                string[] files;
+                try { files = Directory.GetFiles(Home(), "service-*.token"); }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { return null; }
+                foreach (string file in files)
+                {
+                    string name = Path.GetFileNameWithoutExtension(file).Substring("service-".Length);
+                    // A service that was killed leaves its file behind: nothing listens there any more.
+                    if (!int.TryParse(name, out int port) || port < 1 || port > 65535 ||
+                        !await ListensAsync(port).ConfigureAwait(false)) continue;
+                    try { return await AttachAsync(port, cancellationToken).ConfigureAwait(false); }
+                    catch (OrchestratorException) { } // Another program on that port, or a service that is ending.
+                }
+                return null;
+            });
+        }
+
+        private static async Task<bool> ListensAsync(int port)
+        {
+            using (var probe = new TcpClient())
+            {
+                Task connect = probe.ConnectAsync(IPAddress.Loopback, port);
+                bool listens = await Task.WhenAny(connect, Task.Delay(500)).ConfigureAwait(false) == connect &&
+                    connect.Status == TaskStatus.RanToCompletion;
+                if (!listens) _ = connect.ContinueWith(late => late.Exception, TaskScheduler.Default); // Observed.
+                return listens;
+            }
         }
 
         /// <summary>
