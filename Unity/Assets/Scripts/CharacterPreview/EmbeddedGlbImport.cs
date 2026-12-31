@@ -8,7 +8,7 @@ using UnityEngine;
 namespace EchoCradle.CharacterPreview
 {
     /// <summary>
-    /// Shared glTFast import for self-contained GLB 2.0 bytes (Built-in Render Pipeline).
+    /// Shared glTFast import for self-contained GLB 2.0 bytes (materials: <see cref="ThingMaterialGenerator"/>).
     /// External file/network resources are refused. Call on Unity's main thread and
     /// do not mutate the bytes until the returned task settles. The caller owns the
     /// returned <see cref="GltfImport"/>: it owns every imported mesh, material and
@@ -37,7 +37,7 @@ namespace EchoCradle.CharacterPreview
         {
             var importer = new GltfImport(
                 downloadProvider: new EmbeddedOnlyDownloadProvider(),
-                materialGenerator: new BuiltInMaterialGenerator());
+                materialGenerator: new ThingMaterialGenerator());
             var settings = new ImportSettings
             {
                 AnimationMethod = AnimationMethod.Legacy,

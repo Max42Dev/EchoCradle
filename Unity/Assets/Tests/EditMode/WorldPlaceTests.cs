@@ -66,6 +66,43 @@ namespace EchoCradle.Tests
         }
 
         [Test]
+        public void Reader_KnowsGrowthLampsWindAndAir()
+        {
+            const string text = "name: A\nsky: #4a86c8 #cfdde4 #fff0d0 | haze 0.2 | wind 0.8 | mist 2 | warm -0.5 | vivid 0.25\n" +
+                "air: ash | #503020 | size 0.02 | amount 0.4 | moves falling | when night | glow 9\n" +
+                "legend:\na | meadow | height 0 | surface grass\nrows:\naaaaaaaaaa\n" +
+                "assets:\noil lamp | object 0.3 x 0.3 x 2 | light #ffcc88 7 | look an iron post\nwillow | object 4 x 4 x 7 | sways 0.6\n" +
+                "surfaces:\ngrass | #405020 | strands 0.3 #608030 | shine 0.1 | grows 0.4 #506030 #a0a050";
+            GridMap map = GridMapReader.Read(text);
+            Assert.That(map.Sky.Wind, Is.EqualTo(0.8f));
+            Assert.That(map.Sky.Mist, Is.EqualTo(1f), "Out of range is repaired.");
+            Assert.That(map.Sky.Warm, Is.EqualTo(-0.5f));
+            Assert.That(map.Sky.Air.What, Is.EqualTo("ash"));
+            Assert.That(map.Sky.Air.Moves, Is.EqualTo("fall"));
+            Assert.That(map.Sky.Air.When, Is.EqualTo("night"));
+            Assert.That(map.Sky.Air.Glow, Is.EqualTo(3f));
+            Assert.That(map.Assets[0].Light, Is.EqualTo("#ffcc88"));
+            Assert.That(map.Assets[0].LightReach, Is.EqualTo(7f));
+            Assert.That(map.Assets[0].Height, Is.EqualTo(2f));
+            Assert.That(map.Assets[1].Sways, Is.EqualTo(0.6f));
+            Assert.That(map.Surfaces[0].Grows, Is.EqualTo(0.4f));
+            Assert.That(map.Surfaces[0].GrowsColor, Is.EqualTo("#506030"));
+            Assert.That(map.Surfaces[0].GrowsTips, Is.EqualTo("#a0a050"));
+            Assert.That(map.Surfaces[0].Layers.Count, Is.EqualTo(1));
+            Assert.That(GridMapReader.Read(text.Replace("air: ash", "air: none")).Sky.Air, Is.Null);
+        }
+
+        [Test]
+        public void SurfaceNone_IsNoMaterial()
+        {
+            GridMap map = GridMapReader.Read("name: A\nsteep: none\nlegend:\na | meadow | height 0 | surface grass\nrows:\naaaaaaaaaa\n" +
+                "lines:\nditch | A1 C3 | channel | surface none\nsurfaces:\ngrass | #405020 | strands 0.3 #608030");
+            GridMapReader.LinkSurfaces(map, null, Array.Empty<MapLine>());
+            Assert.That(map.Surfaces.Select(s => s.Name), Is.EqualTo(new[] { "grass" }));
+            Assert.That(map.Lines[0].Surface, Is.EqualTo("grass"));
+        }
+
+        [Test]
         public void WorldAndAreaMaps_WrittenByTheModel_AreRead()
         {
             GridMap world = GridMapReader.Read(MapText("written_world")), area = GridMapReader.Read(MapText("written_area"));

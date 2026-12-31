@@ -28,7 +28,7 @@ namespace EchoCradle.Rpg
                 string line = raw.Trim().Trim('`', '*').Replace("<", "").Replace(">", "").Replace('_', ' ').Trim();
                 if (line.StartsWith("- ")) line = line.Substring(2).Trim();
                 if (line.Length == 0) continue;
-                Match head = Regex.Match(line, @"^(name|summary|sky|steep|people|brief|legend|rows|lines|assets|surfaces|build)\s*:\s*(.*)$", RegexOptions.IgnoreCase);
+                Match head = Regex.Match(line, @"^(name|summary|sky|steep|people|brief|legend|rows|lines|assets|surfaces|air|build)\s*:\s*(.*)$", RegexOptions.IgnoreCase);
                 if (head.Success)
                 {
                     section = head.Groups[1].Value.ToLowerInvariant();
@@ -50,6 +50,7 @@ namespace EchoCradle.Rpg
                     case "brief": map.Brief = (map.Brief + " " + line).Trim(); break;
                     case "build": steps.Add(line); break;
                     case "surfaces": ReadSurface(map, cells); break;
+                    case "air": ReadAir(map.Sky, cells); break;
                 }
             }
             if (steps.Count > 0) map.Steps.Add(string.Join("\n", steps));
@@ -131,6 +132,12 @@ namespace EchoCradle.Rpg
                         if (value.Contains(" ")) asset.RoofSurface = value.Substring(value.IndexOf(' ') + 1).Trim();
                         break;
                     case "walls": case "wall": asset.WallSurface = value; break;
+                    case "sways": case "sway": asset.Sways = Clamp(Num(value, 0.5f), 0f, 1f); break;
+                    case "light":
+                        Match shine = Hex.Match(value);
+                        asset.Light = shine.Success ? shine.Value : "#ffc070";
+                        asset.LightReach = Clamp(Num(Hex.Replace(value, ""), 6f), 1f, 25f);
+                        break;
                     default: if (size == null && numbers.Count > 1) size = numbers; break; // The word "object" was forgotten.
                 }
             }
@@ -153,6 +160,13 @@ namespace EchoCradle.Rpg
                 if (key == "shine") recipe.Shine = Clamp(Num(value, 0.1f), 0f, 0.95f);
                 else if (key == "metal") recipe.Metal = Clamp(Num(value, 1f), 0f, 1f);
                 else if (key == "glow") recipe.Glow = Clamp(Num(value, 1f), 0f, 3f);
+                else if (key == "grows")
+                {
+                    List<string> colors = Hex.Matches(value).Cast<Match>().Select(m => m.Value).ToList();
+                    recipe.Grows = Clamp(Num(Hex.Replace(value, ""), 0.2f), 0f, 1.5f);
+                    recipe.GrowsColor = colors.Count > 0 ? colors[0] : "";
+                    recipe.GrowsTips = colors.Count > 1 ? colors[1] : "";
+                }
                 else if (cell.StartsWith("#") || key == "base") { if (color.Success) recipe.Base = color.Value; }
                 else if (color.Success)
                 {
@@ -179,7 +193,35 @@ namespace EchoCradle.Rpg
                 (string key, string value) = KeyValue(cell);
                 if (key == "haze") sky.Haze = Clamp(Num(value, 0.3f), 0f, 1f);
                 if (key == "clouds") sky.Clouds = Clamp(Num(value, 0.4f), 0f, 1f);
+                if (key == "wind") sky.Wind = Clamp(Num(value, 0.35f), 0f, 1f);
+                if (key == "mist") sky.Mist = Clamp(Num(value, 0.15f), 0f, 1f);
+                if (key == "warm") sky.Warm = Clamp(Num(value, 0f), -1f, 1f);
+                if (key == "vivid") sky.Vivid = Clamp(Num(value, 0f), -1f, 1f);
+                if (key == "contrast") sky.Contrast = Clamp(Num(value, 0f), -1f, 1f);
             }
+        }
+
+        /// <summary>"fireflies | #d8ff70 | size 0.03 | amount 0.3 | moves swarm | when night | glow 2"</summary>
+        private static void ReadAir(SkyRecipe sky, string[] cells)
+        {
+            if (sky.Air != null || cells[0].Length == 0 || cells[0].StartsWith("none", StringComparison.OrdinalIgnoreCase) ||
+                cells[0].StartsWith("nothing", StringComparison.OrdinalIgnoreCase)) return;
+            var air = new AirRecipe { What = cells[0] };
+            foreach (string cell in cells.Skip(1))
+            {
+                (string key, string value) = KeyValue(cell);
+                Match color = Hex.Match(cell);
+                if (color.Success) air.Color = color.Value;
+                switch (key)
+                {
+                    case "size": air.Size = Clamp(Num(value, 0.03f), 0.004f, 0.3f); break;
+                    case "amount": air.Amount = Clamp(Num(value, 0.3f), 0f, 1f); break;
+                    case "moves": air.Moves = Nearest(value, AirRecipe.Ways, "drift"); break;
+                    case "when": air.When = Nearest(value, new[] { "day", "night", "always" }, "always"); break;
+                    case "glow": air.Glow = Clamp(Num(value, 1f), 0f, 3f); break;
+                }
+            }
+            sky.Air = air;
         }
 
         // ---------------- Repair ----------------
@@ -221,7 +263,7 @@ namespace EchoCradle.Rpg
             var used = new List<SurfaceRecipe>();
             string Link(string name, string fallback)
             {
-                if (string.IsNullOrWhiteSpace(name)) name = fallback;
+                if (string.IsNullOrWhiteSpace(name) || Same(name.Trim(), "none")) name = fallback;
                 SurfaceRecipe found = all.FirstOrDefault(r => Same(r.Name, name)) ?? MostWordsShared(all, name);
                 if (found == null)
                 {

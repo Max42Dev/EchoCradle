@@ -1,6 +1,7 @@
 name: Dock Seven
 summary: A worn landing field on a cold high plain.
-sky: #1d2740 #7d8ea8 #ffe0c0 | haze 0.45 | clouds 0.6
+sky: #1d2740 #7d8ea8 #ffe0c0 | haze 0.45 | clouds 0.6 | wind 0.7 | mist 0.35 | warm -0.25 | vivid -0.1 | contrast 0.2
+air: ice crystals | #dfe8ff | size 0.012 | amount 0.5 | moves fall | when always
 steep: dark basalt
 legend:
 a | landing plate | height 0 | shape flat | surface hull plating
@@ -26,9 +27,9 @@ assets:
 cargo crate | object 0.98 x 0.98 x 1.4
 sharp basalt rock | object 1.3 x 1.3 x 1.8
 small rock | object 0.35 x 0.35 x 0.5
-control tower | building 9 x 9 | floors 7 | roof flat hull plating | walls panel wall
+control tower | building 9 x 9 | floors 7 | roof flat hull plating | walls panel wall | light #a0d0ff 12
 hangar | building 24 x 16 | floors 2 | roof flat hull plating | walls panel wall
-crew quarters dome | building 9 x 9 | floors 1 | roof dome panel wall | walls stained concrete
+crew quarters dome | building 9 x 9 | floors 1 | roof dome panel wall | walls stained concrete | light #ffb868 9
 surfaces:
 hull plating | #5a626b | plates 1.2 #23272c | scratches 0.8 #9aa4ae | stains 1.5 #3e4248 | shine 0.55 | metal 0.7
 stained concrete | #7e7d78 | plates 2.5 #4a4a47 | stains 1.4 #5c5a54 | grains 0.05 #94938d | shine 0.15

@@ -3,9 +3,9 @@ Shader "EchoCradle/PlaceSky"
     // The whole sky, computed: air, stars, suns, moons and planets with phases, clouds. Values come from SkyView.
     Properties
     {
-        _Top ("Top", Color) = (0.3, 0.5, 0.8, 1)
-        _Horizon ("Horizon", Color) = (0.8, 0.85, 0.9, 1)
-        _CloudColor ("Cloud colour", Color) = (0.9, 0.9, 0.9, 1)
+        _Top ("Top", Vector) = (0.3, 0.5, 0.8, 1)
+        _Horizon ("Horizon", Vector) = (0.8, 0.85, 0.9, 1)
+        _CloudColor ("Cloud colour", Vector) = (0.9, 0.9, 0.9, 1)
         _Clouds ("Clouds", Range(0, 1)) = 0.4
         _Day ("Day", Range(0, 1)) = 1
     }
@@ -21,7 +21,7 @@ Shader "EchoCradle/PlaceSky"
             #pragma target 3.5
             #include "UnityCG.cginc"
             #define BODIES 6
-            fixed4 _Top, _Horizon, _CloudColor;
+            float4 _Top, _Horizon, _CloudColor;
             float _Clouds, _Day, _Stars, _BodyCount, _SelfLit;
             float4 _SunDirection, _Dusk, _Band, _StarX, _StarY, _StarZ;
             float4 _BodyDir[BODIES];    // w = radius in radians
@@ -71,7 +71,7 @@ Shader "EchoCradle/PlaceSky"
                 return lerp(float3(1, 0.86, 0.7), float3(0.75, 0.85, 1), tint) * light * exp(-away * away / (seen * seen) * 1.6);
             }
 
-            fixed4 frag(v2f i) : SV_Target
+            half4 frag(v2f i) : SV_Target
             {
                 float3 d = normalize(i.dir);
                 float pixel = max(length(fwidth(d)) * 0.7, 1e-5);
@@ -148,7 +148,8 @@ Shader "EchoCradle/PlaceSky"
                 }
                 // Dark smooth colours would show steps on a screen with 256 shades.
                 c += (hash(i.pos.xy) - 0.5) / 255;
-                return fixed4(c, 1);
+                // All colours above are mixed as they were written; the game computes light in linear colours.
+                return half4(GammaToLinearSpace(max(c, 0)), 1);
             }
             ENDCG
         }

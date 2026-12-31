@@ -56,6 +56,7 @@ namespace EchoCradle.Editor
             PlayerSettings.defaultScreenWidth = 1280;
             PlayerSettings.defaultScreenHeight = 720;
             PlayerSettings.fullScreenMode = FullScreenMode.Windowed;
+            GraphicsSetup.Ensure();
             AssetDatabase.SaveAssets();
         }
     }

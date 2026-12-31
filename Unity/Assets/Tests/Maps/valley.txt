@@ -1,6 +1,7 @@
 name: Miller's Ford
 summary: A quiet river ford with a mill, a tavern and flower meadows.
-sky: #4a86c8 #cfdde4 #fff0d0 | haze 0.25 | clouds 0.45
+sky: #4a86c8 #cfdde4 #fff0d0 | haze 0.25 | clouds 0.45 | wind 0.4 | mist 0.3 | warm 0.15 | vivid 0.2 | contrast 0.1
+air: fireflies | #d8ff70 | size 0.03 | amount 0.3 | moves swarm | when night | glow 2.5
 steep: grey rock
 legend:
 g | flower meadow | height 0 | shape hills | surface meadow grass
@@ -24,16 +25,16 @@ mill stream | H10 I8 J6 | channel | width 3 | depth 1 | liquid clear water #3a6a
 assets:
 red poppy | object 0.28 x 0.28 x 0.4
 grass tuft | object 0.42 x 0.42 x 0.6
-oak tree | object 5.6 x 5.6 x 8 | foot 0.64
-fern | object 0.56 x 0.56 x 0.8
+oak tree | object 5.6 x 5.6 x 8 | foot 0.64 | sways 0.4
+fern | object 0.56 x 0.56 x 0.8 | sways 0.8
 mossy boulder | object 1.1 x 1.1 x 1.6
-miller's tavern | building 10 x 8 | floors 2 | roof gable red roof tiles | walls white plaster
+miller's tavern | building 10 x 8 | floors 2 | roof gable red roof tiles | walls white plaster | light #ffb050 9
 stone cottage | building 7 x 6 | floors 1 | roof gable straw thatch | walls old brick
 village well | object 2 x 2 x 2.5
 surfaces:
-meadow grass | #4c6b2a | strands 0.4 #6d8f3a | stains 2.5 #5a5a2c | grains 0.05 #8aa04a | shine 0.05
-short grass | #567a30 | strands 0.25 #7a9c44 | stains 1.6 #63702f | shine 0.05
-forest floor | #4a3a26 | strands 0.5 #6a5232 | pebbles 0.3 #3a2c1c | stains 1.5 #3c4a24 | shine 0.05
+meadow grass | #4c6b2a | strands 0.4 #6d8f3a | stains 2.5 #5a5a2c | grains 0.05 #8aa04a | shine 0.05 | grows 0.45 #56762c #a8a850
+short grass | #567a30 | strands 0.25 #7a9c44 | stains 1.6 #63702f | shine 0.05 | grows 0.12 #5c8430
+forest floor | #4a3a26 | strands 0.5 #6a5232 | pebbles 0.3 #3a2c1c | stains 1.5 #3c4a24 | shine 0.05 | grows 0.2 #4a6a2c #6a7a3c
 grey rock | #6f6c66 | stains 2.0 #56544e | cracks 1.6 #3a3835 | grains 0.08 #8c8880 | shine 0.15
 pebble shore | #6e6450 | pebbles 0.18 #8c8272 | grains 0.04 #5a523f | shine 0.2
 trodden earth | #7a6242 | stains 1.2 #5e4a30 | pebbles 0.12 #94805f | shine 0.05

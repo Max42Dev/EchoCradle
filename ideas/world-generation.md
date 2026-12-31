@@ -97,6 +97,27 @@ Qwen4 says how big an object is before its model exists; the model is fitted to 
   and saved with the maps; a place only has its own air (noon colours, haze, clouds). Everything stands where the saved game
   time and the seed put it. Moon phases follow from the direction of the sun.
 - **Shadows without flicker**: two lights fade into each other once per game minute; a light only moves while it is dark (`SkyView`).
+- **Renderer**: Universal Render Pipeline, HDR, linear colours, 4x MSAA. `GraphicsSetup` writes the settings, so they
+  are never set by hand. Fixed shaders draw everything; the local AI shapes the look only with data:
+
+| Written by Qwen4 (all optional) | What the program makes of it |
+| --- | --- |
+| `sky:` wind, mist | waves, swaying grass and leaves; fog in the hollows with beams of sunlight (`Mist`) |
+| `sky:` warm, vivid, contrast | colour grading of the picture (`SceneLook`) |
+| `air:` what, colour, size, amount, moves, when, glow | up to 2600 specks around the viewer: fireflies, snow, ash (`AirMotes`) |
+| surface: `grows` height, colours | blades drawn by the graphics card, bent by wind and feet (`PlaceGrowth`) |
+| asset: `sways`, `light` colour and reach | movement in the wind; a lamp, the 12 nearest shine (`LampLights`); lit windows at night |
+| shine, metal, glow of a sand3d material | surface and glow pictures in the GLB (`dust_build.py`) |
+
+- **Always on**: soft corner shadows, bloom, waves with foam, light nets on the ground under water, reflections of what is
+  on the screen, footprints in soft ground (`GroundTracks`).
+- **Feel** (`EchoCradleGameController.Feel.cs`): a jump still works 0.12 s after the edge or before the landing, bodies give way
+  on landings and blows, 0.07 s stop on a hit, the background gets soft while somebody talks with the player.
+- **Tried and left out**: Unity's bounced light (Surface Cache GI) costs 1.1-1.4 ms at 1280x720 on an L4, needs a hidden compile
+  switch and a "Meta" pass in every shader, and was hardly visible outdoors. Loose hair and cloth need extra bones that
+  the rigging does not make.
+- **Pictures without playing**: `WorldPreview.Run` (example maps) and `LookPreview.Run -save <folder> -out <folder>` (a saved world
+  with its models, `-speed` measures).
 
 ## 6. Walking and the background work
 

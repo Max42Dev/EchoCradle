@@ -2,7 +2,9 @@
   "name": "EchoCradle.Runtime",
   "rootNamespace": "EchoCradle",
   "references": [
-    "EchoCradle.CharacterPreview"
+    "EchoCradle.CharacterPreview",
+    "Unity.RenderPipelines.Core.Runtime",
+    "Unity.RenderPipelines.Universal.Runtime"
   ],
   "overrideReferences": true,
   "precompiledReferences": [

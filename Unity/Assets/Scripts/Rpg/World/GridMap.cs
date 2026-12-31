@@ -98,6 +98,16 @@ namespace EchoCradle.Rpg
         public float Haze { get; set; } = 0.3f;
         /// <summary>0 = none, 1 = overcast.</summary>
         public float Clouds { get; set; } = 0.4f;
+        /// <summary>0 = still air, 1 = storm: moves plants, water and clouds.</summary>
+        public float Wind { get; set; } = 0.35f;
+        /// <summary>0 = none, 1 = thick mist that lies in the hollows.</summary>
+        public float Mist { get; set; } = 0.15f;
+        /// <summary>Mood of the picture, -1..1 each: cold or warm, pale or colourful, soft or harsh.</summary>
+        public float Warm { get; set; }
+        public float Vivid { get; set; }
+        public float Contrast { get; set; }
+        /// <summary>null = clear air.</summary>
+        public AirRecipe Air { get; set; }
     }
 
     /// <summary>One pattern on top of a surface's base colour.</summary>
@@ -122,6 +132,29 @@ namespace EchoCradle.Rpg
         public float Shine { get; set; } = 0.1f;
         public float Metal { get; set; }
         /// <summary>0 = none; lava, neon, glowing moss.</summary>
+        public float Glow { get; set; }
+        /// <summary>Metres that something thin grows out of it: grass, reeds, crystals of ice. 0 = nothing.</summary>
+        public float Grows { get; set; }
+        public string GrowsColor { get; set; } = "";
+        /// <summary>Colour of its tips; "" = the same.</summary>
+        public string GrowsTips { get; set; } = "";
+    }
+
+    /// <summary>Small things that float in the air of a place: fireflies, dust, snow, embers.</summary>
+    public sealed class AirRecipe
+    {
+        public static readonly string[] Ways = { "drift", "fall", "rise", "swarm" };
+
+        public string What { get; set; } = "";
+        public string Color { get; set; } = "#ffffff";
+        /// <summary>Metres.</summary>
+        public float Size { get; set; } = 0.03f;
+        /// <summary>0 = none, 1 = the air is full of it.</summary>
+        public float Amount { get; set; } = 0.3f;
+        public string Moves { get; set; } = "drift";
+        /// <summary>day, night or always.</summary>
+        public string When { get; set; } = "always";
+        /// <summary>0 = lit by the sun like dust, 3 = shines by itself.</summary>
         public float Glow { get; set; }
     }
 }

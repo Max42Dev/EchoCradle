@@ -240,6 +240,7 @@ namespace EchoCradle.Rpg
             _mainCamera.layerCullDistances = visible;
             _mainCamera.layerCullSpherical = true;
 
+            SceneLook.Prepare(_mainCamera);
             _sky = new SkyView(transform);
 
             _voiceSource = GetComponent<AudioSource>();
@@ -439,6 +440,7 @@ namespace EchoCradle.Rpg
             if (_phase != GamePhase.Exploring) return;
 
             HandleExplorationMovementAndHotkeys();
+            UpdateFeel();
         }
 
         /// <summary>Automated play-tests frame close-ups; normal play follows the player.</summary>
@@ -527,6 +529,7 @@ namespace EchoCradle.Rpg
                 freeDistance = hit.distance;
             cam.position = _camera.PlaceCamera(freeDistance, dt);
             cam.rotation = _camera.Rotation;
+            FocusOnTalk(cam.position);
         }
 
         /// <summary>The mouse is over the 3D view, not over a HUD panel (only meaningful with a free cursor).</summary>
@@ -611,7 +614,8 @@ namespace EchoCradle.Rpg
                 moved = WalkStep(moveDir, speed);
             }
 
-            if (canAct && Input.GetKeyDown(KeyCode.Space)) TryJump();
+            if (canAct && Input.GetKeyDown(KeyCode.Space)) AskForJump();
+            TryWantedJump();
             UpdateJump(Time.deltaTime);
 
             if (_playerMotion != null)
@@ -644,11 +648,13 @@ namespace EchoCradle.Rpg
         /// <summary>The player's feet are off the ground (mid-jump).</summary>
         public bool PlayerAirborne => _jumpOffset > 0f || _jumpVelocity > 0f;
 
-        /// <summary>Starts a jump (Space) when the player stands on the ground; also used by play-tests.</summary>
+        /// <summary>Starts a jump (Space) when the player stands on the ground or just left it; also used by play-tests.</summary>
         public bool TryJump()
         {
-            if (_playerObject == null || PlayerAirborne || _phase != GamePhase.Exploring) return false;
+            if (_playerObject == null || !CanJump || _phase != GamePhase.Exploring) return false;
             _jumpVelocity = _cameraTuning.JumpSpeed;
+            _jumped = true;
+            _playerSquash.Push(0.6f);
             if (_playerMotion != null) _playerMotion.PlayJump(_cameraTuning.JumpAirSeconds);
             return true;
         }
@@ -656,13 +662,20 @@ namespace EchoCradle.Rpg
         /// <summary>Moves the player along the arc of a jump or fall.</summary>
         private void UpdateJump(float deltaTime)
         {
-            if (_playerObject == null || !PlayerAirborne) return;
+            if (_playerObject == null) return;
+            if (!PlayerAirborne)
+            {
+                _leftGroundAt = Time.time;
+                return;
+            }
             _jumpVelocity -= _cameraTuning.Gravity * deltaTime;
             _jumpOffset += _jumpVelocity * deltaTime;
             if (_jumpOffset <= 0f)
             {
+                float fell = -_jumpVelocity;
                 _jumpOffset = 0f;
                 _jumpVelocity = 0f;
+                OnLanded(fell);
             }
             Vector3 position = _playerObject.transform.position;
             position.y = _groundY + _jumpOffset;
@@ -1373,6 +1386,7 @@ namespace EchoCradle.Rpg
                 case WorldObjectKind.Monster:
                 {
                     SimulationResult res = RpgSimulation.ResolveAttack(_repo, _repo.Campaign.PlayerEntityId, target.EntityId);
+                    if (res.Ok) Strike(target.EntityId, res.Check != null && res.Check.Band != CheckOutcomeBand.Miss);
                     AppendFeed(res.Message);
                     _narratorBanner = res.Message;
                     PlaySfx(_sfxCombat);
@@ -2638,6 +2652,7 @@ namespace EchoCradle.Rpg
         private void OnDisable()
         {
             _speechCts?.Cancel();
+            EndStop();
             StopVoiceCapture();
             if (_cursorCaptured) SetCursorCaptured(false);
         }

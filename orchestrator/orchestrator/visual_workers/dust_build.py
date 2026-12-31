@@ -16,7 +16,8 @@ A job resets the scene, re-imports sand3d (no state carries over between program
 the program as written (``dust_program``), joins every visible part into one mesh and writes
 the scene-mesh contract GLB (``mesh_contract``): Y-up, centred, base at 0, longest side 1,
 at most ``MAX_TRIANGLES`` triangles (collapse-decimated if needed), one embedded PNG whose
-cells hold the parts' material base colours (each triangle samples its material's cell).
+cells hold the parts' material base colours (each triangle samples its material's cell), a
+second one with their roughness and metal, and a third with their light if something shines.
 Errors cross the pipe as exception type names only.
 """
 from __future__ import annotations
@@ -30,6 +31,7 @@ import time
 import traceback
 import zlib
 from pathlib import Path
+from typing import NamedTuple
 
 
 def _options(argv: list[str]) -> dict[str, str]:
@@ -86,18 +88,38 @@ def _srgb(linear: float) -> int:
     return int(round(value * 255))
 
 
-def _colour(material) -> tuple[int, int, int]:
-    """sRGB8 base colour of a material (Principled input, else the viewport colour)."""
+class Look(NamedTuple):
+    """What the game shows of a material: colours in sRGB8, the rest 0-255."""
+
+    colour: tuple[int, int, int] = (200, 200, 200)
+    roughness: int = 217
+    metal: int = 0
+    glow: tuple[int, int, int] = (0, 0, 0)
+
+
+def _byte(value: float) -> int:
+    return int(round(min(max(value, 0.0), 1.0) * 255))
+
+
+def _look(material) -> Look:
+    """The values of a material's Principled node, else its viewport colour."""
     if material is None:
-        return (200, 200, 200)
+        return Look()
     rgba = tuple(material.diffuse_color)
+    node = None
     if material.node_tree is not None:
         node = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        if node is not None:
-            socket = node.inputs.get("Base Color") or node.inputs[0]
-            if not socket.is_linked:
-                rgba = tuple(socket.default_value)
-    return tuple(_srgb(channel) for channel in rgba[:3])
+    if node is None:
+        return Look(tuple(_srgb(channel) for channel in rgba[:3]))
+
+    def value(name: str, fallback):
+        socket = node.inputs.get(name)
+        return fallback if socket is None or socket.is_linked else socket.default_value
+
+    colour = tuple(_srgb(channel) for channel in tuple(value("Base Color", rgba))[:3])
+    strength = min(1.0, float(value("Emission Strength", 0.0)))
+    glow = tuple(_srgb(channel * strength) for channel in tuple(value("Emission Color", rgba))[:3])
+    return Look(colour, _byte(value("Roughness", 0.85)), _byte(value("Metallic", 0.0)), glow)
 
 
 def _parts() -> list:
@@ -106,8 +128,8 @@ def _parts() -> list:
 
 
 def _triangles(depsgraph, objects: list, ratio: float | None) -> tuple:
-    """World positions/normals per corner and a colour per triangle, Z-up millimetres."""
-    positions, normals, colours = [], [], []
+    """World positions/normals per corner and a look per triangle, Z-up millimetres."""
+    positions, normals, looks = [], [], []
     for source in objects:
         evaluated = source.evaluated_get(depsgraph)
         mesh = bpy.data.meshes.new_from_object(evaluated, preserve_all_data_layers=False,
@@ -149,8 +171,8 @@ def _triangles(depsgraph, objects: list, ratio: float | None) -> tuple:
             length = np.linalg.norm(n, axis=1, keepdims=True)
             n = np.where(length > 1e-12, n / np.maximum(length, 1e-12), [0.0, 0.0, 1.0])
             slots = [slot.material for slot in source.material_slots] or [None]
-            palette = [_colour(material) for material in slots]
-            colours.extend(palette[min(int(index), len(palette) - 1)] for index in materials)
+            palette = [_look(material) for material in slots]
+            looks.extend(palette[min(int(index), len(palette) - 1)] for index in materials)
             positions.append(world)
             normals.append(n)
         finally:
@@ -160,7 +182,7 @@ def _triangles(depsgraph, objects: list, ratio: float | None) -> tuple:
                 bpy.data.meshes.remove(mesh)
     if not positions:
         raise mesh_contract.ContractError("The program built no visible geometry")
-    return np.concatenate(positions), np.concatenate(normals), colours
+    return np.concatenate(positions), np.concatenate(normals), looks
 
 
 def _contract(output: Path, provenance: dict) -> dict:
@@ -175,17 +197,20 @@ def _contract(output: Path, provenance: dict) -> dict:
     ratio = None
     if total > mesh_contract.MAX_TRIANGLES:
         ratio = 0.95 * mesh_contract.MAX_TRIANGLES / total
-    corners, normals, colours = _triangles(depsgraph, objects, ratio)
-    unique = sorted(set(colours))
+    corners, normals, looks = _triangles(depsgraph, objects, ratio)
+    unique = sorted(set(looks))
     side = max(1, math.ceil(math.sqrt(len(unique))))
     size = 1 << max(4, math.ceil(math.log2(side * CELL)))
-    pixels = np.full((size, size, 3), 255, np.uint8)
+    pixels, surface, glow = (np.zeros((size, size, 3), np.uint8) for _ in range(3))
     cell_uv = {}
-    for index, colour in enumerate(unique):
+    for index, look in enumerate(unique):
         row, column = divmod(index, side)
-        pixels[row * CELL:(row + 1) * CELL, column * CELL:(column + 1) * CELL] = colour
-        cell_uv[colour] = ((column * CELL + CELL / 2) / size, (row * CELL + CELL / 2) / size)
-    uvs = np.repeat(np.array([cell_uv[c] for c in colours], np.float64), 3, axis=0)
+        cell = np.s_[row * CELL:(row + 1) * CELL, column * CELL:(column + 1) * CELL]
+        pixels[cell] = look.colour
+        surface[cell] = (255, look.roughness, look.metal)
+        glow[cell] = look.glow
+        cell_uv[look] = ((column * CELL + CELL / 2) / size, (row * CELL + CELL / 2) / size)
+    uvs = np.repeat(np.array([cell_uv[look] for look in looks], np.float64), 3, axis=0)
     vertices = mesh_contract.normalize(mesh_contract.to_y_up(corners, "+z"))
     normals = mesh_contract.to_y_up(normals, "+z")
     rows = np.concatenate([vertices, normals, uvs], axis=1).astype(np.float32)
@@ -193,7 +218,8 @@ def _contract(output: Path, provenance: dict) -> dict:
     faces = inverse.reshape(-1, 3)
     summary = mesh_contract.write_glb(
         output, vertices=table[:, :3], faces=faces, uvs=table[:, 6:8], normals=table[:, 3:6],
-        texture_png=_png(pixels), extras=mesh_contract.provenance(**provenance),
+        texture_png=_png(pixels), surface_png=_png(surface),
+        glow_png=_png(glow) if glow.any() else None, extras=mesh_contract.provenance(**provenance),
         name="asset")
     return {"parts": len(objects), "source_triangles": total,
             "triangles": summary["triangles"], "vertices": summary["vertices"],

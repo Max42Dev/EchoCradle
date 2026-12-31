@@ -111,7 +111,7 @@ namespace EchoCradle.Tests
             try
             {
                 Heavens heavens = HeavensReader.Read(Strange);
-                Light[] lights = parent.GetComponentsInChildren<Light>();
+                Light[] lights = parent.GetComponentsInChildren<Light>(true).Where(l => l.type == LightType.Directional).ToArray();
                 Assert.That(lights.Length, Is.EqualTo(2));
                 Assert.That(lights.All(l => l.shadows == LightShadows.Soft));
                 Quaternion[] was = null;

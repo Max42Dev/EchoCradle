@@ -199,9 +199,8 @@ namespace EchoCradle.Rpg
             {
                 renderer.gameObject.layer = layer;
                 if (longest < 1.2f) renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                foreach (Material material in renderer.sharedMaterials)
-                    if (material != null) material.enableInstancing = true;
             }
+            ThingLook.Dress(model, asset, full.y);
             if (longest >= 1.2f)
             {
                 var body = new GameObject("Body") { layer = StructureLayer };
@@ -247,6 +246,8 @@ namespace EchoCradle.Rpg
             _skyBlend = Mathf.Min(1f, _skyBlend + Time.deltaTime / 5f);
             double now = _repo.Campaign.WorldMinutes + _clock.Pending;
             _skyMinutes = now < _skyMinutes ? now : _skyMinutes + (now - _skyMinutes) * (1.0 - Math.Exp(-1.2 * Time.deltaTime));
+            _sky.Eye = _mainCamera.transform.position;
+            _sky.Air = _repo.CurrentRegion?.Map?.Sky?.Air;
             _sky.Show(_repo.Atlas.Heavens, SkyAir.Lerp(_airFrom, _airTo, _skyBlend), _repo.Atlas.Seed, _skyMinutes);
         }
 
@@ -258,6 +259,7 @@ namespace EchoCradle.Rpg
             foreach ((int, int) key in _places.Keys.ToList()) Forget(key);
             _modelTries.Clear();
             _surfaces.Clear();
+            ForgetFeel();
             _skyTo = null;
             _sky?.ShowMenu();
             _wantedPlace = null;
@@ -496,6 +498,7 @@ namespace EchoCradle.Rpg
             RpgSimulation.EnterPlace(_repo, next.Id, new Vec3Data(position.x, 0f, position.z));
             _groundRegionId = next.Id; // Same height on both sides of the border.
             _camera.Shift(shift);
+            _tracks?.Shift(shift);
             _mainCamera.transform.position += shift;
             _selectedTarget = null;
             _activeNpcConversationId = "";

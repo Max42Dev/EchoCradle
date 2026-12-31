@@ -1,6 +1,7 @@
 name: The Singing Dunes
 summary: Violet dunes around glowing pools and crystal ridges.
-sky: #2a1048 #e07a6a #ffc8a0 | haze 0.35 | clouds 0.3
+sky: #2a1048 #e07a6a #ffc8a0 | haze 0.35 | clouds 0.3 | wind 0.25 | mist 0.5 | warm 0.2 | vivid 0.4 | contrast 0.25
+air: glowing spores | #9cffc0 | size 0.025 | amount 0.35 | moves rise | when always | glow 1.5
 steep: violet crystal
 legend:
 s | violet dunes | height 0 | shape dunes | surface violet sand
@@ -21,13 +22,13 @@ cccssssstt
 ccssssstttt
 assets:
 glass thorn | object 0.84 x 0.84 x 1.2
-tall crystal | object 2.1 x 2.1 x 3
+tall crystal | object 2.1 x 2.1 x 3 | light #b070ff 7
 round spore pod | object 1 x 1 x 1.5
 hollow bone hut | building 7 x 7 | floors 1 | roof dome pale bone | walls pale bone
 surfaces:
 violet sand | #7a4a78 | ripples 0.35 #935c88 | grains 0.04 #a878a0 | stains 2.5 #643a6c | shine 0.12
 violet crystal | #4a2a78 | cells 0.8 #7a4ac0 | veins 1.2 #c090ff | shine 0.7 | glow 0.15
-living moss | #1e4a48 | cells 0.25 #2f7a68 | veins 0.9 #7affc0 | shine 0.35 | glow 0.1
+living moss | #1e4a48 | cells 0.25 #2f7a68 | veins 0.9 #7affc0 | shine 0.35 | glow 0.1 | grows 0.3 #2f7a68 #7affc0
 banded stone | #a8644a | ripples 0.8 #7c4438 | cracks 1.4 #4e2a28 | shine 0.1
 pale bone | #d8ccb4 | veins 0.7 #b09c80 | stains 1.5 #c0b094 | shine 0.3
 build:

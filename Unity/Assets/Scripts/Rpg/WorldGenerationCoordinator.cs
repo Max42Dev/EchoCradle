@@ -160,10 +160,11 @@ namespace EchoCradle.Rpg
                 .Set("place.north", Neighbour(repo, x, y + 1)).Set("place.south", Neighbour(repo, x, y - 1))
                 .Set("place.east", Neighbour(repo, x + 1, y)).Set("place.west", Neighbour(repo, x - 1, y))
                 .Set("place.lines", string.Join("; ", atlas.LinesThrough(x, y).Select(DescribeLine)))
-                .Set("place.things", string.Join("; ", things.Select(t => string.Format(CultureInfo.InvariantCulture, "{0} | object {1:0.##} x {2:0.##} x {3:0.##}", t.Name, t.Thing.Width, t.Thing.Depth, t.Thing.Height) + (t.Thing.Foot > 0f ? string.Format(CultureInfo.InvariantCulture, " | foot {0:0.##}", t.Thing.Foot) : ""))))
+                .Set("place.things", string.Join("; ", things.Select(t => string.Format(CultureInfo.InvariantCulture, "{0} | object {1:0.##} x {2:0.##} x {3:0.##}", t.Name, t.Thing.Width, t.Thing.Depth, t.Thing.Height) + (t.Thing.Foot > 0f ? string.Format(CultureInfo.InvariantCulture, " | foot {0:0.##}", t.Thing.Foot) : "") + (t.Thing.Sways > 0f ? string.Format(CultureInfo.InvariantCulture, " | sways {0:0.##}", t.Thing.Sways) : "") +
+                    (t.Thing.Light.Length > 0 ? string.Format(CultureInfo.InvariantCulture, " | light {0} {1:0.#}", t.Thing.Light, t.Thing.LightReach) : ""))))
                 .Set("builder.notes", atlas.BuilderNotes)
                 .Set("place.surfaces", string.Join(", ", surfaces.Select(s => s.Name)))
-                .Set("place.sky", sky == null ? "" : $"{sky.Top} {sky.Horizon} {sky.Sun} | haze {sky.Haze.ToString("0.##", CultureInfo.InvariantCulture)} | clouds {sky.Clouds.ToString("0.##", CultureInfo.InvariantCulture)}")
+                .Set("place.sky", sky == null ? "" : $"{sky.Top} {sky.Horizon} {sky.Sun} | haze {sky.Haze.ToString("0.##", CultureInfo.InvariantCulture)} | clouds {sky.Clouds.ToString("0.##", CultureInfo.InvariantCulture)} | wind {sky.Wind.ToString("0.##", CultureInfo.InvariantCulture)} | mist {sky.Mist.ToString("0.##", CultureInfo.InvariantCulture)}")
                 .Set("world.heavens", atlas.Heavens.Describe())
                 .Set("place.names", string.Join(", ", repo.Regions.Values.Select(r => r.Name).Reverse().Take(20))), seed, token, priority);
             // A way looks the same in every place it runs through.

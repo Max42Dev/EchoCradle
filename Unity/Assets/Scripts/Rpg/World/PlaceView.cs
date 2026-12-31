@@ -24,6 +24,8 @@ namespace EchoCradle.Rpg
         private readonly Texture2D[] _weights = new Texture2D[3];
         private Material _material;
         private Texture2DArray _colors, _details;
+        private PlaceGrowth _growth;
+        private const string Homely = "#ffb45e";
         public bool Built { get; private set; }
 
         public PlaceView(PlaceGround ground, SurfaceLibrary surfaces)
@@ -52,16 +54,25 @@ namespace EchoCradle.Rpg
             foreach (Bridge bridge in Ground.Bridges)
                 Part("Bridge", Own(BuildingBuilder.Deck(bridge)), true, Wall(bridge.Surface));
             while (_surfaces.Get(Glass).Wall == null) yield return null;
-            Material glass = _surfaces.Get(Glass).Wall;
+            var lit = new Dictionary<string, Material> { [""] = _surfaces.Get(Glass).Wall };
             var meshes = new Dictionary<MapAsset, Mesh>();
             foreach (PlacedThing house in Ground.Things.Where(t => t.Asset.IsBuilding))
             {
                 yield return null;
                 if (!meshes.TryGetValue(house.Asset, out Mesh mesh))
                     meshes[house.Asset] = mesh = Own(BuildingBuilder.Build(house.Asset, TerrainNoise.HashText(house.Asset.Name) + seed));
+                // Somebody lives here: light behind the windows at night.
+                string shine = house.Asset.Light.Length > 0 ? house.Asset.Light : Ground.Map.People == true ? Homely : "";
+                if (!lit.TryGetValue(shine, out Material glass))
+                {
+                    lit[shine] = glass = Own(new Material(lit[""]));
+                    glass.SetColor("_NightGlow", SurfaceBaker.ToColor(shine) * 1.3f);
+                }
                 GameObject part = Part(house.Asset.Name, mesh, true, Wall(house.Asset.WallSurface), Wall(house.Asset.RoofSurface), glass);
                 part.transform.localPosition = new Vector3(house.Box.Centre.x, house.Height, house.Box.Centre.y);
                 part.transform.localRotation = Quaternion.Euler(0f, house.Box.Facing, 0f);
+                if (shine.Length > 0)
+                    Lamp.Add(part, new Vector3(0f, 2f, house.Asset.Depth * 0.5f + 1.2f), shine, house.Asset.LightReach > 0f ? house.Asset.LightReach : 6f);
             }
             Built = true;
         }
@@ -83,10 +94,10 @@ namespace EchoCradle.Rpg
             List<SurfaceRecipe> used = paint.Surfaces.Select(name => recipes[name]).ToList();
             foreach (SurfaceRecipe recipe in used)
                 while (_surfaces.Get(recipe).Color == null) yield return null;
-            Texture2DArray colors = Pictures(used.Select(r => _surfaces.Get(r).Color).ToList());
-            Texture2DArray details = Pictures(used.Select(r => _surfaces.Get(r).Detail).ToList());
+            Texture2DArray colors = Pictures(used.Select(r => _surfaces.Get(r).Color).ToList(), false);
+            Texture2DArray details = Pictures(used.Select(r => _surfaces.Get(r).Detail).ToList(), true);
             var info = new Vector4[PlacePaint.Slots];
-            for (int i = 0; i < used.Count; i++) info[i] = new Vector4(_surfaces.Get(used[i]).Natural, _surfaces.Get(used[i]).Glow, 0f, 0f);
+            for (int i = 0; i < used.Count; i++) info[i] = new Vector4(_surfaces.Get(used[i]).Natural, _surfaces.Get(used[i]).Glow, IsSoft(used[i]) ? 1f : 0f, 0f);
             _material.SetTexture("_Colors", colors);
             _material.SetTexture("_Details", details);
             _material.SetVectorArray("_Info", info);
@@ -98,15 +109,26 @@ namespace EchoCradle.Rpg
                 _weights[i].Apply(false);
                 _material.SetTexture("_Weights" + i, _weights[i]);
             }
+            Task<GrowthMap> growing = Task.Run(() => GrowthMap.Of(Ground, paint, used));
+            while (!growing.IsCompleted) yield return null;
+            if (growing.Result.Any || _growth != null)
+            {
+                if (_growth == null) _growth = new PlaceGrowth(Root.transform, Ground);
+                _growth.Show(growing.Result);
+            }
             SurfaceLibrary.Destroy(_colors);
             SurfaceLibrary.Destroy(_details);
             _colors = colors;
             _details = details;
         }
 
-        private static Texture2DArray Pictures(List<Texture2D> pictures)
+        /// <summary>Feet leave prints in it.</summary>
+        private static bool IsSoft(SurfaceRecipe r) =>
+            r.Metal < 0.2f && r.Shine < 0.4f && r.Layers.All(l => l.Pattern != "plates" && l.Pattern != "bricks" && l.Pattern != "cracks" && l.Pattern != "scratches");
+
+        private static Texture2DArray Pictures(List<Texture2D> pictures, bool linear)
         {
-            var array = new Texture2DArray(SurfaceBaker.Size, SurfaceBaker.Size, pictures.Count, TextureFormat.RGBA32, true, true)
+            var array = new Texture2DArray(SurfaceBaker.Size, SurfaceBaker.Size, pictures.Count, TextureFormat.RGBA32, true, linear)
                 { wrapMode = TextureWrapMode.Repeat, anisoLevel = 6 };
             array.Apply(false, true);
             for (int i = 0; i < pictures.Count; i++) Graphics.CopyTexture(pictures[i], 0, array, i);
@@ -152,6 +174,7 @@ namespace EchoCradle.Rpg
         public void Dispose()
         {
             SurfaceLibrary.Destroy(Root);
+            _growth?.Dispose();
             foreach (UnityEngine.Object o in _owned) SurfaceLibrary.Destroy(o);
             SurfaceLibrary.Destroy(_colors);
             SurfaceLibrary.Destroy(_details);

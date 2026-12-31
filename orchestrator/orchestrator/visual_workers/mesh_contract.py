@@ -119,8 +119,12 @@ def _pad(data: bytes, fill: bytes = b"\0") -> bytes:
 
 
 def write_glb(path: Path, *, vertices: Any, faces: Any, uvs: Any, normals: Any,
-              texture_png: bytes, extras: Mapping[str, Any], name: str = "asset") -> dict:
-    """Write a contract GLB (already normalised geometry). Returns a summary."""
+              texture_png: bytes, extras: Mapping[str, Any], name: str = "asset",
+              surface_png: bytes | None = None, glow_png: bytes | None = None) -> dict:
+    """Write a contract GLB (already normalised geometry). Returns a summary.
+
+    ``surface_png`` holds roughness (G) and metal (B), ``glow_png`` the light the thing gives.
+    """
     import numpy as np
 
     v = np.ascontiguousarray(vertices, dtype=np.float32)
@@ -134,11 +138,14 @@ def write_glb(path: Path, *, vertices: Any, faces: Any, uvs: Any, normals: Any,
         raise ContractError(f"Triangle budget exceeded: {len(f)} > {MAX_TRIANGLES}")
     if not (np.isfinite(v).all() and np.isfinite(n).all() and np.isfinite(t).all()):
         raise ContractError("Non-finite vertex data")
-    if not texture_png.startswith(b"\x89PNG\r\n\x1a\n"):
+    pictures = [("BaseColor", texture_png), ("Surface", surface_png), ("Glow", glow_png)]
+    pictures = [(kind, png) for kind, png in pictures if png is not None]
+    if not all(png.startswith(b"\x89PNG\r\n\x1a\n") for _, png in pictures):
         raise ContractError("Texture must be PNG")
     index = f.astype(np.uint16) if len(v) <= 65535 else f
-    blobs = [v.tobytes(), n.tobytes(), t.tobytes(), index.tobytes(), texture_png]
-    targets = [34962, 34962, 34962, 34963, None]
+    blobs = [v.tobytes(), n.tobytes(), t.tobytes(), index.tobytes(),
+             *(png for _, png in pictures)]
+    targets = [34962, 34962, 34962, 34963, *(None for _ in pictures)]
     views, binary = [], b""
     for blob, target in zip(blobs, targets):
         view = {"buffer": 0, "byteOffset": len(binary), "byteLength": len(blob)}
@@ -146,6 +153,15 @@ def write_glb(path: Path, *, vertices: Any, faces: Any, uvs: Any, normals: Any,
             view["target"] = target
         views.append(view)
         binary += _pad(blob)
+    slot = {kind: {"index": number} for number, (kind, _) in enumerate(pictures)}
+    look: dict[str, Any] = {"baseColorTexture": slot["BaseColor"], "metallicFactor": 0.0,
+                            "roughnessFactor": 0.85}
+    if "Surface" in slot:
+        look.update(metallicRoughnessTexture=slot["Surface"], metallicFactor=1.0,
+                    roughnessFactor=1.0)
+    material: dict[str, Any] = {"name": f"M_{name}", "pbrMetallicRoughness": look}
+    if "Glow" in slot:
+        material.update(emissiveTexture=slot["Glow"], emissiveFactor=[1.0, 1.0, 1.0])
     doc = {
         "asset": {"version": "2.0", "generator": "EchoCradle mesh_contract",
                   "extras": dict(extras)},
@@ -154,12 +170,11 @@ def write_glb(path: Path, *, vertices: Any, faces: Any, uvs: Any, normals: Any,
         "meshes": [{"name": name, "primitives": [{
             "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
             "indices": 3, "material": 0, "mode": 4}]}],
-        "materials": [{"name": f"M_{name}", "pbrMetallicRoughness": {
-            "baseColorTexture": {"index": 0}, "metallicFactor": 0.0,
-            "roughnessFactor": 0.85}}],
-        "textures": [{"source": 0, "sampler": 0}],
+        "materials": [material],
+        "textures": [{"source": number, "sampler": 0} for number in range(len(pictures))],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
-        "images": [{"bufferView": 4, "mimeType": "image/png", "name": f"T_{name}_BaseColor"}],
+        "images": [{"bufferView": 4 + number, "mimeType": "image/png", "name": f"T_{name}_{kind}"}
+                   for number, (kind, _) in enumerate(pictures)],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "count": len(v), "type": "VEC3",
              "min": v.min(axis=0).tolist(), "max": v.max(axis=0).tolist()},

@@ -29,8 +29,8 @@ namespace EchoCradle.Rpg
                 _entries[key] = entry = new Entry { Baking = Task.Run(() => SurfaceBaker.Bake(recipe)) };
             if (entry.Color != null || !entry.Baking.IsCompleted) return entry;
             BakedSurface baked = entry.Baking.Result;
-            entry.Color = Picture(recipe.Name, baked.Color);
-            entry.Detail = Picture(recipe.Name + " detail", baked.Detail);
+            entry.Color = Picture(recipe.Name, baked.Color, false);
+            entry.Detail = Picture(recipe.Name + " detail", baked.Detail, true);
             entry.Natural = baked.Natural ? 1f : 0f;
             entry.Glow = baked.Glow;
             entry.Wall = new Material(Shader.Find("EchoCradle/PlaceSurface")) { name = recipe.Name, mainTexture = entry.Color };
@@ -41,9 +41,9 @@ namespace EchoCradle.Rpg
             return entry;
         }
 
-        private static Texture2D Picture(string name, Color32[] pixels)
+        private static Texture2D Picture(string name, Color32[] pixels, bool linear)
         {
-            var texture = new Texture2D(SurfaceBaker.Size, SurfaceBaker.Size, TextureFormat.RGBA32, true, true)
+            var texture = new Texture2D(SurfaceBaker.Size, SurfaceBaker.Size, TextureFormat.RGBA32, true, linear)
                 { name = name, wrapMode = TextureWrapMode.Repeat, anisoLevel = 6 };
             texture.SetPixels32(pixels);
             texture.Apply(true, true);

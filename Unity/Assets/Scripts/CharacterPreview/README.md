@@ -1,4 +1,4 @@
-# Generated GLB import (Built-in Render Pipeline, Unity 6)
+# Generated GLB import (Universal Render Pipeline, Unity 6)
 
 Runtime assembly `EchoCradle.CharacterPreview` (the name predates its current use):
 importing generated, self-contained GLB 2.0 models with glTFast. The game's
@@ -29,8 +29,6 @@ Call everything on Unity's main thread and await the tasks normally.
 - Explicit built-in modules: Animation, ImageConversion, UnityWebRequestTexture
   (for glTFast's embedded PNG/JPEG texture loader).
 
-Resources contains three placeholder materials referencing the exact package
-Built-in shader GUIDs so the shader assets are included in players. They retain
-base variants, **not every possible runtime keyword combination**. Before shipping
-arbitrary normal/alpha/UV-transform material combinations, capture their shader
-variants and include a ShaderVariantCollection per the official setup guide.
+`ThingMaterialGenerator` makes the materials: every model uses the game's own shader
+`EchoCradle/Thing` (`Assets/Scripts/Rpg/World/Resources`), so no glTFast shader has to be
+in the player.

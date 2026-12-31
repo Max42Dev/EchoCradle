@@ -20,6 +20,12 @@ namespace EchoCradle.Rpg
         public string Roof { get; set; } = "gable";
         public string WallSurface { get; set; } = "";
         public string RoofSurface { get; set; } = "";
+        /// <summary>0 = stiff, 1 = moves much in the wind.</summary>
+        public float Sways { get; set; }
+        /// <summary>Colour of the light it gives when it is dark; "" = none.</summary>
+        public string Light { get; set; } = "";
+        /// <summary>Metres this light reaches.</summary>
+        public float LightReach { get; set; }
         /// <summary>How many stand in the finished place; an asset that is not used needs no model.</summary>
         public int Placed { get; set; }
 

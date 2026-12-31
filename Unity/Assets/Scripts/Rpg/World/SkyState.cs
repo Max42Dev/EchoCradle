@@ -7,18 +7,20 @@ namespace EchoCradle.Rpg
     public struct SkyAir
     {
         public Color Top, Horizon, Sun;
-        public float Haze, Clouds;
+        public float Haze, Clouds, Wind, Mist, Warm, Vivid, Contrast;
 
         public static SkyAir Of(SkyRecipe r) => new SkyAir
         {
             Top = SurfaceBaker.ToColor(r.Top), Horizon = SurfaceBaker.ToColor(r.Horizon), Sun = SurfaceBaker.ToColor(r.Sun),
-            Haze = r.Haze, Clouds = r.Clouds
+            Haze = r.Haze, Clouds = r.Clouds, Wind = r.Wind, Mist = r.Mist, Warm = r.Warm, Vivid = r.Vivid, Contrast = r.Contrast
         };
 
         public static SkyAir Lerp(SkyAir a, SkyAir b, float t) => new SkyAir
         {
             Top = Color.Lerp(a.Top, b.Top, t), Horizon = Color.Lerp(a.Horizon, b.Horizon, t), Sun = Color.Lerp(a.Sun, b.Sun, t),
-            Haze = Mathf.Lerp(a.Haze, b.Haze, t), Clouds = Mathf.Lerp(a.Clouds, b.Clouds, t)
+            Haze = Mathf.Lerp(a.Haze, b.Haze, t), Clouds = Mathf.Lerp(a.Clouds, b.Clouds, t),
+            Wind = Mathf.Lerp(a.Wind, b.Wind, t), Mist = Mathf.Lerp(a.Mist, b.Mist, t), Warm = Mathf.Lerp(a.Warm, b.Warm, t),
+            Vivid = Mathf.Lerp(a.Vivid, b.Vivid, t), Contrast = Mathf.Lerp(a.Contrast, b.Contrast, t)
         };
     }
 

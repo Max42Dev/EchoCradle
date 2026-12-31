@@ -505,6 +505,32 @@ def test_writer_rejects_unnormalised_or_over_budget_meshes(tmp_path, monkeypatch
                                 vertices=mesh_contract.normalize(vertices), **common)
 
 
+def test_metal_and_light_of_a_thing_reach_the_material(tmp_path):
+    vertices, faces = tetrahedron()
+    vertices = mesh_contract.normalize(vertices)
+    extras = mesh_contract.provenance(backend="b", pipeline_id=TRIPOSG, model_revision=MODEL,
+                                      source_revision=SOURCE, seed=0, settings={})
+    common = dict(vertices=vertices, faces=faces, uvs=np.zeros((4, 2)), texture_png=png(),
+                  normals=mesh_contract.vertex_normals(vertices, faces), extras=extras)
+
+    def material(name: str, **pictures) -> dict:
+        path = tmp_path / name
+        mesh_contract.write_glb(path, **common, **pictures)
+        data = path.read_bytes()
+        doc = json.loads(data[20:20 + struct.unpack_from("<I", data, 12)[0]])
+        assert len(doc["images"]) == len(doc["textures"]) == 1 + len(pictures)
+        return doc["materials"][0]
+
+    assert "emissiveTexture" not in material("plain.glb")
+    lamp = material("lamp.glb", surface_png=png(), glow_png=png())
+    assert lamp["pbrMetallicRoughness"]["metallicRoughnessTexture"] == {"index": 1}
+    assert lamp["pbrMetallicRoughness"]["metallicFactor"] == 1.0
+    assert lamp["emissiveTexture"] == {"index": 2}
+    assert material("glow.glb", glow_png=png())["emissiveTexture"] == {"index": 1}
+    with pytest.raises(mesh_contract.ContractError, match="PNG"):
+        material("bad.glb", glow_png=b"jpeg")
+
+
 def test_checker_rejects_missing_provenance_and_bad_header(tmp_path):
     contract_glb(tmp_path / "asset.glb")
     data = bytearray((tmp_path / "asset.glb").read_bytes())
