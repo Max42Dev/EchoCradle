@@ -11,7 +11,8 @@ change or restart is needed.
 | `director/beat` + `.tools` | The world reacts to what the player did |
 | `god/command` + `.tools` | God Mode |
 | `world/foundation`, `world/region` + `.schema`, `_retry` | New world, the people and the story of a place |
-| `world/map`, `world/area`, `world/place`, `map_retry` | The maps: world (15 km), area (1.5 km), place (150 m) |
+| `world/map`, `world/area`, `world/place`, `map_retry` | The maps: world (15 km), area (1.5 km), place (150 m) with its assets and the brief Qwen4 writes for itself |
+| `world/build` | Qwen4 builds a place from its assets with commands, step by step |
 | `world/heavens`, `heavens_retry` | The sky of a world: suns, moons, planets, stars and night |
 | `interview/turn` + `.tools`, `questions.json` | The interview before a new game |
 | `storyteller/wake` | Loads the language model back after picture and 3D work |
@@ -57,11 +58,18 @@ Read from the save when used (`Scripts/Rpg/GameStore.cs`).
 `mood`, `inventory`, `relationships`, `nearby`, `region.name`, `region.summary`, `memories.summary`,
 `memories.recent`, `conversation.summary`. For pictures it is the thing shown: `name`, `appearance`.
 
-Some files get extra values from their caller: `input`, `events.new`, `god.world`, `area.*`, `place.*`, `world.heavens`, `retry`,
+Some files get extra values from their caller: `input`, `events.new`, `god.world`, `area.*`, `place.*`, `builder.notes`, `world.heavens`, `retry`,
 `recorded`, `missing`, `question`, `opening`, `text`, `words`.
 
 Memories, events and the player's lines in `# history` start with a mark made by the game, for example
 `Day 3, 14:05, Old Mill`.
+
+## No hints about content
+
+The `world/*` map and building files explain forms, measures, limits and a way of working. They never say what a
+place, an area or a world should contain, how many buildings it has or what stands beside what: that is only
+Qwen4's decision. It writes its own instructions instead: `brief` for one place (it may rewrite it while it builds)
+and `builder.notes`, which it rewrites after every place and gets again for the next one.
 
 ## What is saved
 

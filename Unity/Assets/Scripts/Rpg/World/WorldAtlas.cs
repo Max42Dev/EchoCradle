@@ -32,8 +32,8 @@ namespace EchoCradle.Rpg
         public string Name { get; set; } = "";
         public int X { get; set; }
         public int Y { get; set; }
-        /// <summary>Things: the longest side in metres.</summary>
-        public float Size { get; set; }
+        /// <summary>Things only.</summary>
+        public MapAsset Thing { get; set; }
         /// <summary>Surfaces only.</summary>
         public SurfaceRecipe Surface { get; set; }
     }
@@ -61,11 +61,14 @@ namespace EchoCradle.Rpg
         public List<AssetOrigin> Things { get; set; } = new List<AssetOrigin>();
         public List<AssetOrigin> Surfaces { get; set; } = new List<AssetOrigin>();
 
+        /// <summary>What the language model wrote for itself about building in this world; it rewrites the text after every place.</summary>
+        public string BuilderNotes { get; set; } = "";
+
         /// <summary>Notes everything that is new in a place.</summary>
         public void Remember(int x, int y, GridMap map)
         {
-            foreach (MapScatter thing in map.Legend.SelectMany(l => l.Scatter))
-                if (Things.All(t => !Same(t.Name, thing.Name))) Things.Add(new AssetOrigin { Name = thing.Name, X = x, Y = y, Size = thing.Size });
+            foreach (MapAsset thing in map.Assets)
+                if (!thing.IsBuilding && thing.Placed > 0 && Things.All(t => !Same(t.Name, thing.Name))) Things.Add(new AssetOrigin { Name = thing.Name, X = x, Y = y, Thing = thing });
             foreach (SurfaceRecipe surface in map.Surfaces)
                 if (Surfaces.All(s => !Same(s.Name, surface.Name))) Surfaces.Add(new AssetOrigin { Name = surface.Name, X = x, Y = y, Surface = surface });
         }

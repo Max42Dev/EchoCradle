@@ -94,9 +94,9 @@ namespace EchoCradle.Tests
             var npc = new CharacterRecord { Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith" };
             Assert.That(SceneAppearance.ForCharacter(npc, Campaign()).Prompt, Does.Not.Contain("mira"));
 
-            AppearanceRequest thing = SceneAppearance.ForThing("Reed Clump ", Campaign());
+            AppearanceRequest thing = SceneAppearance.ForThing("Reed Clump ", "", Campaign());
             Assert.That(thing.Kind, Is.EqualTo(AppearanceKind.Object));
-            Assert.That(thing.Key, Is.EqualTo(SceneAppearance.ForThing("reed clump", Campaign()).Key), "One model per name.");
+            Assert.That(thing.Key, Is.EqualTo(SceneAppearance.ForThing("reed clump", "", Campaign()).Key), "One model per name.");
 
             var longProp = new PropRecord { Label = "Obelisk", Description = new string('a', 30) + " " + new string('b', 300) };
             Assert.That(SceneAppearance.ForProp(longProp, Campaign()).Prompt.Length, Is.LessThan(400));
@@ -124,9 +124,10 @@ namespace EchoCradle.Tests
             region.Props.Add(new PropRecord { Id = "prop.a", Label = "Anvil" });
             region.Props.Add(new PropRecord { Id = "prop.b", Label = "Anvil" });
             region.Map = new GridMap();
-            region.Map.Legend.Add(new MapLegend { Scatter = { new MapScatter { Name = "Reed" } } });
-            region.Map.Spots.Add(new MapSpot { Description = "old well" });
-            region.Map.Spots.Add(new MapSpot { Description = "mill", IsBuilding = true }); // Built by code, no model.
+            region.Map.Assets.Add(new MapAsset { Name = "Reed", Placed = 30 });
+            region.Map.Assets.Add(new MapAsset { Name = "old well", Placed = 1 });
+            region.Map.Assets.Add(new MapAsset { Name = "cart" }); // Never placed.
+            region.Map.Assets.Add(new MapAsset { Name = "mill", IsBuilding = true, Placed = 1 }); // Built by code, no model.
             repo.Regions[region.Id] = region;
             repo.Regions["region.02"] = new RegionRecord { Id = "region.02", Props = { new PropRecord { Id = "prop.far", Label = "Far Tower" } } };
             repo.Campaign.CurrentRegionId = region.Id;

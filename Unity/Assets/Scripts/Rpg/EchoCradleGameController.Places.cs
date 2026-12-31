@@ -127,8 +127,15 @@ namespace EchoCradle.Rpg
             _places.Remove(key);
         }
 
+        /// <summary>One model, ready to be copied, and how much each side must grow to have the size the place was built for.</summary>
+        private struct ThingPattern
+        {
+            public GameObject Model;
+            public Vector3 Scale;
+        }
+
         /// <summary>
-        /// Copies of the things the map scatters, each kind from one model. Kinds without a model yet
+        /// Copies of everything that stands in the place, each kind from one model. Kinds without a model yet
         /// are left out; the caller builds again when the models are ready.
         /// </summary>
         private async Task FurnishAsync(ShownPlace place, CancellationToken token)
@@ -136,69 +143,76 @@ namespace EchoCradle.Rpg
             RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, place.Region.Id);
             var root = new GameObject("Things");
             root.transform.SetParent(place.View.Root.transform, false);
-            var patterns = new Dictionary<string, (GameObject pattern, Bounds bounds)>();
-            bool complete = true;
             var holder = new GameObject("Patterns");
             holder.transform.SetParent(root.transform, false);
             holder.SetActive(false);
-
-            (GameObject pattern, Bounds bounds) Pattern(string name, float size)
-            {
-                string id = RegionAppearancePlan.ThingId(name);
-                if (patterns.TryGetValue(id + size, out (GameObject, Bounds) known)) return known;
-                var pattern = new GameObject(name);
-                pattern.transform.SetParent(holder.transform, false);
-                if (!_sceneAssets.TrySpawn(plan, id, pattern.transform, Vector3.one * size, Quaternion.identity, null, out Bounds bounds))
-                {
-                    complete = false;
-                    pattern = null;
-                }
-                else
-                {
-                    int layer = size < 1.2f ? SmallLayer : size < 3f ? MediumLayer : StructureLayer;
-                    foreach (Renderer renderer in pattern.GetComponentsInChildren<Renderer>(true))
-                    {
-                        renderer.gameObject.layer = layer;
-                        if (size < 1.2f) renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                        foreach (Material material in renderer.sharedMaterials)
-                            if (material != null) material.enableInstancing = true;
-                    }
-                    if (size >= 1.2f)
-                    {
-                        // Tall things (trees) block only at their trunk.
-                        var body = new GameObject("Body") { layer = StructureLayer };
-                        body.transform.SetParent(pattern.transform, false);
-                        BoxCollider box = body.AddComponent<BoxCollider>();
-                        bool tall = size > 3f && bounds.size.y > bounds.size.x * 1.2f;
-                        box.center = bounds.center;
-                        box.size = Vector3.Scale(bounds.size, tall ? new Vector3(0.18f, 1f, 0.18f) : new Vector3(0.8f, 0.95f, 0.8f));
-                    }
-                }
-                return patterns[id + size] = (pattern, bounds);
-            }
-
-            void Copy(string name, float size, Vector2 at, float yaw, float scale)
-            {
-                GameObject pattern = Pattern(name, size).pattern;
-                if (pattern == null) return;
-                GameObject copy = Instantiate(pattern, root.transform, false);
-                copy.transform.localPosition = new Vector3(at.x, place.View.Ground.HeightAt(at.x, at.y) - 0.04f * size, at.y);
-                copy.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
-                copy.transform.localScale = Vector3.one * scale;
-            }
-
-            foreach (PlacedSpot spot in place.View.Ground.Spots)
-                if (!spot.Spot.IsBuilding) Copy(spot.Spot.Description, spot.Spot.Width, spot.Position, spot.Yaw, 1f);
+            var patterns = new Dictionary<MapAsset, ThingPattern>();
+            bool complete = true;
             int count = 0;
-            foreach (PlacedScatter thing in place.View.Ground.Scatter)
+            foreach (PlacedThing thing in place.View.Ground.Things)
             {
-                Copy(thing.Kind.Name, thing.Kind.Size, thing.Position, thing.Yaw, thing.Scale);
+                if (thing.Asset.IsBuilding) continue;
+                if (!patterns.TryGetValue(thing.Asset, out ThingPattern pattern))
+                {
+                    patterns[thing.Asset] = pattern = MakePattern(plan, thing.Asset, holder.transform);
+                    complete &= pattern.Model != null;
+                }
+                if (pattern.Model == null) continue;
+                GameObject copy = Instantiate(pattern.Model, root.transform, false);
+                Vector2 at = thing.Box.Centre;
+                // Grown things have their roots in the ground.
+                copy.transform.localPosition = new Vector3(at.x, thing.Height - (thing.Grown ? 0.03f * thing.Asset.Height : 0f), at.y);
+                copy.transform.localRotation = Quaternion.Euler(0f, thing.Box.Facing, 0f) * Quaternion.Euler(0f, 0f, thing.Pitch);
+                copy.transform.localScale = Vector3.Scale(pattern.Scale, new Vector3(thing.Stretch, 1f, 1f)) * thing.Scale;
                 if (++count % 80 == 0) await Awaitable.NextFrameAsync(token);
                 if (place.Gone) return;
             }
             if (place.Things != null) Destroy(place.Things);
             place.Things = root;
             place.ThingsComplete = complete;
+        }
+
+        private ThingPattern MakePattern(RegionAppearancePlan plan, MapAsset asset, Transform holder)
+        {
+            var model = new GameObject(asset.Name);
+            model.transform.SetParent(holder, false);
+            var size = new Vector3(asset.Width, asset.Height, asset.Depth);
+            if (!_sceneAssets.TrySpawn(plan, RegionAppearancePlan.ThingId(asset.Name), model.transform, size, Quaternion.identity, null, out Bounds bounds))
+            {
+                Destroy(model);
+                return default;
+            }
+            // The picture model decides which side is long: a quarter turn when it is the other one.
+            if ((bounds.size.x - bounds.size.z) * (size.x - size.z) < 0f && Mathf.Abs(size.x - size.z) > 0.15f * Mathf.Max(size.x, size.z))
+            {
+                Transform visual = model.transform.GetChild(0);
+                Quaternion turn = Quaternion.Euler(0f, 90f, 0f);
+                visual.localPosition = turn * visual.localPosition;
+                visual.localRotation = turn * visual.localRotation;
+                bounds = SceneAssetFit.RotatedAabb(bounds, turn);
+            }
+            Vector3 full = new Vector3(size.x / bounds.size.x, size.y / bounds.size.y, size.z / bounds.size.z);
+            float even = Mathf.Min(full.x, Mathf.Min(full.y, full.z));
+            float longest = asset.Longest;
+            int layer = longest < 1.2f ? SmallLayer : longest < 3f ? MediumLayer : StructureLayer;
+            foreach (Renderer renderer in model.GetComponentsInChildren<Renderer>(true))
+            {
+                renderer.gameObject.layer = layer;
+                if (longest < 1.2f) renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                foreach (Material material in renderer.sharedMaterials)
+                    if (material != null) material.enableInstancing = true;
+            }
+            if (longest >= 1.2f)
+            {
+                var body = new GameObject("Body") { layer = StructureLayer };
+                body.transform.SetParent(model.transform, false);
+                BoxCollider box = body.AddComponent<BoxCollider>();
+                box.center = bounds.center;
+                box.size = Vector3.Scale(bounds.size, new Vector3(0.95f * asset.FootWidth / asset.Width, 0.95f, 0.95f * asset.FootDepth / asset.Depth));
+            }
+            // A little out of shape is better than a gap; much would look wrong.
+            float Side(float wanted, float most) => Mathf.Min(wanted, even * most);
+            return new ThingPattern { Model = model, Scale = new Vector3(Side(full.x, 1.35f), Side(full.y, 1.6f), Side(full.z, 1.35f)) };
         }
 
         /// <summary>The scene of the current place was built: everything around it follows.</summary>
@@ -317,19 +331,19 @@ namespace EchoCradle.Rpg
             }
             RegionRecord wanted = _wantedPlace == null ? null : repo.RegionAt(_wantedPlace.Value.Item1, _wantedPlace.Value.Item2);
             bool wantedOpen = wanted == null || ModelTries(wanted) >= MaxModelTries || _sceneAssets.IsReady(RegionAppearancePlan.Build(repo, wanted.Id));
-            // 3. Maps: quick, and the land around the player appears early. The language model answers the player first.
-            if (wantedOpen && MayStartBackgroundAuthoring)
+            // 3. The next place, when all written ones have their models. The language model answers the player first.
+            bool waiting = squares.Select(p => repo.RegionAt(p.Item1, p.Item2))
+                .Any(r => r != null && ModelTries(r) < MaxModelTries && !_sceneAssets.IsReady(RegionAppearancePlan.Build(repo, r.Id)));
+            if (wantedOpen && MayStartBackgroundAuthoring && (!waiting || _wantedPlace != null && wanted == null))
                 foreach ((int x, int y) in squares)
                 {
                     if (repo.RegionAt(x, y) != null) continue;
                     var clock = System.Diagnostics.Stopwatch.StartNew();
-                    Work(x, y, "writing its map");
+                    Work(x, y, "inventing and building it");
                     RegionRecord region = await _worldArchitect.AuthorPlaceAsync(repo, x, y, "", null, token, OrchestratorPriority.Background);
                     Debug.Log($"PLACE_WRITTEN at={x},{y} name=\"{region.Name}\" seconds={clock.Elapsed.TotalSeconds:F1}");
                     return true;
                 }
-            else if (wantedOpen && _wantedPlace == null && squares.Any(p => repo.RegionAt(p.Item1, p.Item2) == null))
-                return false; // The maps go on after the talk; slow models must not block them.
             // 4. Models: slow. Wanted places first, then new things right here, then places that only use known things.
             if (wantedOpen && PendingAppearances > 0 && ModelTries(here) < MaxModelTries)
             {

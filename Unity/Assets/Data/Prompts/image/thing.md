@@ -1,5 +1,6 @@
 # text
 {self.name},
+{self.appearance},
 one single {self.name}, centered, plain white background, three-quarter view, natural colours, game asset
 
 # negative

@@ -16,19 +16,8 @@ namespace EchoCradle.Rpg
         public string Surface { get; set; } = "";
         /// <summary>Place map only: the liquid in a basin; empty = dry.</summary>
         public string Liquid { get; set; } = "";
-        public List<MapScatter> Scatter { get; set; } = new List<MapScatter>();
         /// <summary>Area map only: somebody lives or works here.</summary>
         public bool People { get; set; }
-    }
-
-    /// <summary>A small thing that stands around many times.</summary>
-    public sealed class MapScatter
-    {
-        public string Name { get; set; } = "";
-        /// <summary>Metres, the longest side.</summary>
-        public float Size { get; set; } = 1f;
-        /// <summary>1 = many, close together.</summary>
-        public float Amount { get; set; } = 0.35f;
     }
 
     /// <summary>A river, trench, road, ... through the named squares.</summary>
@@ -42,22 +31,6 @@ namespace EchoCradle.Rpg
         public float Depth { get; set; } = 1.5f;
         public string Liquid { get; set; } = "";
         public string Surface { get; set; } = "";
-    }
-
-    /// <summary>One single thing at one square: a building (built by code) or an object (a 3D model).</summary>
-    public sealed class MapSpot
-    {
-        public string Square { get; set; } = "";
-        public string Description { get; set; } = "";
-        public bool IsBuilding { get; set; }
-        /// <summary>Metres: a building's width and depth, an object's longest side.</summary>
-        public float Width { get; set; } = 6f;
-        public float Depth { get; set; } = 6f;
-        public int Floors { get; set; } = 1;
-        /// <summary>flat, gable, dome or none.</summary>
-        public string Roof { get; set; } = "gable";
-        public string WallSurface { get; set; } = "";
-        public string RoofSurface { get; set; } = "";
     }
 
     /// <summary>
@@ -75,7 +48,14 @@ namespace EchoCradle.Rpg
         public List<MapLegend> Legend { get; set; } = new List<MapLegend>();
         public List<string> Rows { get; set; } = new List<string>();
         public List<MapLine> Lines { get; set; } = new List<MapLine>();
-        public List<MapSpot> Spots { get; set; } = new List<MapSpot>();
+        /// <summary>Place map only: what can stand here.</summary>
+        public List<MapAsset> Assets { get; set; } = new List<MapAsset>();
+        /// <summary>Place map only: what the language model told itself to build here.</summary>
+        public string Brief { get; set; } = "";
+        /// <summary>Place map only: the building commands, one text per step; <see cref="PlaceBuilder"/> repeats them.</summary>
+        public List<string> Steps { get; set; } = new List<string>();
+        /// <summary>Place map only: somebody lives or works here. Null = not said.</summary>
+        public bool? People { get; set; }
         public List<SurfaceRecipe> Surfaces { get; set; } = new List<SurfaceRecipe>();
         /// <summary>The surface of steep ground.</summary>
         public string SteepSurface { get; set; } = "";

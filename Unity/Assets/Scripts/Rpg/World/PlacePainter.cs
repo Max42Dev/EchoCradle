@@ -58,10 +58,7 @@ namespace EchoCradle.Rpg
         /// </summary>
         private static string SurfaceAt(PlaceGround ground, float x, float z, uint seed, Func<int, int, GridMap> neighbour)
         {
-            float wx = ground.X * WorldAtlas.PlaceSize + x, wz = ground.Y * WorldAtlas.PlaceSize + z;
-            float px = x + 7f * TerrainNoise.Fractal(wx / 21f, wz / 21f, seed + 21u, 2) + 4f * TerrainNoise.Fractal(wx / 4f, wz / 4f, seed + 41u, 2);
-            float pz = z + 7f * TerrainNoise.Fractal(wx / 21f, wz / 21f, seed + 22u, 2) + 4f * TerrainNoise.Fractal(wx / 4f, wz / 4f, seed + 42u, 2);
-            int sx = Mathf.RoundToInt(px / 15f + 4.5f), sz = Mathf.RoundToInt(pz / 15f + 4.5f);
+            (int sx, int sz) = SquareAt(ground, x, z, seed);
             int dx = sx < 0 ? -1 : sx > 9 ? 1 : 0, dz = sz < 0 ? -1 : sz > 9 ? 1 : 0;
             if (dx != 0 || dz != 0)
             {
@@ -69,6 +66,21 @@ namespace EchoCradle.Rpg
                 if (other != null) return other.At(sx - dx * 10, sz - dz * 10).Surface;
             }
             return ground.Map.At(sx, sz).Surface;
+        }
+
+        private static (int x, int y) SquareAt(PlaceGround ground, float x, float z, uint seed)
+        {
+            float wx = ground.X * WorldAtlas.PlaceSize + x, wz = ground.Y * WorldAtlas.PlaceSize + z;
+            float px = x + 7f * TerrainNoise.Fractal(wx / 21f, wz / 21f, seed + 21u, 2) + 4f * TerrainNoise.Fractal(wx / 4f, wz / 4f, seed + 41u, 2);
+            float pz = z + 7f * TerrainNoise.Fractal(wx / 21f, wz / 21f, seed + 22u, 2) + 4f * TerrainNoise.Fractal(wx / 4f, wz / 4f, seed + 42u, 2);
+            return (Mathf.RoundToInt(px / 15f + 4.5f), Mathf.RoundToInt(pz / 15f + 4.5f));
+        }
+
+        /// <summary>What the ground is at a point, with the same bent borders as in the picture.</summary>
+        public static MapLegend LegendAt(PlaceGround ground, float x, float z)
+        {
+            (int sx, int sz) = SquareAt(ground, x, z, ground.Seed);
+            return ground.Map.At(sx, sz);
         }
 
         /// <summary>-1 when all slots are taken: the place's own first surface shows instead.</summary>

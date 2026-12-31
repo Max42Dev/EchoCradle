@@ -4,24 +4,6 @@ using UnityEngine;
 
 namespace EchoCradle.Rpg
 {
-    /// <summary>A structure with its final position on the ground.</summary>
-    public sealed class PlacedSpot
-    {
-        public MapSpot Spot;
-        public Vector2 Position;
-        /// <summary>Degrees around Y; the front (door) looks to the nearest path.</summary>
-        public float Yaw;
-        public float Height;
-        public float Radius;
-    }
-
-    public struct PlacedScatter
-    {
-        public MapScatter Kind;
-        public Vector2 Position;
-        public float Yaw, Scale;
-    }
-
     public sealed class Bridge
     {
         public readonly List<Vector3> Points = new List<Vector3>();
@@ -31,7 +13,7 @@ namespace EchoCradle.Rpg
 
     /// <summary>
     /// The computed ground of one place: a height every metre, water, bridges, building sites and
-    /// scattered things. Local metres, centre = (0, 0). Computed from the saved maps and the seed
+    /// things. Local metres, centre = (0, 0). Computed from the saved maps and the seed
     /// only, so it is always the same; safe on any thread.
     /// </summary>
     public sealed class PlaceGround
@@ -42,6 +24,8 @@ namespace EchoCradle.Rpg
         public const float NoWater = float.NegativeInfinity;
 
         public int X, Y;
+        /// <summary>Of the world.</summary>
+        public uint Seed;
         public GridMap Map;
         public readonly float[] Heights = new float[Points * Points];
         public readonly float[] Water = new float[Points * Points];
@@ -52,8 +36,12 @@ namespace EchoCradle.Rpg
         public readonly byte[] PathSurfaceAt = new byte[Points * Points];
         public readonly List<string> PathSurfaces = new List<string>();
         public readonly List<Bridge> Bridges = new List<Bridge>();
-        public readonly List<PlacedSpot> Spots = new List<PlacedSpot>();
-        public readonly List<PlacedScatter> Scatter = new List<PlacedScatter>();
+        /// <summary>Everything that stands here, buildings included.</summary>
+        public readonly List<PlacedThing> Things = new List<PlacedThing>();
+        /// <summary>The ways that lead through this place without being built in it.</summary>
+        public readonly List<PlaceWay> Ways = new List<PlaceWay>();
+        /// <summary>Metres to the nearest channel, measured from its bank (negative = inside).</summary>
+        public readonly float[] Bank = new float[Points * Points];
 
         /// <summary>Level, dry and empty.</summary>
         public static readonly PlaceGround Flat = NewFlat();
@@ -65,16 +53,40 @@ namespace EchoCradle.Rpg
             return ground;
         }
 
-        /// <summary>Where life happens: the middle of the buildings, else the middle of the place.</summary>
+        public PlaceGround Copy()
+        {
+            var copy = new PlaceGround { X = X, Y = Y, Seed = Seed, Map = Map };
+            Array.Copy(Heights, copy.Heights, Heights.Length);
+            Array.Copy(Water, copy.Water, Water.Length);
+            Array.Copy(LiquidAt, copy.LiquidAt, LiquidAt.Length);
+            Array.Copy(Path, copy.Path, Path.Length);
+            Array.Copy(PathSurfaceAt, copy.PathSurfaceAt, PathSurfaceAt.Length);
+            Array.Copy(Bank, copy.Bank, Bank.Length);
+            copy.Liquids.AddRange(Liquids);
+            copy.PathSurfaces.AddRange(PathSurfaces);
+            copy.Bridges.AddRange(Bridges);
+            copy.Things.AddRange(Things);
+            copy.Ways.AddRange(Ways);
+            return copy;
+        }
+
+        /// <summary>Where life happens: the middle of the buildings, else of what was placed, else of the place.</summary>
         public Vector2 Heart
         {
             get
             {
-                Vector2 sum = Vector2.zero;
-                int count = 0;
-                foreach (PlacedSpot spot in Spots)
-                    if (spot.Spot.IsBuilding) { sum += spot.Position; count++; }
-                return count == 0 ? Vector2.zero : sum / count;
+                Vector2 built = Vector2.zero, placed = Vector2.zero;
+                int buildings = 0, things = 0;
+                foreach (PlacedThing thing in Things)
+                {
+                    if (thing.Grown) continue;
+                    placed += thing.Box.Centre;
+                    things++;
+                    if (!thing.Asset.IsBuilding) continue;
+                    built += thing.Box.Centre;
+                    buildings++;
+                }
+                return buildings > 0 ? built / buildings : things > 0 ? placed / things : Vector2.zero;
             }
         }
 
@@ -112,11 +124,8 @@ namespace EchoCradle.Rpg
                 if (Mathf.Abs(p.x) > limit || Mathf.Abs(p.y) > limit || !IsDry(p.x, p.y)) continue;
                 if (pass == 0 && Slope(p.x, p.y) > 0.45f) continue;
                 bool free = true;
-                foreach (PlacedSpot spot in Spots)
-                    if ((spot.Position - p).magnitude < spot.Radius + radius) { free = false; break; }
-                if (free)
-                    foreach (PlacedScatter thing in Scatter)
-                        if (thing.Kind.Size > 1.2f && (thing.Position - p).sqrMagnitude < Square(radius + Mathf.Min(1.5f, thing.Kind.Size * 0.3f))) { free = false; break; }
+                foreach (PlacedThing thing in Things) // Nobody minds a flower.
+                    if ((!thing.Grown || thing.Asset.Longest > 1.2f) && thing.Box.Distance(p) < radius) { free = false; break; }
                 if (free && taken != null)
                     foreach (Vector3 t in taken) // x, y = position, z = radius
                         if ((new Vector2(t.x, t.y) - p).magnitude < t.z + radius) { free = false; break; }
@@ -124,8 +133,6 @@ namespace EchoCradle.Rpg
             }
             return wish;
         }
-
-        private static float Square(float v) => v * v;
 
         /// <summary>Metres up per metre.</summary>
         public float Slope(float x, float z)

@@ -55,7 +55,18 @@ namespace EchoCradle.Rpg
             }
         }
 
-        public static Mesh Build(MapSpot spot, uint seed)
+        /// <summary>The front is divided into bays about 3 m wide; the door is in the middle one.</summary>
+        public static int Bays(float length) => Mathf.Max(1, Mathf.RoundToInt(length / 3f));
+        public static int DoorBay(float width) => Bays(width) / 2;
+
+        /// <summary>Metres with the roof.</summary>
+        public static float HeightOf(MapAsset asset)
+        {
+            float walls = asset.Floors * Storey, narrow = Mathf.Min(asset.Width, asset.Depth);
+            return walls + (asset.Roof == "gable" ? (narrow * 0.5f + 0.6f) * 0.85f + 0.2f : asset.Roof == "dome" ? 0.3f + narrow * 0.4f : asset.Roof == "flat" ? 0.9f : 0f);
+        }
+
+        public static Mesh Build(MapAsset spot, uint seed)
         {
             var parts = new Parts();
             float w = spot.Width, d = spot.Depth;
@@ -81,7 +92,7 @@ namespace EchoCradle.Rpg
                 parts.Box(1, c + new Vector3(-0.2f, 0f, -0.2f), c + new Vector3(0.2f, top, 0.2f));
             }
             Roof(parts, spot.Roof, hw, hd, top);
-            var mesh = new Mesh { name = spot.Description, indexFormat = IndexFormat.UInt32, subMeshCount = 3 };
+            var mesh = new Mesh { name = spot.Name, indexFormat = IndexFormat.UInt32, subMeshCount = 3 };
             mesh.SetVertices(parts.Vertices);
             mesh.SetNormals(parts.Normals);
             mesh.SetTangents(parts.Tangents);
@@ -93,9 +104,9 @@ namespace EchoCradle.Rpg
 
         private static void Side(Parts parts, float length, int floors, bool front, float window, uint seed)
         {
-            int bays = Mathf.Max(1, Mathf.RoundToInt(length / 3f));
+            int bays = Bays(length);
             float bay = length / bays, left = -length * 0.5f;
-            int door = front ? bays / 2 : -1;
+            int door = front ? DoorBay(length) : -1;
             for (int f = 0; f < floors; f++)
             for (int b = 0; b < bays; b++)
             {
@@ -143,12 +154,16 @@ namespace EchoCradle.Rpg
                         if (x * s > 0) parts.Quad(1, e, r, r + up, e + up); else parts.Quad(1, e + up, r + up, r, e);
                     }
                 }
-                float wa = a - 0.5f, wb = b - 0.6f, wh = h * wb / b;
+                // The walls go on up to the roof: "edge" is its underside right above them.
+                float wa = a - 0.5f, wb = b - 0.6f, edge = Mathf.Max(top, eave + (top + h - eave) * (b - wb) / b);
                 foreach (int x in new[] { -1, 1 })
+                foreach (int s in new[] { -1, 1 })
                 {
-                    Vector3 l = new Vector3(x * wa, top, -wb), r = new Vector3(x * wa, top, wb), m = new Vector3(x * wa, top + wh, 0f);
-                    parts.Quad(0, l, m, r, r); parts.Quad(0, r, m, l, l);
+                    Vector3 l = new Vector3(x * wa, top, s * wb), up = new Vector3(x * wa, edge, s * wb), m = new Vector3(x * wa, top + h, 0f), c = new Vector3(x * wa, top, 0f);
+                    parts.Quad(0, l, up, m, c); parts.Quad(0, c, m, up, l);
                 }
+                foreach (int s in new[] { -1, 1 })
+                    parts.Box(0, new Vector3(-wa, top, s > 0 ? wb - Wall : -wb), new Vector3(wa, edge, s > 0 ? wb : Wall - wb));
                 parts.Frame = Matrix4x4.identity;
                 return;
             }

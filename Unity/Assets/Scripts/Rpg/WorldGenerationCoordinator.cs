@@ -160,7 +160,8 @@ namespace EchoCradle.Rpg
                 .Set("place.north", Neighbour(repo, x, y + 1)).Set("place.south", Neighbour(repo, x, y - 1))
                 .Set("place.east", Neighbour(repo, x + 1, y)).Set("place.west", Neighbour(repo, x - 1, y))
                 .Set("place.lines", string.Join("; ", atlas.LinesThrough(x, y).Select(DescribeLine)))
-                .Set("place.things", string.Join(", ", things.Select(t => t.Name + " " + t.Size.ToString("0.##", CultureInfo.InvariantCulture))))
+                .Set("place.things", string.Join("; ", things.Select(t => string.Format(CultureInfo.InvariantCulture, "{0} | object {1:0.##} x {2:0.##} x {3:0.##}", t.Name, t.Thing.Width, t.Thing.Depth, t.Thing.Height) + (t.Thing.Foot > 0f ? string.Format(CultureInfo.InvariantCulture, " | foot {0:0.##}", t.Thing.Foot) : ""))))
+                .Set("builder.notes", atlas.BuilderNotes)
                 .Set("place.surfaces", string.Join(", ", surfaces.Select(s => s.Name)))
                 .Set("place.sky", sky == null ? "" : $"{sky.Top} {sky.Horizon} {sky.Sun} | haze {sky.Haze.ToString("0.##", CultureInfo.InvariantCulture)} | clouds {sky.Clouds.ToString("0.##", CultureInfo.InvariantCulture)}")
                 .Set("world.heavens", atlas.Heavens.Describe())
@@ -170,7 +171,18 @@ namespace EchoCradle.Rpg
             lock (repo.SyncRoot)
                 GridMapReader.LinkSurfaces(map, surfaces.Concat(atlas.Surfaces.Where(s => ways.Any(w => w.Surface == s.Name)))
                     .Select(s => s.Surface).Distinct(), ways);
-            PlaceGround ground = await Task.Run(() => PlaceGroundBuilder.Build(atlas, x, y, map), token);
+            foreach (MapAsset asset in map.Assets) // The same name is the same model: it keeps its size and look.
+            {
+                MapAsset made = atlas.Things.Find(t => string.Equals(t.Name, asset.Name, StringComparison.OrdinalIgnoreCase))?.Thing;
+                if (made == null || asset.IsBuilding) continue;
+                (asset.Width, asset.Depth, asset.Height, asset.Foot, asset.Look) = (made.Width, made.Depth, made.Height, made.Foot, made.Look);
+            }
+            PlaceGround land = await Task.Run(() => PlaceGroundBuilder.Land(atlas, x, y, map), token);
+            // A map from the program's own files brings its steps with it.
+            if (_client != null && map.Steps.Count == 0 && map.Assets.Count + map.Brief.Length > 0)
+                atlas.BuilderNotes = await new PlaceBuildingAgent(_client, _prompts).BuildAsync(land,
+                    new GameStore(repo).Values(PromptAudience.Author), atlas.BuilderNotes, onProgress, token, priority);
+            PlaceGround ground = await Task.Run(() => PlaceBuilder.Replay(land), token);
 
             onProgress?.Invoke("Authoring inhabitants, landmarks, items, and plot situation…");
             return await AuthorRegionBundleAsync(repo, x, y, seed, map, ground, square, opening, token, priority);
@@ -202,17 +214,18 @@ namespace EchoCradle.Rpg
         {
             for (int attempt = 1; _client != null && attempt <= 2; attempt++)
             {
+                string answer = "";
                 try
                 {
                     JArray messages = _prompts.Load("world/" + prompt).Render(values.Set("retry", RetryText("world/map_retry", attempt)));
-                    string answer = await _client.PlainTextAsync(messages, 2200, attempt == 1 ? 0.7f : 0.4f, AuthoringDeadlineMs, token,
+                    answer = await _client.PlainTextAsync(messages, 3500, attempt == 1 ? 0.7f : 0.4f, AuthoringDeadlineMs, token,
                         priority, OrchestratorReasoning.Off);
                     return GridMapReader.Read(answer);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (Exception error)
                 {
-                    Debug.LogWarning($"[WorldGenerationCoordinator] Map '{prompt}' attempt {attempt} failed: {error.Message}");
+                    Debug.LogWarning($"[WorldGenerationCoordinator] Map '{prompt}' attempt {attempt} failed: {error.Message}\n{answer}");
                 }
             }
             return FallbackMaps.Read(level, seed);
@@ -426,7 +439,7 @@ namespace EchoCradle.Rpg
             var createdSits = new List<SituationRecord>();
 
             // Only where somebody lives there are people and a story; the wild is just the wild.
-            if (isStart || square.People)
+            if (isStart || (map.People ?? square.People))
             {
                 if (_client == null)
                     PopulateOfflineDeterministicRegion(repo, region, isStart ? opening : square.Description, isStart, createdChars, createdItems, createdSits);
@@ -501,7 +514,7 @@ namespace EchoCradle.Rpg
                     JArray messages = _prompts.Load("world/region").Render(new GameStore(repo).Values(PromptAudience.Author)
                         .Set("area.opening", opening)
                         .Set("place.name", region.Name).Set("place.description", square.Description).Set("place.summary", region.Map.Summary)
-                        .Set("place.buildings", string.Join("; ", region.Map.Spots.Select(s => s.Description)))
+                        .Set("place.buildings", string.Join("; ", region.Map.Assets.Where(a => a.Placed > 0).Select(a => a.Placed + " " + a.Name)))
                         .Set("retry", RetryText("world/region_retry", attempt)));
 
                     return await _client.StructuredJsonAsync(

@@ -39,9 +39,6 @@ namespace EchoCradle.Tests
         private Task<WorldRepository> World(uint seed = 7u) => new WorldGenerationCoordinator(null).BuildCampaignWorldAsync(
             "Ada", "Any World", "Echo", "Walker", "calm", seed, _folder);
 
-        [TestCase("written1")]
-        [TestCase("written2")]
-        [TestCase("written3")]
         [TestCase("valley")]
         [TestCase("spaceport")]
         [TestCase("alien")]
@@ -56,15 +53,14 @@ namespace EchoCradle.Tests
             Assert.That(map.Name, Is.Not.Empty);
             Assert.That(map.Surfaces, Is.Not.Empty);
             foreach (MapLegend legend in map.Legend)
-            {
                 Assert.That(map.Surfaces.Any(s => s.Name == legend.Surface), "surface of " + legend.Description);
-                Assert.That(legend.Scatter.All(s => s.Name.Any(char.IsLetter) && !s.Name.Contains("_")), legend.Description);
-            }
-            foreach (MapSpot spot in map.Spots.Where(s => s.IsBuilding))
-                Assert.That(map.Surfaces.Any(s => s.Name == spot.WallSurface), "walls of " + spot.Description);
+            Assert.That(map.Assets.All(a => a.Name.Any(char.IsLetter) && !a.Name.Contains("_")));
+            foreach (MapAsset asset in map.Assets.Where(a => a.IsBuilding))
+                Assert.That(map.Surfaces.Any(s => s.Name == asset.WallSurface), "walls of " + asset.Name);
 
             var atlas = new WorldAtlas { Seed = 5u };
             PlaceGround ground = PlaceGroundBuilder.Build(atlas, 55, 55, map);
+            Assert.That(ground.Things, Is.Not.Empty);
             Assert.That(ground.Heights.All(h => !float.IsNaN(h) && Mathf.Abs(h) < 500f));
             Assert.That(PlaceGroundBuilder.Build(atlas, 55, 55, map).Heights, Is.EqualTo(ground.Heights), "Same seed, same ground.");
         }
@@ -78,12 +74,17 @@ namespace EchoCradle.Tests
         }
 
         [Test]
-        public void Scatter_HasAnAmount()
+        public void Assets_AreRead_WithTheirSize()
         {
-            GridMap map = GridMapReader.Read("legend:\na | wood | scatter many oak tree 9, few flat stone 1, fern 0.6\nrows:\naaaaaaaaaa");
-            Assert.That(map.Legend[0].Scatter.Select(s => s.Name), Is.EqualTo(new[] { "oak tree", "flat stone", "fern" }));
-            Assert.That(map.Legend[0].Scatter[0].Amount, Is.GreaterThan(map.Legend[0].Scatter[2].Amount));
-            Assert.That(map.Legend[0].Scatter[1].Amount, Is.LessThan(map.Legend[0].Scatter[2].Amount));
+            GridMap map = GridMapReader.Read("brief: a wood,\nnothing else\npeople: no\nlegend:\na | wood\nrows:\naaaaaaaaaa\nassets:\n" +
+                "oak_tree | object 6 x 6 x 9 m | foot 0.8\nflat stone 2 | object 1 x 0.6 x 0.2\nhut | building 6 x 5 | floors 2 | roof dome reed | walls clay\noak tree | object 1 x 1 x 1");
+            Assert.That(map.Brief, Is.EqualTo("a wood, nothing else"));
+            Assert.That(map.People, Is.False);
+            Assert.That(map.Assets.Select(a => a.Name), Is.EqualTo(new[] { "oak tree", "flat stone", "hut" }));
+            Assert.That((map.Assets[0].Width, map.Assets[0].Height, map.Assets[0].FootWidth), Is.EqualTo((6f, 9f, 0.8f)));
+            Assert.That((map.Assets[1].Depth, map.Assets[1].FootDepth), Is.EqualTo((0.6f, 0.6f)));
+            Assert.That(map.Assets[2].IsBuilding && map.Assets[2].Floors == 2 && map.Assets[2].RoofSurface == "reed");
+            Assert.That(map.Assets[2].Height, Is.GreaterThan(6.4f));
         }
 
         [Test]

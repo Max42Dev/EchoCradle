@@ -53,13 +53,15 @@ namespace EchoCradle.Rpg
                 Part("Bridge", Own(BuildingBuilder.Deck(bridge)), true, Wall(bridge.Surface));
             while (_surfaces.Get(Glass).Wall == null) yield return null;
             Material glass = _surfaces.Get(Glass).Wall;
-            foreach (PlacedSpot spot in Ground.Spots.Where(s => s.Spot.IsBuilding))
+            var meshes = new Dictionary<MapAsset, Mesh>();
+            foreach (PlacedThing house in Ground.Things.Where(t => t.Asset.IsBuilding))
             {
                 yield return null;
-                Mesh mesh = Own(BuildingBuilder.Build(spot.Spot, TerrainNoise.HashText(spot.Spot.Description) + seed));
-                GameObject part = Part(spot.Spot.Description, mesh, true, Wall(spot.Spot.WallSurface), Wall(spot.Spot.RoofSurface), glass);
-                part.transform.localPosition = new Vector3(spot.Position.x, spot.Height, spot.Position.y);
-                part.transform.localRotation = Quaternion.Euler(0f, spot.Yaw, 0f);
+                if (!meshes.TryGetValue(house.Asset, out Mesh mesh))
+                    meshes[house.Asset] = mesh = Own(BuildingBuilder.Build(house.Asset, TerrainNoise.HashText(house.Asset.Name) + seed));
+                GameObject part = Part(house.Asset.Name, mesh, true, Wall(house.Asset.WallSurface), Wall(house.Asset.RoofSurface), glass);
+                part.transform.localPosition = new Vector3(house.Box.Centre.x, house.Height, house.Box.Centre.y);
+                part.transform.localRotation = Quaternion.Euler(0f, house.Box.Facing, 0f);
             }
             Built = true;
         }

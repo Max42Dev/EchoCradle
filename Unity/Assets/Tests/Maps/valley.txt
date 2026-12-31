@@ -3,9 +3,9 @@ summary: A quiet river ford with a mill, a tavern and flower meadows.
 sky: #4a86c8 #cfdde4 #fff0d0 | haze 0.25 | clouds 0.45
 steep: grey rock
 legend:
-g | flower meadow | height 0 | shape hills | surface meadow grass | scatter red poppy 0.4, grass tuft 0.6
-w | oak wood | height 3 | shape rough | surface forest floor | scatter oak tree 8, fern 0.8
-r | rocky outcrop | height 9 | shape ridges | surface grey rock | scatter mossy boulder 1.6
+g | flower meadow | height 0 | shape hills | surface meadow grass
+w | oak wood | height 3 | shape rough | surface forest floor
+r | rocky outcrop | height 9 | shape ridges | surface grey rock
 p | pond | height -2 | shape basin | surface pebble shore | liquid still pond water #35564a
 t | village green | height 0 | shape flat | surface short grass
 rows:
@@ -21,10 +21,15 @@ wwggggggwr
 wwwgggwwrr
 lines:
 mill stream | H10 I8 J6 | channel | width 3 | depth 1 | liquid clear water #3a6a6a
-spots:
-F5 | miller's tavern | building 10 x 8 | floors 2 | roof gable red roof tiles | walls white plaster
-H6 | stone cottage | building 7 x 6 | floors 1 | roof gable straw thatch | walls old brick
-G7 | village well | object 2.5
+assets:
+red poppy | object 0.28 x 0.28 x 0.4
+grass tuft | object 0.42 x 0.42 x 0.6
+oak tree | object 5.6 x 5.6 x 8 | foot 0.64
+fern | object 0.56 x 0.56 x 0.8
+mossy boulder | object 1.1 x 1.1 x 1.6
+miller's tavern | building 10 x 8 | floors 2 | roof gable red roof tiles | walls white plaster
+stone cottage | building 7 x 6 | floors 1 | roof gable straw thatch | walls old brick
+village well | object 2 x 2 x 2.5
 surfaces:
 meadow grass | #4c6b2a | strands 0.4 #6d8f3a | stains 2.5 #5a5a2c | grains 0.05 #8aa04a | shine 0.05
 short grass | #567a30 | strands 0.25 #7a9c44 | stains 1.6 #63702f | shine 0.05
@@ -36,3 +41,12 @@ white plaster | #d8d0bc | stains 1.8 #b8ac90 | cracks 2.5 #8e8470 | shine 0.08
 old brick | #8c4a36 | bricks 0.3 #b0a48e | stains 1.2 #6a3a2c | shine 0.1
 red roof tiles | #94452e | bricks 0.4 #4a2418 | stains 1.4 #6e4030 | shine 0.15
 straw thatch | #a8894e | strands 0.35 #c8aa68 | stains 1.2 #7e6436 | shine 0.05
+build:
+put village well | 97.5 52.5 180
+put stone cottage | 112.5 67.5 180
+put miller's tavern | 82.5 82.5 180
+spread red poppy | 25 | g | seed 1
+spread grass tuft | 25 | g | seed 2
+spread oak tree | 25 | w | seed 3
+spread fern | 25 | w | seed 4
+spread mossy boulder | 25 | r | seed 5

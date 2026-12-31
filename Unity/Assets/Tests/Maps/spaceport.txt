@@ -4,9 +4,9 @@ sky: #1d2740 #7d8ea8 #ffe0c0 | haze 0.45 | clouds 0.6
 steep: dark basalt
 legend:
 a | landing plate | height 0 | shape flat | surface hull plating
-b | concrete yard | height 0 | shape flat | surface stained concrete | scatter cargo crate 1.4
-c | basalt ridge | height 8 | shape ridges | surface dark basalt | scatter sharp basalt rock 1.8
-d | dust field | height 1 | shape hills | surface grey dust | scatter small rock 0.5
+b | concrete yard | height 0 | shape flat | surface stained concrete
+c | basalt ridge | height 8 | shape ridges | surface dark basalt
+d | dust field | height 1 | shape hills | surface grey dust
 e | coolant pool | height -2 | shape basin | surface stained concrete | liquid coolant #2fd0c0 glow 0.8
 rows:
 ccccdddccc
@@ -22,10 +22,13 @@ cccddddccc
 lines:
 service trench | C3 C8 | channel | width 3 | depth 2.5 | surface hull plating
 guide lane | E10 E8 I3 | path | width 5 | surface lane paint
-spots:
-D2 | control tower | building 9 x 9 | floors 7 | roof flat hull plating | walls panel wall
-H9 | hangar | building 24 x 16 | floors 2 | roof flat hull plating | walls panel wall
-B5 | crew quarters dome | building 9 x 9 | floors 1 | roof dome panel wall | walls stained concrete
+assets:
+cargo crate | object 0.98 x 0.98 x 1.4
+sharp basalt rock | object 1.3 x 1.3 x 1.8
+small rock | object 0.35 x 0.35 x 0.5
+control tower | building 9 x 9 | floors 7 | roof flat hull plating | walls panel wall
+hangar | building 24 x 16 | floors 2 | roof flat hull plating | walls panel wall
+crew quarters dome | building 9 x 9 | floors 1 | roof dome panel wall | walls stained concrete
 surfaces:
 hull plating | #5a626b | plates 1.2 #23272c | scratches 0.8 #9aa4ae | stains 1.5 #3e4248 | shine 0.55 | metal 0.7
 stained concrete | #7e7d78 | plates 2.5 #4a4a47 | stains 1.4 #5c5a54 | grains 0.05 #94938d | shine 0.15
@@ -33,3 +36,10 @@ dark basalt | #33343a | cracks 1.1 #17181b | stains 1.8 #44464e | shine 0.2
 grey dust | #6d6a68 | grains 0.06 #85817d | stains 2.2 #57545a | shine 0.03
 lane paint | #b08a2a | plates 1.2 #3a3428 | scratches 0.6 #5a5a58 | shine 0.3
 panel wall | #a3abb0 | plates 0.8 #41474d | stains 1.8 #7f8488 | shine 0.45 | metal 0.4
+build:
+put crew quarters dome | 22.5 82.5 180
+put hangar | 112.5 22.5 180
+put control tower | 52.5 127.5 180
+spread cargo crate | 25 | b | seed 1
+spread sharp basalt rock | 25 | c | seed 2
+spread small rock | 25 | d | seed 3

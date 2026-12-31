@@ -6,8 +6,8 @@ using UnityEngine;
 namespace EchoCradle.Rpg
 {
     /// <summary>
-    /// Turns the text map of a place into ground: blended squares, then rivers, roads, building sites
-    /// and scattered things. Near its border a place becomes the plain land of the area map, so
+    /// Turns the text map of a place into ground: blended squares, then rivers and roads, then whatever was
+    /// built (<see cref="PlaceBuilder"/>). Near its border a place becomes the plain land of the area map, so
     /// neighbours always meet, whichever is built first.
     /// </summary>
     public static class PlaceGroundBuilder
@@ -25,14 +25,19 @@ namespace EchoCradle.Rpg
             public MapLine Line;
         }
 
-        public static PlaceGround Build(WorldAtlas atlas, int placeX, int placeY, GridMap map)
+        /// <summary>The finished place: its land and everything that was built on it.</summary>
+        public static PlaceGround Build(WorldAtlas atlas, int placeX, int placeY, GridMap map) =>
+            PlaceBuilder.Replay(Land(atlas, placeX, placeY, map));
+
+        /// <summary>The land with its liquids and the lines of the maps, before anything is built.</summary>
+        public static PlaceGround Land(WorldAtlas atlas, int placeX, int placeY, GridMap map)
         {
-            var ground = new PlaceGround { X = placeX, Y = placeY, Map = map };
+            var ground = new PlaceGround { X = placeX, Y = placeY, Seed = atlas.Seed, Map = map };
             uint seed = TerrainNoise.Hash(placeX, placeY, atlas.Seed);
             float ox = placeX * WorldAtlas.PlaceSize, oz = placeY * WorldAtlas.PlaceSize;
             for (int i = 0; i < ground.Water.Length; i++) ground.Water[i] = PlaceGround.NoWater;
 
-            Land(ground, atlas, ox, oz);
+            Squares(ground, atlas, ox, oz);
 
             List<Curve> channels = new List<Curve>(), paths = new List<Curve>();
             foreach (CrossingLine line in atlas.LinesThrough(placeX, placeY))
@@ -42,19 +47,88 @@ namespace EchoCradle.Rpg
                 Curve curve = LocalCurve(ground, line, seed);
                 if (curve != null) (line.IsChannel ? channels : paths).Add(curve);
             }
-            // Distance to the nearest channel, measured from its bank (negative = inside).
-            var bank = new float[N * N];
+            float[] bank = ground.Bank;
             for (int i = 0; i < bank.Length; i++) bank[i] = 999f;
             foreach (Curve channel in channels) Carve(ground, channel, bank);
             foreach (Curve path in paths) Pave(ground, path, bank);
-            Sites(ground, paths, bank, seed);
-            ScatterThings(ground, seed);
+            foreach (Curve path in paths)
+                ground.Ways.Add(new PlaceWay { Name = path.Line.Name, Surface = path.Line.Surface, Width = path.Width, Points = path.Points.Where(Inside).ToList() });
+            ground.Ways.RemoveAll(w => w.Points.Count == 0);
             return ground;
+        }
+
+        private static bool Inside(Vector2 p) => Mathf.Abs(p.x) <= PlaceGround.Half && Mathf.Abs(p.y) <= PlaceGround.Half;
+
+        /// <summary>Changes the land for what is built on it: areas, ways and level ground under big things.</summary>
+        public static void Shape(PlaceGround ground, List<PlaceArea> areas, List<PlaceWay> ways, List<PlaceBox> sites)
+        {
+            foreach (PlaceArea area in areas) Cover(ground, area);
+            foreach (PlaceWay way in ways)
+                Pave(ground, new Curve { Points = way.Points, Width = way.Width, Line = new MapLine { Name = way.Name, Surface = way.Surface } }, ground.Bank);
+            Level(ground, sites);
+        }
+
+        /// <summary>Paints an area with its surface; later areas and all ways lie on top.</summary>
+        private static void Cover(PlaceGround ground, PlaceArea area)
+        {
+            int surface = PathSurface(ground, area.Surface);
+            (Vector2 low, Vector2 high) = area.Cover();
+            for (int iz = Mathf.Max(0, PointAt(low.y)); iz <= Mathf.Min(N - 1, PointAt(high.y) + 1); iz++)
+            for (int ix = Mathf.Max(0, PointAt(low.x)); ix <= Mathf.Min(N - 1, PointAt(high.x) + 1); ix++)
+            {
+                int i = PlaceGround.Index(ix, iz);
+                if (ground.Water[i] > ground.Heights[i]) continue;
+                float show = 1f - TerrainNoise.Step(-0.5f, 0.6f, area.Distance(new Vector2(ix - PlaceGround.Half - 1, iz - PlaceGround.Half - 1)));
+                Paint(ground, i, show * Inner(i, false), surface);
+            }
+        }
+
+        private static int PointAt(float metres) => Mathf.FloorToInt(metres) + PlaceGround.Half + 1;
+
+        private static int PathSurface(PlaceGround ground, string name)
+        {
+            int surface = ground.PathSurfaces.IndexOf(name);
+            if (surface < 0) { ground.PathSurfaces.Add(name); surface = ground.PathSurfaces.Count - 1; }
+            return surface;
+        }
+
+        private static void Paint(PlaceGround ground, int i, float show, int surface)
+        {
+            if (show < 0.5f && show <= ground.Path[i]) return;
+            ground.Path[i] = show;
+            ground.PathSurfaceAt[i] = (byte)surface;
+        }
+
+        /// <summary>Level ground under every site; between close sites the heights blend.</summary>
+        private static void Level(PlaceGround ground, List<PlaceBox> sites)
+        {
+            const float flat = 1f, reach = 5f;
+            float[] sum = new float[N * N], weight = new float[N * N], most = new float[N * N];
+            foreach (PlaceBox site in sites)
+            {
+                float height = site.Samples().Average(p => ground.HeightAt(p.x, p.y));
+                float r = site.Reach + reach;
+                for (int iz = Mathf.Max(0, PointAt(site.Centre.y - r)); iz <= Mathf.Min(N - 1, PointAt(site.Centre.y + r)); iz++)
+                for (int ix = Mathf.Max(0, PointAt(site.Centre.x - r)); ix <= Mathf.Min(N - 1, PointAt(site.Centre.x + r)); ix++)
+                {
+                    int i = PlaceGround.Index(ix, iz);
+                    float w = 1f - TerrainNoise.Step(flat, reach, site.Distance(new Vector2(ix - PlaceGround.Half - 1, iz - PlaceGround.Half - 1)));
+                    if (w <= 0f || ground.Bank[i] < 0.5f || ground.Water[i] > ground.Heights[i]) continue;
+                    // The nearest site counts by far the most, so its ground is really level.
+                    float strong = w * w * w * w;
+                    strong *= strong;
+                    sum[i] += strong * height;
+                    weight[i] += strong;
+                    most[i] = Mathf.Max(most[i], w);
+                }
+            }
+            for (int i = 0; i < sum.Length; i++)
+                if (weight[i] > 0f) ground.Heights[i] = TerrainNoise.Lerp(ground.Heights[i], sum[i] / weight[i], most[i] * Inner(i, false));
         }
 
         // ---------------- Land ----------------
 
-        private static void Land(PlaceGround ground, WorldAtlas atlas, float ox, float oz)
+        private static void Squares(PlaceGround ground, WorldAtlas atlas, float ox, float oz)
         {
             GridMap map = ground.Map;
             uint seed = atlas.Seed;
@@ -351,8 +425,7 @@ namespace EchoCradle.Rpg
         private static void Pave(PlaceGround ground, Curve path, float[] bank)
         {
             float half = path.Width * 0.5f;
-            int surface = ground.PathSurfaces.IndexOf(path.Line.Surface);
-            if (surface < 0) { ground.PathSurfaces.Add(path.Line.Surface); surface = ground.PathSurfaces.Count - 1; }
+            int surface = PathSurface(ground, path.Line.Surface);
             // The road follows the land, only smoother; it is higher where it must cross water.
             var over = new bool[path.Points.Count];
             var level = new float[path.Points.Count];
@@ -360,7 +433,7 @@ namespace EchoCradle.Rpg
             {
                 Vector2 p = path.Points[c];
                 level[c] = ground.HeightAt(p.x, p.y);
-                over[c] = BankAt(bank, p) < 1.2f;
+                over[c] = BankAt(bank, p) < 1.2f || !ground.IsDry(p.x, p.y);
             }
             for (int c = 0; c < level.Length; c++)
             {
@@ -368,6 +441,8 @@ namespace EchoCradle.Rpg
                 int from = c;
                 while (c < level.Length - 1 && over[c + 1]) c++;
                 int a = Mathf.Max(0, from - 1), b = Mathf.Min(level.Length - 1, c + 1);
+                foreach (int end in new[] { a, b }) // A way that ends in the liquid becomes a pier.
+                    level[end] = Mathf.Max(level[end], ground.WaterAt(path.Points[end].x, path.Points[end].y) + 0.5f);
                 var bridge = new Bridge { Width = path.Width, Surface = path.Line.Surface };
                 for (int k = a; k <= b; k++)
                 {
@@ -384,13 +459,14 @@ namespace EchoCradle.Rpg
                 float inner = Inner(i, path.Crossing);
                 float x = Mathf.Abs(i % N - PlaceGround.Half - 1), z = Mathf.Abs(i / N - PlaceGround.Half - 1);
                 float shape = TerrainNoise.Step(0f, 12f, PlaceGround.Half - Mathf.Max(x, z)); // On the border: exactly the land.
-                if (bank[i] > 0.5f)
+                bool dry = ground.Water[i] <= ground.Heights[i];
+                if (bank[i] > 0.5f && dry)
                 {
                     float keep = TerrainNoise.Step(half, half + 4f, d);
                     ground.Heights[i] = TerrainNoise.Lerp(TerrainNoise.Lerp(level[at], ground.Heights[i], keep), ground.Heights[i], 1f - inner * shape);
                 }
-                float show = (1f - TerrainNoise.Step(half - 0.6f, half + 0.7f, d)) * inner * (bank[i] > -0.5f ? 1f : 0f);
-                if (show > ground.Path[i]) { ground.Path[i] = show; ground.PathSurfaceAt[i] = (byte)surface; }
+                float show = (1f - TerrainNoise.Step(half - 0.6f, half + 0.7f, d)) * inner * (bank[i] > -0.5f && dry ? 1f : 0f);
+                Paint(ground, i, show, surface);
             });
         }
 
@@ -398,113 +474,6 @@ namespace EchoCradle.Rpg
         {
             int ix = Mathf.Clamp(Mathf.RoundToInt(p.x) + PlaceGround.Half + 1, 0, N - 1), iz = Mathf.Clamp(Mathf.RoundToInt(p.y) + PlaceGround.Half + 1, 0, N - 1);
             return bank[PlaceGround.Index(ix, iz)];
-        }
-
-        // ---------------- Sites and scattered things ----------------
-
-        private static void Sites(PlaceGround ground, List<Curve> paths, float[] bank, uint seed)
-        {
-            foreach (MapSpot spot in ground.Map.Spots)
-            {
-                if (!GridMap.TryParseSquare(spot.Square, out int sx, out int sy)) continue;
-                spot.Width = Mathf.Clamp(spot.Width, spot.IsBuilding ? 4f : 0.5f, 36f);
-                spot.Depth = Mathf.Clamp(spot.Depth, spot.IsBuilding ? 4f : 0.5f, 36f);
-                float radius = spot.IsBuilding ? 0.5f * new Vector2(spot.Width, spot.Depth).magnitude : 0.6f * spot.Width;
-                var placed = new PlacedSpot { Spot = spot, Radius = radius + 0.5f };
-                Vector2 wish = PlaceGround.SquareCentre(sx, sy);
-                float limit = PlaceGround.Half - radius - 8f;
-                wish = new Vector2(Mathf.Clamp(wish.x, -limit, limit), Mathf.Clamp(wish.y, -limit, limit));
-                placed.Position = FreeSite(ground, paths, bank, wish, placed.Radius, limit);
-                // The front looks to the nearest path, in quarter turns for buildings.
-                Vector2 look = Vector2.down;
-                float nearest = 60f;
-                foreach (Curve path in paths)
-                foreach (Vector2 p in path.Points)
-                    if ((p - placed.Position).magnitude < nearest) { nearest = (p - placed.Position).magnitude; look = p - placed.Position; }
-                placed.Yaw = Mathf.Atan2(look.x, look.y) * Mathf.Rad2Deg;
-                placed.Height = SiteHeight(ground, placed);
-                Level(ground, placed, bank);
-                ground.Spots.Add(placed);
-            }
-        }
-
-        private static Vector2 FreeSite(PlaceGround ground, List<Curve> paths, float[] bank, Vector2 wish, float radius, float limit)
-        {
-            for (int i = 0; i < 300; i++)
-            {
-                float r = 1.6f * Mathf.Sqrt(i), a = i * 2.39996f;
-                Vector2 p = wish + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * r;
-                if (Mathf.Abs(p.x) > limit || Mathf.Abs(p.y) > limit) continue;
-                bool free = BankAt(bank, p) > radius + 1f && ground.IsDry(p.x, p.y);
-                foreach (PlacedSpot other in ground.Spots) free &= (other.Position - p).magnitude > other.Radius + radius + 1f;
-                foreach (Curve path in paths)
-                {
-                    if (!free) break;
-                    foreach (Vector2 q in path.Points)
-                        if ((q - p).magnitude < radius + path.Width * 0.5f) { free = false; break; }
-                }
-                if (free) return p;
-            }
-            return wish;
-        }
-
-        private static float SiteHeight(PlaceGround ground, PlacedSpot spot)
-        {
-            float sum = 0f, water = PlaceGround.NoWater;
-            for (int i = 0; i < 9; i++)
-            {
-                Vector2 p = spot.Position + new Vector2(i % 3 - 1, i / 3 - 1) * spot.Radius * 0.6f;
-                sum += ground.HeightAt(p.x, p.y) / 9f;
-                water = Mathf.Max(water, ground.WaterAt(p.x, p.y));
-            }
-            return Mathf.Max(sum, water + 0.4f);
-        }
-
-        private static void Level(PlaceGround ground, PlacedSpot spot, float[] bank)
-        {
-            float reach = spot.Radius + 6f;
-            for (int iz = 0; iz < N; iz++)
-            for (int ix = 0; ix < N; ix++)
-            {
-                float d = (new Vector2(ix - PlaceGround.Half - 1, iz - PlaceGround.Half - 1) - spot.Position).magnitude;
-                int i = PlaceGround.Index(ix, iz);
-                if (d > reach || bank[i] < 0.5f) continue;
-                ground.Heights[i] = TerrainNoise.Lerp(spot.Height, ground.Heights[i], TerrainNoise.Step(spot.Radius, reach, d) );
-            }
-        }
-
-        private static void ScatterThings(PlaceGround ground, uint seed)
-        {
-            var kinds = new List<MapScatter>();
-            foreach (MapLegend legend in ground.Map.Legend) kinds.AddRange(legend.Scatter);
-            uint kindSeed = seed;
-            foreach (MapScatter kind in kinds)
-            {
-                kindSeed += 97u;
-                float spacing = 2.4f + kind.Size * 0.8f;
-                int steps = Mathf.FloorToInt((PlaceGround.Half - 1) * 2 / spacing);
-                for (int gz = 0; gz < steps; gz++)
-                for (int gx = 0; gx < steps; gx++)
-                {
-                    float x = (gx + 0.15f + 0.7f * TerrainNoise.Random(gx, gz, kindSeed)) * spacing - PlaceGround.Half + 1f;
-                    float z = (gz + 0.15f + 0.7f * TerrainNoise.Random(gx, gz, kindSeed + 1u)) * spacing - PlaceGround.Half + 1f;
-                    MapLegend here = ground.Map.At(Mathf.RoundToInt(x / 15f + 4.5f), Mathf.RoundToInt(z / 15f + 4.5f));
-                    if (!here.Scatter.Contains(kind)) continue;
-                    // Groups with gaps between them look grown, not planted.
-                    float group = 0.5f + 0.5f * TerrainNoise.Smooth(x / 17f, z / 17f, kindSeed + 2u);
-                    if (TerrainNoise.Random(gx, gz, kindSeed + 3u) > group * 1.05f * kind.Amount) continue;
-                    if (!ground.IsDry(x, z) || ground.Slope(x, z) > (kind.Size > 2f ? 0.7f : 1.2f)) continue;
-                    if (ground.Path[PlaceGround.Index(Mathf.RoundToInt(x) + PlaceGround.Half + 1, Mathf.RoundToInt(z) + PlaceGround.Half + 1)] > 0.1f) continue;
-                    bool free = true;
-                    foreach (PlacedSpot spot in ground.Spots) free &= (spot.Position - new Vector2(x, z)).magnitude > spot.Radius + kind.Size * 0.4f;
-                    if (!free) continue;
-                    ground.Scatter.Add(new PlacedScatter
-                    {
-                        Kind = kind, Position = new Vector2(x, z), Yaw = 360f * TerrainNoise.Random(gx, gz, kindSeed + 4u),
-                        Scale = 0.65f + 0.7f * TerrainNoise.Random(gx, gz, kindSeed + 5u)
-                    });
-                }
-            }
         }
     }
 }

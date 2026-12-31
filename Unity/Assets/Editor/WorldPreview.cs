@@ -49,7 +49,7 @@ namespace EchoCradle.Editor
                 IEnumerator build = view.Build(atlas.Seed, (px, py) => maps.TryGetValue((px, py), out GridMap m) ? m : null);
                 while (build.MoveNext()) System.Threading.Thread.Sleep(1);
                 Debug.Log($"[preview] {file}: ground {groundMs} ms, all {clock.ElapsedMilliseconds} ms, heights {ground.Heights.Min():0.0}..{ground.Heights.Max():0.0}, " +
-                          $"{ground.Scatter.Count} scattered, {ground.Bridges.Count} bridges, {ground.Liquids.Count} liquids");
+                          $"{ground.Things.Count} things, {ground.Bridges.Count} bridges, {ground.Liquids.Count} liquids");
                 Scatter(view);
                 Heavens heavens = HeavensReader.Read(File.ReadAllText("Assets/Tests/Maps/sky-" + file + ".txt"));
                 SkyAir air = SkyAir.Of(map.Sky);
@@ -155,12 +155,12 @@ namespace EchoCradle.Editor
         /// <summary>Plain stand-ins where the game puts generated models.</summary>
         private static void Scatter(PlaceView view)
         {
-            foreach (PlacedScatter s in view.Ground.Scatter)
+            foreach (PlacedThing s in view.Ground.Things.Where(t => !t.Asset.IsBuilding))
             {
-                GameObject o = GameObject.CreatePrimitive(s.Kind.Size > 3f ? PrimitiveType.Capsule : PrimitiveType.Sphere);
-                float size = s.Kind.Size * s.Scale;
-                o.transform.localScale = new Vector3(size * 0.5f, s.Kind.Size > 3f ? size * 0.5f : size, size * 0.5f);
-                o.transform.position = new Vector3(s.Position.x, view.Ground.HeightAt(s.Position.x, s.Position.y) + size * 0.3f, s.Position.y);
+                GameObject o = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                o.transform.localScale = new Vector3(s.Asset.Width * s.Stretch, s.Asset.Height, s.Asset.Depth) * s.Scale;
+                o.transform.position = new Vector3(s.Box.Centre.x, s.Height + s.Asset.Height * s.Scale * 0.5f, s.Box.Centre.y);
+                o.transform.rotation = Quaternion.Euler(0f, s.Box.Facing, s.Pitch);
             }
         }
 

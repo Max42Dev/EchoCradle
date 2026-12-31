@@ -1,8 +1,9 @@
 # World generation: nested maps, landscape and structures
 
 **Summary:** Qwen4 draws nested 10 x 10 maps (world, area, place) as plain text. Seeded code turns them
-into ground, water, ways, bridges, buildings, surfaces and sky. Dust makes the things that stand
-around. Nothing in it knows a setting: a river valley, a spaceport and an alien planet use the same code.
+into ground, water, surfaces and sky. Qwen4 then builds every place itself: it writes a brief, gives the
+positions of ways, buildings and things as commands, looks at a map from above and corrects. Dust makes
+the things. Nothing in it knows a setting: a river valley, a spaceport and an alien planet use the same code.
 
 **Status:** in the game (`Unity/Assets/Scripts/Rpg/World/`, `EchoCradleGameController.Places.cs`).
 
@@ -19,13 +20,20 @@ around. Nothing in it knows a setting: a river valley, a spaceport and an alien 
 - Where two surfaces meet at a border, they mix in an irregular strip about 10 m wide, painted once
   both places exist. Only the painting changes, not the ground's shape.
 
+**Decided by the owner (2026-12-31):**
+
+- An agent gives the positions; the program only checks and never moves a deliberate thing.
+- Everything about the content comes from Qwen4: whether a place is empty land, a way or a village, what stands
+  there and where. No hints in the prompts. General help is fine, and Qwen4 refines its own instructions.
+- The place of the player is built completely, the neighbours in the background.
+
 ## 1. Who makes what
 
 | Who | Creates |
 | --- | --- |
-| **Qwen4** | The maps: names, descriptions, heights, lines, buildings, surface recipes, sky colours. Then people and story |
-| **Our code** (seeded) | Heights, rivers, ways, bridges, building shapes, surface textures, sky, positions, collision, repair of bad maps |
-| **Dust** | Everything a map scatters (plants, rocks, crates) and single objects (well, statue) |
+| **Qwen4** | The maps: names, descriptions, heights, lines, surface recipes, sky colours, the list of assets with sizes. Its own brief for the place. Then the position of everything, step by step. Then people and story |
+| **Our code** (seeded) | Heights, rivers, ways, bridges, building shapes, surface textures, sky, checking of positions, wild growth, collision, repair of bad maps |
+| **Dust** | Every object of a place that is not a building |
 | **TripoSG** | Creatures and people, as before |
 
 ## 2. The three maps
@@ -54,12 +62,29 @@ One height per metre, computed off the main thread, the same for the same maps a
    exists yet, and borders always fit.
 3. Lines: `channel` lowers the ground, `path` smooths it. Rivers and ways of the area map cross places
    at points fixed by the area map. Where a way crosses a channel there is a bridge.
-4. Level the building sites, fill basins and channels with liquid, scatter things, never on ways, in
-   liquid or inside buildings.
+4. Fill basins and channels with liquid.
+5. What was built on it (section 4): paint areas and ways, level the ground under big things.
 
 Not possible with one height per point: caves, overhangs, floating islands.
 
-## 4. Look
+## 4. Building a place
+
+`PlaceBuildingAgent` runs the talk, `PlacePlan` reads the commands, `PlaceBuilder` carries them out,
+`PlaceCheck` names the problems, `PlaceTopView` draws the map.
+
+1. With the map (`world/place`) Qwen4 writes a **brief**: instructions to itself for this one place.
+2. It answers with commands (`world/build`), one step per answer: `way`, `area`, `put`, `row`, `fill`, `spread`,
+   `move`, `remove`. Positions are metres in the place, or metres along a side of another thing ("hall 1 front").
+3. The program answers: what was done, every problem (overlaps, on a way, in liquid, on a slope, floating, a door
+   that is blocked or cannot be reached) and a picture from above. Nothing is moved; only `spread` finds its own positions.
+   A thing that exists once needs no number, and a rectangle for `spread` may lie inside an area.
+4. Qwen4 corrects, may rewrite its brief, and says `done` when it is satisfied, at most 12 steps.
+5. With `done` it rewrites its **notes** about building in this world. The next place gets them.
+
+The commands are saved with the map and repeated when the place is loaded: same commands, same place.
+Qwen4 says how big an object is before its model exists; the model is fitted to that size later.
+
+## 5. Look
 
 - **Surfaces** are recipes from Qwen4: a base colour and 2-3 patterns (grains, pebbles, cracks, plates,
   bricks, strands, ripples, stains, scratches, cells, veins), each with size and colour. `SurfaceBaker`
@@ -73,12 +98,12 @@ Not possible with one height per point: caves, overhangs, floating islands.
   time and the seed put it. Moon phases follow from the direction of the sun.
 - **Shadows without flicker**: two lights fade into each other once per game minute; a light only moves while it is dark (`SkyView`).
 
-## 5. Walking and the background work
+## 6. Walking and the background work
 
 - The current place lies at the Unity origin. Crossing a border moves everything by 150 m in one
   frame; the player does not notice.
-- One background loop serves the 8 squares. First all maps (about 20 s each), so the land appears early;
-  then the models, places that only reuse known things first. It writes nothing while the player talks.
+- One background loop serves the 8 squares, the nearest first: invent and build it, then make its models, then the
+  next one. It writes nothing while the player talks.
 - Qwen4 stays loaded and gives graphics memory back step by step while models are made. If that is not
   enough, background models wait. When the player pushes against a closed border, that square comes first.
 - A square opens when all of that is done. If its models fail twice, it opens without them.
@@ -89,16 +114,16 @@ Not possible with one height per point: caves, overhangs, floating islands.
 A new place is offered those that are close (chance falls with distance, zero far away) and Qwen4
 takes what fits. A thing keeps its first square when it is used again, so nothing spreads endlessly.
 
-## 6. LayerProcGen: tried and dropped
+## 7. LayerProcGen: tried and dropped
 
 It orders the work of generators whose pieces need their neighbours' results. Version 0.5.0 does not
 compile in Unity 6000.6, and our places do not need their neighbours (section 3, point 2), so a
 simple background loop does the same job.
 
-## 7. Open
+## 8. Open
 
 - Compare recipe surfaces with pictures from the picture model; keep only the better method.
-- Settlements are single buildings beside ways; there are no street networks yet.
+- A place with many different new objects takes long, because every model does.
 - Nothing of the far land is visible.
 
 ## Sources

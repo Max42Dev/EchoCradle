@@ -68,10 +68,10 @@ namespace EchoCradle.Rpg
         /// Something the map of a place names: a plant, a rock, a well.
         /// Its picture is made without the world's style: a strong style turns every sack into its emblem.
         /// </summary>
-        public static AppearanceRequest ForThing(string name, CampaignData campaign)
+        public static AppearanceRequest ForThing(string name, string look, CampaignData campaign)
         {
             string label = Clip((name ?? "").Trim().ToLowerInvariant(), MaxNameChars);
-            return Create("image/thing", string.IsNullOrWhiteSpace(label) ? "object" : label, "", AppearanceKind.Object, campaign, name);
+            return Create("image/thing", string.IsNullOrWhiteSpace(label) ? "object" : label, Clip((look ?? "").Trim().ToLowerInvariant(), MaxDetailChars), AppearanceKind.Object, campaign, name);
         }
 
         public static AppearanceRequest ForCharacter(CharacterRecord character, CampaignData campaign)

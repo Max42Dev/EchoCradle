@@ -3,8 +3,8 @@ summary: Open ground under a wide sky.
 sky: #4a7fb8 #c4d2da #fff2dc | haze 0.3 | clouds 0.4
 steep: bare rock
 legend:
-o | open ground | height 0 | shape hills | surface low growth | scatter some small plant 0.5
-r | rocky rise | height 6 | shape rough | surface bare rock | scatter few boulder 1.6
+o | open ground | height 0 | shape hills | surface low growth
+r | rocky rise | height 6 | shape rough | surface bare rock
 f | level ground | height 0 | shape flat | surface packed earth
 p | pool | height -2 | shape basin | surface gravel | liquid still water #35564a
 rows:
@@ -19,8 +19,14 @@ oooooooppp
 oroooooopo
 rrrooooooo
 lines:
+assets:
+small plant | object 0.35 x 0.35 x 0.5
+boulder | object 1.1 x 1.1 x 1.6
 surfaces:
 low growth | #56693a | strands 0.4 #74874a | stains 2.4 #5c5a34 | shine 0.05
 bare rock | #6c6963 | stains 2 #55524d | cracks 1.4 #3b3936 | grains 0.08 #88847c | shine 0.12
 packed earth | #75624a | stains 1.4 #5d4c37 | pebbles 0.12 #8d7a60 | shine 0.05
 gravel | #6d6656 | pebbles 0.2 #8a8272 | grains 0.05 #575142 | shine 0.15
+build:
+spread small plant | 25 | o | seed 1
+spread boulder | 4 | r | seed 2

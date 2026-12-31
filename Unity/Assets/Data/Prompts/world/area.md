@@ -5,19 +5,18 @@ Answer in exactly this form and write nothing else. Replace everything in <> and
 
 name: <name of this area>
 legend:
-a | <what a place with this letter is, in 8 to 20 words> | height 12 | people yes
-b | ... | height 0 | people no
+a | <what a place with this letter is, in 8 to 20 words> | height <0 to 60> | people <yes or no>
+b | ...
 rows:
-aaaabbbbcc
-(10 rows with 10 letters each)
+<10 rows with 10 letters each>
 lines:
-<name of the river> | A3 C4 F5 J6 | channel | width 8 | depth 2 | liquid <what flows in it> #5a4f38
-<name of the road> | D1 D5 E10 | path | width 4 | surface <what it is made of, 2 to 4 words>
+<name> | <squares it passes, such as A3 C4 F5> | channel | width <metres> | depth <metres> | liquid <what flows in it> <#colour>
+<name> | <squares it passes> | path | width <metres> | surface <what it is made of, 2 to 4 words>
 
 Rules:
-- 5 to 9 letters. "height" is metres of the ground, 0 to 60: the lowest places 0 to 5, mountains or high platforms 30 to 60. Neighbouring places differ by 20 m at most.
-- "people yes" only where somebody lives or works, about one place in five. The squares E5, F5, E6 and F6 are "people yes"; F6, where the story begins, is a built-up place with several buildings and shows the world at its most typical.
-- Lines run through several places. 1 to 4 lines: "channel" lowers the ground (river, canal, lava stream, trench); add "liquid" with a colour only if something flows in it, and "glow 1" if it shines. "path" is a way to walk (road, trail, corridor, runway). A channel follows low places. A path connects the places with people. List the squares a line passes, in order. A line that leaves the area ends at the edge of the map.
+- What the places are, how many kinds there are and how they lie to each other is your decision alone; it follows from the world and this area. 2 to 9 letters. "height" is metres of the ground; neighbouring places differ by 20 m at most.
+- "people yes" where somebody lives or works. The story begins in square F6: its letter fits what is said about the beginning.
+- Lines run through several places. 0 to 4 lines: "channel" lowers the ground; add "liquid" with a colour only if something flows in it, and "glow 1" if it shines. "path" is a way to walk or drive. A channel follows low places. List the squares a line passes, in order. A line that leaves the area ends at the edge of the map.
 - Everything must fit the world and this area, whatever it is.
 {retry}
 

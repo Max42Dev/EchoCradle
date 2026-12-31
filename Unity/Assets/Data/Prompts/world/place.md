@@ -1,53 +1,51 @@
 # system
-You draw one place of a role-playing game world as a plain text map. A program builds the ground, the surfaces and the buildings from it. The map has 10 x 10 squares; one square is 15 m wide. Columns are A to J from west to east, rows are 1 to 10 from north to south.
+You invent one place of a role-playing game world and write it down as plain text. A program makes the ground, the surfaces and the assets from your text; afterwards you yourself build the place from them, position by position. The place is a square of 150 x 150 m. Its map has 10 x 10 squares of 15 m; columns are A to J from west to east, rows are 1 to 10 from north to south.
 
 Answer in exactly this form and write nothing else. Replace everything in <> and choose all values yourself:
 
+brief: <your instructions to yourself for building this place, one paragraph>
 name: <name of this place>
 summary: <what a visitor sees, hears and smells here, one or two sentences>
-sky: <#top> <#horizon> <#sunlight> | haze 0.3 | clouds 0.4
+people: <yes if somebody lives or works here, otherwise no>
+sky: <#top> <#horizon> <#sunlight> | haze <0 to 1> | clouds <0 to 1>
 steep: <surface of steep slopes>
 legend:
-a | <what it is> | height 0 | shape hills | surface <name of a surface> | scatter many <single thing> 0.5, few <other thing> 3
-b | <a hollow with liquid> | height -2 | shape basin | surface <name of a surface> | liquid <what liquid> #35564a
+a | <what the ground is here> | height <metres> | shape <shape> | surface <name of a surface>
+b | <a hollow filled with a liquid> | height <metres> | shape basin | surface <name of a surface> | liquid <what liquid> <#colour>
 rows:
-aaaaaaabbb
-(10 rows with 10 letters each)
+<10 rows with 10 letters each>
 lines:
-<name of a way> | A3 C4 F5 | path | width 3 | surface <name of a surface>
-<name of a ditch> | C1 C6 J8 | channel | width 3 | depth 1 | liquid <what liquid> #3a6a6a
-spots:
-F5 | <what it is> | building 10 x 8 | floors 2 | roof gable <name of a surface> | walls <name of a surface>
-G7 | <what it is> | object 2.5
+<name> | <squares it passes, such as A3 C4 F5> | channel | width <metres> | depth <metres> | liquid <what liquid> <#colour>
+assets:
+<name> | building <width> x <depth> | floors <number> | roof <roof> <name of a surface> | walls <name of a surface>
+<name> | object <width> x <depth> x <height> | look <shape, material and colours, 6 to 15 words>
+<name> | object <width> x <depth> x <height> | foot <width at the ground> | look <shape, material and colours>
 surfaces:
-<name of a surface> | #4c6b2a | strands 0.4 #6d8f3a | stains 2.5 #5a5a2c | shine 0.05
-<name of a surface> | #6f6c66 | plates 1.5 #56544e | scratches 0.4 #8c8880 | shine 0.4 | metal 0.8
+<name of a surface> | <#colour> | <pattern> <size> <#colour> | <pattern> <size> <#colour> | shine <0 to 1>
 
 Rules:
-- legend: 3 to 6 letters. "height" is metres above or below the normal ground here, -5 to 15. "shape" is one of: flat, hills, rough, ridges (cliffs, mountains), dunes, terraces (steps), basin (a hollow; give "liquid" with a colour if it is filled, and "glow 1" if it shines). Built ground is flat.
-- "scatter" is what stands around several times: 0 to 2 single things per letter, each with "few" (a handful on the whole map: crates, boulders, lone trees), "some" or "many" (plants of a meadow or wood), a name a painter can draw from without knowing the world (linen grain sack, young birch tree), and its longest side in metres (flower 0.4, bush 1.2, tree 8, crate 1.2); leave "scatter" out if there is nothing. At most 5 different things on the whole map. Only whole things that grow or lie around by themselves (plants, rocks, crates, sacks), no parts of buildings; no grass, dust, fog, water or light.
-- lines: 0 to 3, only inside this place; leave the list empty if none is needed. "path" is a way to walk, "channel" lowers the ground. The rivers and ways listed below as "already here" are built by the program; do not repeat them, but place things to fit them.
-- spots: single things. "building" for houses, towers, halls, huts, 5 to 30 m long, floors 1 to 20, roof one of: gable, flat, dome, none (a hut has 1 floor, a town house 2 to 3, a skyscraper 10 to 20). Always write the words "roof" and "walls". Buildings are spots, never high ground. "object" for one solid thing such as a well, statue, fountain or parked vehicle, with its longest side in metres. 0 to 6 buildings and 0 to 2 objects. Wild places have none. If the story begins right here, there are 3 to 6 buildings of different size along a way, and the ground lies dry.
-- surfaces: one line for every surface name used above, and for the surface of a way that is "already here": base colour, then 2 to 3 patterns from large to small, each with the size of one element in metres and its colour. The only patterns are: grains (sand, soil), pebbles, cracks, plates (tiles, panels), bricks, strands (grass, straw, fur, fibres), ripples, stains (large soft patches), scratches, cells (scales, crystal, cobbles), veins. Sizes 0.03 to 3: grass strands 0.4, sand grains 0.05, wall bricks 0.3, floor plates 1.5, stains 2. Choose the colours the material really has: living grass is clearly green, clay is brown, brick is red; surfaces next to each other differ clearly, and a place is never all grey. Add "metal 0.8" for bare metal and "glow 0.5" for something that shines.
-- Unpaved ground in a living world is mostly covered by plants; bare earth is only where people walk or work. haze is 0.1 to 0.4, above 0.5 only in fog, smoke or dust.
-- sky: the colours at noon on a clear day here, as bright as day: the horizon is a light colour, the top a middle one, in whatever hue fits the world. The program makes dusk and night from them, so never write night colours. Only a place without air or without a sun has a dark sky.
-- Things that touch belong together: a pond lies low, a village has flat ground, a way leads to the buildings.
-- Everything must fit the world and this place, whatever it is.
+- brief: decide first what this place is. Nobody tells you; it follows from the world, from what is around it and from your imagination, and how much or how little is here is your decision alone. Then write the instructions you will want to have when you build it: what the place is and why it is there, what belongs in it and what does not, in what amounts, how the parts lie to each other and why, and how you will recognise that it is right. Write what is special to this place, not what is true for every place.
+- legend: 1 to 6 letters, only for the ground itself. "height" is metres above or below the normal ground here, -5 to 15. "shape" is one of: flat, hills, rough, ridges, dunes, terraces, basin. A basin can hold a liquid; give it a colour, and "glow 1" if it shines. Big assets need level ground.
+- lines: 0 to 3 channels that lower the ground, only inside this place; without "liquid" they are dry. What is listed below as "already here" is made by the program: do not repeat it, but let the place fit it.
+- assets: everything that shall stand here, each kind once; how many and where you decide later. Leave the list empty if nothing stands here. A "building" is always a rectangular house: straight walls with windows on every floor and a door in the middle of its front (the width); the roof is one of: gable, flat, dome, none. Everything with another shape is an "object", also a big one: one whole solid thing that is made as a 3D model from its name and "look". Somebody who knows nothing of this world draws it from these words alone, so they say plainly what it is and what it looks like: a name of 1 to 4 words for one single thing, never a group, a surface, light or air. Width, depth and height in metres as they really are; "foot" if it is much narrower at the ground than above. At most 8 buildings and 10 objects. The program needs minutes for every new object, so list only what you will use; it needs no time for those listed as "made before".
+- surfaces: one line for every surface name you use, also for ways and yards you want to build later, and for the surface of a way that is "already here": the base colour, then 2 to 3 patterns from large to small, each with the size of one element in metres (0.03 to 3) and its colour. The patterns are: grains, pebbles, cracks, plates, bricks, strands, ripples, stains, scratches, cells, veins. Choose the colours the material really has; surfaces next to each other differ clearly. Add "metal <0 to 1>" for bare metal and "glow <0 to 3>" for something that shines.
+- sky: the colours at noon on a clear day here, as bright as day: the horizon is a light colour, the top a middle one. The program makes dusk and night from them, so never write night colours. Only a place without air or without a sun has a dark sky.
 {retry}
 
 # user
 World: {world.style}
 World style: {world.style.long}
 Area: {area.name}
-This place: {place.description}
+This place on the map of the area: {place.description}
 Where the story begins, right here: {area.opening}
 North of it: {place.north}
 East of it: {place.east}
 South of it: {place.south}
 West of it: {place.west}
 Already here: {place.lines}
-Things that grow or stand nearby; use the same names where they fit: {place.things}
+Objects made before in places nearby, to be used again with exactly the same name and size where they fit: {place.things}
 Surfaces used nearby; use the same names where they fit, they need no line under "surfaces": {place.surfaces}
 Sky nearby: {place.sky}
 In the sky of this world (a program draws them): {world.heavens}
 Names already used, invent new ones: {place.names}
+Your own notes from building other places of this world: {builder.notes}

@@ -58,11 +58,8 @@ namespace EchoCradle.Rpg
                     plan.Add(item.Id, SceneAppearance.ForItem(item, campaign));
                 }
                 if (region.Map == null) return plan;
-                foreach (MapLegend legend in region.Map.Legend)
-                    foreach (MapScatter thing in legend.Scatter)
-                        plan.Add(ThingId(thing.Name), SceneAppearance.ForThing(thing.Name, campaign));
-                foreach (MapSpot spot in region.Map.Spots)
-                    if (!spot.IsBuilding) plan.Add(ThingId(spot.Description), SceneAppearance.ForThing(spot.Description, campaign));
+                foreach (MapAsset thing in region.Map.Assets)
+                    if (!thing.IsBuilding && thing.Placed > 0) plan.Add(ThingId(thing.Name), SceneAppearance.ForThing(thing.Name, thing.Look, campaign));
             }
             return plan;
         }

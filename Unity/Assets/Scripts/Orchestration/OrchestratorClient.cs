@@ -404,32 +404,40 @@ namespace EchoCradle.Orchestration
             });
         }
 
-        /// <summary>A one-shot plain text answer outside the conversation session (world maps, background work).</summary>
+        /// <summary>
+        /// A plain text answer outside the conversation session (world maps, background work). A one-shot unless
+        /// <paramref name="conversationId"/> names a conversation to continue (see <see cref="TextAsync"/>).
+        /// </summary>
         public Task<string> PlainTextAsync(JArray messages, int maxTokens, float? temperature, int deadlineMs,
             CancellationToken cancellationToken = default,
             OrchestratorPriority priority = OrchestratorPriority.Interactive,
-            OrchestratorReasoning? reasoning = null)
+            OrchestratorReasoning? reasoning = null, string conversationId = null)
         {
             JArray copy = messages == null ? null : (JArray)messages.DeepClone();
             return Task.Run(async () =>
             {
                 OrchestratorImages.ValidateMessages(copy);
-                if (!OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, null, null))
+                if (!OrchestratorTextOptions.Valid(maxTokens, temperature, deadlineMs, null, conversationId))
                     throw new OrchestratorException("INVALID_TEXT");
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Lifetime))
                 {
-                    var spec = new JObject
+                    List<string> uploads = await UploadImagePartsAsync(copy, linked.Token).ConfigureAwait(false);
+                    try
                     {
-                        ["kind"] = "text",
-                        ["priority"] = OrchestratorPriorities.Wire(priority),
-                        ["messages"] = copy,
-                        ["max_tokens"] = maxTokens,
-                        ["deadline_ms"] = deadlineMs,
-                        ["streaming"] = false
-                    };
-                    OrchestratorTextOptions.Apply(spec, temperature, reasoning, null, null);
-                    JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
-                    return OrchestratorWire.Text(result["text"]);
+                        var spec = new JObject
+                        {
+                            ["kind"] = "text",
+                            ["priority"] = OrchestratorPriorities.Wire(priority),
+                            ["messages"] = copy,
+                            ["max_tokens"] = maxTokens,
+                            ["deadline_ms"] = deadlineMs,
+                            ["streaming"] = false
+                        };
+                        OrchestratorTextOptions.Apply(spec, temperature, reasoning, null, conversationId);
+                        JObject result = await RunJobAsync(spec, linked.Token).ConfigureAwait(false);
+                        return OrchestratorWire.Text(result["text"]);
+                    }
+                    finally { await ReleaseUploadsAsync(uploads).ConfigureAwait(false); }
                 }
             });
         }

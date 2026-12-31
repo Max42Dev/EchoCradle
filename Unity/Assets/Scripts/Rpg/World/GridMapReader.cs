@@ -22,12 +22,13 @@ namespace EchoCradle.Rpg
         {
             var map = new GridMap();
             string section = "";
+            var steps = new List<string>(); // Only written example maps have them.
             foreach (string raw in (text ?? "").Replace("\r", "").Split('\n'))
             {
                 string line = raw.Trim().Trim('`', '*').Replace("<", "").Replace(">", "").Replace('_', ' ').Trim();
                 if (line.StartsWith("- ")) line = line.Substring(2).Trim();
                 if (line.Length == 0) continue;
-                Match head = Regex.Match(line, @"^(name|summary|sky|steep|legend|rows|lines|spots|surfaces)\s*:\s*(.*)$", RegexOptions.IgnoreCase);
+                Match head = Regex.Match(line, @"^(name|summary|sky|steep|people|brief|legend|rows|lines|assets|surfaces|build)\s*:\s*(.*)$", RegexOptions.IgnoreCase);
                 if (head.Success)
                 {
                     section = head.Groups[1].Value.ToLowerInvariant();
@@ -44,10 +45,14 @@ namespace EchoCradle.Rpg
                     case "legend": ReadLegend(map, cells); break;
                     case "rows": ReadRow(map, line); break;
                     case "lines": ReadLine(map, line, cells); break;
-                    case "spots": ReadSpot(map, line, cells); break;
+                    case "assets": ReadAsset(map, cells); break;
+                    case "people": map.People = line.StartsWith("y", StringComparison.OrdinalIgnoreCase); break;
+                    case "brief": map.Brief = (map.Brief + " " + line).Trim(); break;
+                    case "build": steps.Add(line); break;
                     case "surfaces": ReadSurface(map, cells); break;
                 }
             }
+            if (steps.Count > 0) map.Steps.Add(string.Join("\n", steps));
             Repair(map);
             return map;
         }
@@ -67,30 +72,9 @@ namespace EchoCradle.Rpg
                     case "surface": legend.Surface = value; break;
                     case "liquid": case "filled": legend.Liquid = Liquid(value); break;
                     case "people": legend.People = value.StartsWith("y", StringComparison.OrdinalIgnoreCase); break;
-                    case "scatter": legend.Scatter = ReadScatter(value); break;
                 }
             }
             map.Legend.Add(legend);
-        }
-
-        private static List<MapScatter> ReadScatter(string value)
-        {
-            var list = new List<MapScatter>();
-            foreach (string part in value.Split(','))
-            {
-                string name = Regex.Replace(Number.Replace(part, " "), @"\b(m|meters?|metres?)\b", " ").Trim();
-                name = Regex.Replace(name, @"\s+", " ");
-                float amount = 0.35f;
-                Match word = Regex.Match(name, @"\b(few|some|many)\b", RegexOptions.IgnoreCase);
-                if (word.Success)
-                {
-                    amount = word.Value.ToLowerInvariant() == "few" ? 0.07f : word.Value.ToLowerInvariant() == "many" ? 1f : amount;
-                    name = Regex.Replace(name.Remove(word.Index, word.Length), @"\s+", " ").Trim();
-                }
-                if (name.Length < 2 || name.Equals("none", StringComparison.OrdinalIgnoreCase)) continue;
-                list.Add(new MapScatter { Name = name, Size = Clamp(Num(part, 1f), 0.15f, 25f), Amount = amount });
-            }
-            return list;
         }
 
         private static void ReadRow(GridMap map, string line)
@@ -123,36 +107,39 @@ namespace EchoCradle.Rpg
             if (result.Squares.Count > 0) map.Lines.Add(result);
         }
 
-        private static void ReadSpot(GridMap map, string line, string[] cells)
+        /// <summary>"name | building 10 x 8 | floors 2 | roof flat tin | walls clay" or "name | object 1 x 2 x 3 | foot 0.4"</summary>
+        private static void ReadAsset(GridMap map, string[] cells)
         {
-            Match square = Square.Match(cells[0]);
-            if (!square.Success || cells.Length < 2) return;
-            var spot = new MapSpot { Square = square.Value.ToUpperInvariant(), Description = cells[1] };
-            foreach (string cell in cells.Skip(2))
+            string name = Regex.Replace(cells[0], @"\s+", " ").Trim(' ', ',', ';', '.');
+            if (cells.Length < 2 || name.Length < 2 || map.Assets.Any(a => Same(a.Name, name))) return;
+            // Things are numbered "name 3": a number at the end of a name would be ambiguous.
+            var asset = new MapAsset { Name = Regex.Replace(name, @"\s+\d+$", "") };
+            List<float> size = null;
+            foreach (string cell in cells.Skip(1))
             {
                 (string key, string value) = KeyValue(cell);
-                List<float> numbers = Number.Matches(cell).Cast<Match>().Select(m => Num(m.Value, 0f)).ToList();
+                List<float> numbers = Number.Matches(cell).Cast<Match>().Select(m => Math.Abs(Num(m.Value, 0f))).ToList();
                 switch (key)
                 {
-                    case "building": spot.IsBuilding = true; ReadSize(spot, numbers); break;
-                    case "object": spot.IsBuilding = false; ReadSize(spot, numbers); break;
-                    case "size": ReadSize(spot, numbers); break;
-                    case "floors": spot.Floors = (int)Clamp(Num(value, 1f), 1f, 60f); break;
-                    case "roof": spot.Roof = Nearest(value.Split(' ')[0], new[] { "flat", "gable", "dome", "none" }, "flat");
-                        if (value.Contains(" ")) spot.RoofSurface = value.Substring(value.IndexOf(' ') + 1).Trim();
+                    case "building": asset.IsBuilding = true; size = numbers; break;
+                    case "object": case "size": size = numbers; break;
+                    case "look": asset.Look = value; break;
+                    case "foot": asset.Foot = Clamp(Num(value, 0f), 0f, 40f); break;
+                    case "floors": asset.Floors = (int)Clamp(Num(value, 1f), 1f, 40f); break;
+                    case "roof":
+                        asset.Roof = Nearest(value.Split(' ')[0], new[] { "flat", "gable", "dome", "none" }, "flat");
+                        if (value.Contains(" ")) asset.RoofSurface = value.Substring(value.IndexOf(' ') + 1).Trim();
                         break;
-                    case "walls": case "wall": spot.WallSurface = value; break;
-                    default: if (numbers.Count == 0) spot.WallSurface = cell; break; // The word "walls" was forgotten.
+                    case "walls": case "wall": asset.WallSurface = value; break;
+                    default: if (size == null && numbers.Count > 1) size = numbers; break; // The word "object" was forgotten.
                 }
             }
-            map.Spots.Add(spot);
-        }
-
-        private static void ReadSize(MapSpot spot, List<float> numbers)
-        {
-            if (numbers.Count == 0) return;
-            spot.Width = Math.Abs(numbers[0]);
-            spot.Depth = numbers.Count > 1 ? Math.Abs(numbers[1]) : spot.Width;
+            size = size ?? new List<float>();
+            float least = asset.IsBuilding ? 3f : 0.1f;
+            asset.Width = Clamp(size.Count > 0 ? size[0] : least * 2f, least, 60f);
+            asset.Depth = Clamp(size.Count > 1 ? size[1] : asset.Width, least, 60f);
+            asset.Height = asset.IsBuilding ? BuildingBuilder.HeightOf(asset) : Clamp(size.Count > 2 ? size[2] : asset.Width, 0.05f, 60f);
+            map.Assets.Add(asset);
         }
 
         private static void ReadSurface(GridMap map, string[] cells)
@@ -222,7 +209,8 @@ namespace EchoCradle.Rpg
 
         /// <summary>
         /// Place maps: every surface that is named anywhere gets a recipe (the closest known one, or a
-        /// shade of the place's own ground), and names are rewritten to the recipe's. <paramref name="ways"/>
+        /// shade of the place's own ground), and names are rewritten to the recipe's. All others
+        /// stay too: ways and areas are built later. <paramref name="ways"/>
         /// are the paths of the area map that run through this place.
         /// </summary>
         public static void LinkSurfaces(GridMap map, IEnumerable<SurfaceRecipe> known, IEnumerable<MapLine> ways)
@@ -254,12 +242,12 @@ namespace EchoCradle.Rpg
             map.SteepSurface = Link(map.SteepSurface, first);
             foreach (MapLine line in map.Lines) line.Surface = Link(line.Surface, line.IsChannel ? map.SteepSurface : first);
             foreach (MapLine way in ways) way.Surface = Link(way.Surface, first);
-            foreach (MapSpot spot in map.Spots.Where(s => s.IsBuilding))
+            foreach (MapAsset asset in map.Assets.Where(a => a.IsBuilding))
             {
-                spot.WallSurface = Link(spot.WallSurface, map.SteepSurface);
-                spot.RoofSurface = Link(spot.RoofSurface, spot.WallSurface);
+                asset.WallSurface = Link(asset.WallSurface, map.SteepSurface);
+                asset.RoofSurface = Link(asset.RoofSurface, asset.WallSurface);
             }
-            map.Surfaces = used;
+            map.Surfaces = used.Concat(all.Where(r => !used.Contains(r))).GroupBy(r => r.Name.Trim().ToLowerInvariant()).Select(g => g.First()).ToList();
         }
 
         private static SurfaceRecipe MostWordsShared(List<SurfaceRecipe> all, string name)
