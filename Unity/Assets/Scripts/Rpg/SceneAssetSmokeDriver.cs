@@ -101,6 +101,13 @@ namespace EchoCradle.Rpg
 
             yield return Shot("region");
 
+            if (Array.IndexOf(args, "--scene-asset-smoke-sky") >= 0)
+            {
+                yield return SkyTour(report, steps);
+                Finish(report, steps.All(x => (bool?)x["ok"] == true));
+                yield break;
+            }
+
             if (Array.IndexOf(args, "--scene-asset-smoke-quick") >= 0)
             {
                 yield return QuickRun(report, steps);
@@ -354,6 +361,49 @@ namespace EchoCradle.Rpg
             repo.SaveToDisk();
             report["saveFolder"] = repo.SaveFolder;
             report["places"] = new JArray(repo.Regions.Values.Select(r => $"{WorldAtlas.Key(r.PlaceX, r.PlaceY)} {r.Name}"));
+        }
+
+        /// <summary>--scene-asset-smoke-sky: one game day in pictures, a full rest, and the time a frame takes.</summary>
+        private IEnumerator SkyTour(JObject report, JArray steps)
+        {
+            WorldRepository repo = _game.Repository;
+            Heavens heavens = repo.Atlas.Heavens;
+            report["heavens"] = JObject.FromObject(heavens);
+            report["placeSky"] = JObject.FromObject(repo.CurrentRegion.Map.Sky);
+            steps.Add(new JObject { ["step"] = "world_has_a_sky", ["ok"] = heavens.Bodies.Count > 0, ["sky"] = heavens.Describe() });
+            double half = heavens.Daylight * 12;
+            var hours = new (string name, double hour)[] { ("morning", 8), ("noon", 12), ("late", 12 + half - 1.5), ("sunset", 12 + half - 0.2),
+                ("dusk", 12 + half + 0.6), ("night", 23), ("midnight", 1), ("sunrise", 12 - half + 0.3) };
+            var frames = new JArray();
+            foreach ((string name, double hour) in hours)
+            {
+                int now = (int)(repo.Campaign.WorldMinutes % GameClock.MinutesPerDay);
+                repo.AdvanceTime(((int)(hour * 60) - now + GameClock.MinutesPerDay) % GameClock.MinutesPerDay);
+                yield return new WaitForSeconds(8f); // The sky runs after the clock.
+                yield return Shot("sky-" + name);
+                WorldObjectView player = _game.SpawnedViews.Values.First(v => v != null && v.Kind == WorldObjectKind.Player);
+                Vector3 p = player.transform.position;
+                _game.SetCameraOverride(p + new Vector3(3f, 2.6f, 4.5f), p + new Vector3(-0.5f, 0.8f, -1f));
+                yield return Shot("sky-" + name + "-near");
+                // Morning looks east, noon south, evening west.
+                float turn = (float)((hour - 12) * 15) * Mathf.Deg2Rad;
+                _game.SetCameraOverride(p + Vector3.up * 6f, p + new Vector3(-Mathf.Sin(turn) * 30f, 20f, -Mathf.Abs(Mathf.Cos(turn)) * 30f));
+                yield return Shot("sky-" + name + "-up");
+                _game.ClearCameraOverride();
+                yield return new WaitForSeconds(0.5f);
+                float worst = 0f, sum = 0f;
+                int count = 0;
+                for (; sum < 3f; count++) { yield return null; sum += Time.unscaledDeltaTime; worst = Mathf.Max(worst, Time.unscaledDeltaTime); }
+                frames.Add(new JObject { ["at"] = name, ["averageMs"] = Math.Round(sum / count * 1000, 2), ["worstMs"] = Math.Round(worst * 1000, 2) });
+            }
+            report["frames"] = frames;
+            long before = repo.Campaign.WorldMinutes;
+            SimulationResult rest = RpgSimulation.Rest(repo, repo.Campaign.PlayerEntityId, fullRest: true);
+            if (!rest.Ok) repo.AdvanceTime(480); // A monster is near: only the time passes, the sky is the same.
+            for (int i = 0; i < 6; i++) yield return Shot("rest-" + i);
+            steps.Add(new JObject { ["step"] = "eight_hours_at_once", ["ok"] = repo.Campaign.WorldMinutes - before >= 480, ["message"] = rest.Message });
+            repo.SaveToDisk();
+            report["saveFolder"] = repo.SaveFolder;
         }
 
         /// <summary>Pictures from the player's own camera and from above.</summary>

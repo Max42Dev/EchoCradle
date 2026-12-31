@@ -98,7 +98,7 @@ namespace EchoCradle.Rpg
         private GameObject _worldRoot;
         private GameObject _playerObject;
         private CharacterMotion _playerMotion;
-        private Light _sunLight;
+        private SkyView _sky;
         private Camera _mainCamera;
         private int _renderedSceneVersion = -1;
         private string _renderedRegionId = "";
@@ -240,14 +240,7 @@ namespace EchoCradle.Rpg
             _mainCamera.layerCullDistances = visible;
             _mainCamera.layerCullSpherical = true;
 
-            var lightGo = new GameObject("Directional Light");
-            lightGo.transform.SetParent(transform, false);
-            lightGo.transform.rotation = Quaternion.Euler(48f, -35f, 0f);
-            _sunLight = lightGo.AddComponent<Light>();
-            _sunLight.type = LightType.Directional;
-            _sunLight.intensity = 1.15f;
-            _sunLight.color = new Color(1f, 0.97f, 0.92f);
-            RenderSettings.ambientLight = new Color(0.42f, 0.44f, 0.48f);
+            _sky = new SkyView(transform);
 
             _voiceSource = GetComponent<AudioSource>();
             if (_voiceSource == null) _voiceSource = gameObject.AddComponent<AudioSource>();
@@ -2658,7 +2651,7 @@ namespace EchoCradle.Rpg
             _speechCts?.Dispose();
             _speechCts = null;
             ClosePlaces();
-            if (_skyMaterial != null) Destroy(_skyMaterial);
+            _sky?.Dispose();
             _appCts.Cancel();
             StopVoiceCapture();
             if (_sfxInteract != null) Destroy(_sfxInteract);

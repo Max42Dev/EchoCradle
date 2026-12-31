@@ -1,0 +1,6 @@
+daylight: 0.55
+night: #12082a #3a1a48 | stars 0.7 | band 0.6 #d060b0
+sun | pale green star | #e8ffd0 | size 4 | height 55
+sun | distant red star | #ff6a40 | size 2 | height 40
+body | cracked violet moon | #b090d0 #604878 | size 8 | craters | height 45 | cycle 9
+body | tiny blue moon | #90b8e0 #90b8e0 | size 2 | plain | height 65 | cycle 4

@@ -52,6 +52,8 @@ namespace EchoCradle.Rpg
         public int SchemaVersion { get; set; } = 1;
         public uint Seed { get; set; }
         public GridMap World { get; set; }
+        /// <summary>The sky above every place.</summary>
+        public Heavens Heavens { get; set; } = new Heavens();
         /// <summary>Key: "x,y" of the world square.</summary>
         public Dictionary<string, GridMap> Areas { get; set; } = new Dictionary<string, GridMap>();
         public Dictionary<string, List<AreaLine>> AreaLines { get; set; } = new Dictionary<string, List<AreaLine>>();

@@ -35,9 +35,12 @@ namespace EchoCradle.Rpg
         private readonly Dictionary<(int, int), ShownPlace> _places = new Dictionary<(int, int), ShownPlace>();
         private readonly Dictionary<string, int> _modelTries = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private readonly SurfaceLibrary _surfaces = new SurfaceLibrary();
-        private Material _skyMaterial;
-        private SkyRecipe _skyFrom, _skyTo;
+        private SkyRecipe _skyTo;
+        /// <summary>The air on the way from one place to the next.</summary>
+        private SkyAir _airFrom, _airTo;
         private float _skyBlend = 1f;
+        /// <summary>Game time the sky shows. It runs after the world's time, so a rest is a fast flight of the sun.</summary>
+        private double _skyMinutes;
         private CancellationTokenSource _placesCts;
         private Task _placesTask;
         private bool _placesSuspended;
@@ -214,18 +217,23 @@ namespace EchoCradle.Rpg
             Physics.SyncTransforms();
             GridMap map = here.Map;
             if (map == null || map.Sky == _skyTo) return;
-            _skyFrom = _skyTo ?? map.Sky;
+            bool opening = _skyTo == null;
+            _airFrom = opening ? SkyAir.Of(map.Sky) : SkyAir.Lerp(_airFrom, _airTo, _skyBlend);
+            _airTo = SkyAir.Of(map.Sky);
             _skyTo = map.Sky;
-            _skyBlend = _skyFrom == _skyTo ? 1f : 0f;
-            PlaceView.ApplySky(_skyFrom, _skyTo, _skyBlend, _sunLight, ref _skyMaterial);
+            _skyBlend = opening ? 1f : 0f;
+            if (opening) _skyMinutes = _repo.Campaign.WorldMinutes + _clock.Pending;
+            _sky.Show(_repo.Atlas.Heavens, SkyAir.Lerp(_airFrom, _airTo, _skyBlend), _repo.Atlas.Seed, _skyMinutes);
             _mainCamera.clearFlags = CameraClearFlags.Skybox;
         }
 
         private void UpdateSky()
         {
-            if (_skyBlend >= 1f || _skyTo == null) return;
+            if (_skyTo == null) return;
             _skyBlend = Mathf.Min(1f, _skyBlend + Time.deltaTime / 5f);
-            PlaceView.ApplySky(_skyFrom, _skyTo, _skyBlend, _sunLight, ref _skyMaterial);
+            double now = _repo.Campaign.WorldMinutes + _clock.Pending;
+            _skyMinutes = now < _skyMinutes ? now : _skyMinutes + (now - _skyMinutes) * (1.0 - Math.Exp(-1.2 * Time.deltaTime));
+            _sky.Show(_repo.Atlas.Heavens, SkyAir.Lerp(_airFrom, _airTo, _skyBlend), _repo.Atlas.Seed, _skyMinutes);
         }
 
         /// <summary>Leaving the world: no work, no land.</summary>
@@ -236,7 +244,8 @@ namespace EchoCradle.Rpg
             foreach ((int, int) key in _places.Keys.ToList()) Forget(key);
             _modelTries.Clear();
             _surfaces.Clear();
-            _skyFrom = _skyTo = null;
+            _skyTo = null;
+            _sky?.ShowMenu();
             _wantedPlace = null;
             _placesWork = _placesStatus = _borderMessage = _groundRegionId = "";
             if (_mainCamera != null) _mainCamera.clearFlags = CameraClearFlags.SolidColor;

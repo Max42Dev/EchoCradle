@@ -13,6 +13,9 @@ namespace EchoCradle.Rpg
         private readonly double _gameMinutesPerRealSecond;
         private double _elapsed;
 
+        /// <summary>Game minutes played but not yet counted by the world: the fraction a smooth sky needs.</summary>
+        public double Pending => _elapsed;
+
         public GameClock(double realMinutesPerDay)
         {
             if (!(realMinutesPerDay > 0)) throw new ArgumentOutOfRangeException(nameof(realMinutesPerDay), "A game day needs a length.");

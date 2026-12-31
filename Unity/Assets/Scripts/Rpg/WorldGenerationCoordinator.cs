@@ -95,6 +95,8 @@ namespace EchoCradle.Rpg
             GridMap world = await WriteMapAsync("map", "world", new GameStore(repo).Values(PromptAudience.Author)
                 .Set("area.opening", foundation.OpeningBrief), seed, token, OrchestratorPriority.Blocking);
             repo.Atlas.World = world;
+            onProgress?.Invoke("Hanging the sun and the moons…");
+            repo.Atlas.Heavens = await WriteHeavensAsync(new GameStore(repo).Values(PromptAudience.Author), token);
             RegionRecord startRegion = await AuthorPlaceAsync(repo, StartPlace, StartPlace, foundation.OpeningBrief, onProgress, token);
 
             repo.Campaign.CurrentRegionId = startRegion.Id;
@@ -161,6 +163,7 @@ namespace EchoCradle.Rpg
                 .Set("place.things", string.Join(", ", things.Select(t => t.Name + " " + t.Size.ToString("0.##", CultureInfo.InvariantCulture))))
                 .Set("place.surfaces", string.Join(", ", surfaces.Select(s => s.Name)))
                 .Set("place.sky", sky == null ? "" : $"{sky.Top} {sky.Horizon} {sky.Sun} | haze {sky.Haze.ToString("0.##", CultureInfo.InvariantCulture)} | clouds {sky.Clouds.ToString("0.##", CultureInfo.InvariantCulture)}")
+                .Set("world.heavens", atlas.Heavens.Describe())
                 .Set("place.names", string.Join(", ", repo.Regions.Values.Select(r => r.Name).Reverse().Take(20))), seed, token, priority);
             // A way looks the same in every place it runs through.
             List<MapLine> ways = atlas.LinesThrough(x, y).Select(l => l.Line).Where(l => !l.IsChannel).Distinct().ToList();
@@ -213,6 +216,27 @@ namespace EchoCradle.Rpg
                 }
             }
             return FallbackMaps.Read(level, seed);
+        }
+
+        /// <summary>The sky of the world in the text form of the prompt file; two tries, then a neutral one.</summary>
+        private async Task<Heavens> WriteHeavensAsync(PromptValues values, CancellationToken token)
+        {
+            for (int attempt = 1; _client != null && attempt <= 2; attempt++)
+            {
+                try
+                {
+                    JArray messages = _prompts.Load("world/heavens").Render(values.Set("retry", RetryText("world/heavens_retry", attempt)));
+                    string answer = await _client.PlainTextAsync(messages, 400, attempt == 1 ? 0.7f : 0.4f, AuthoringDeadlineMs, token,
+                        OrchestratorPriority.Blocking, OrchestratorReasoning.Off);
+                    return HeavensReader.Read(answer);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception error)
+                {
+                    Debug.LogWarning($"[WorldGenerationCoordinator] Sky attempt {attempt} failed: {error.Message}");
+                }
+            }
+            return HeavensReader.Fallback();
         }
 
         // ---------------- Campaign Foundation & Rules Authoring ----------------

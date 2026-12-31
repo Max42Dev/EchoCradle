@@ -1,0 +1,5 @@
+daylight: 0.5
+night: #0a0f22 #2a2440 | stars 0.8 | band 0.7 #8a6ad0
+sun | small white star | #f4f6ff | size 2 | height 60
+body | banded gas giant | #d8a878 #8a5a3c | size 26 | bands | ring #cdb894 | fixed south 32
+body | small ochre moon | #c8a070 #7a5a3c | size 3 | craters | height 55 | cycle 5

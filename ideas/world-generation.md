@@ -68,6 +68,10 @@ Not possible with one height per point: caves, overhangs, floating islands.
 - **Buildings** (`BuildingBuilder`): footprint, floors, roof (gable, flat, dome, none), wall and roof
   surface, windows and a real door opening.
 - **Liquids, sky, light and fog** come from colours in the place map.
+- **Day and night**: the sky of a world (suns, moons, planets, stars, night colours) is written once by Qwen4 (`world/heavens`)
+  and saved with the maps; a place only has its own air (noon colours, haze, clouds). Everything stands where the saved game
+  time and the seed put it. Moon phases follow from the direction of the sun.
+- **Shadows without flicker**: two lights fade into each other once per game minute; a light only moves while it is dark (`SkyView`).
 
 ## 5. Walking and the background work
 

@@ -30,6 +30,7 @@ Rules:
 - spots: single things. "building" for houses, towers, halls, huts, 5 to 30 m long, floors 1 to 20, roof one of: gable, flat, dome, none (a hut has 1 floor, a town house 2 to 3, a skyscraper 10 to 20). Always write the words "roof" and "walls". Buildings are spots, never high ground. "object" for one solid thing such as a well, statue, fountain or parked vehicle, with its longest side in metres. 0 to 6 buildings and 0 to 2 objects. Wild places have none. If the story begins right here, there are 3 to 6 buildings of different size along a way, and the ground lies dry.
 - surfaces: one line for every surface name used above, and for the surface of a way that is "already here": base colour, then 2 to 3 patterns from large to small, each with the size of one element in metres and its colour. The only patterns are: grains (sand, soil), pebbles, cracks, plates (tiles, panels), bricks, strands (grass, straw, fur, fibres), ripples, stains (large soft patches), scratches, cells (scales, crystal, cobbles), veins. Sizes 0.03 to 3: grass strands 0.4, sand grains 0.05, wall bricks 0.3, floor plates 1.5, stains 2. Choose the colours the material really has: living grass is clearly green, clay is brown, brick is red; surfaces next to each other differ clearly, and a place is never all grey. Add "metal 0.8" for bare metal and "glow 0.5" for something that shines.
 - Unpaved ground in a living world is mostly covered by plants; bare earth is only where people walk or work. haze is 0.1 to 0.4, above 0.5 only in fog, smoke or dust.
+- sky: the colours at noon on a clear day here, as bright as day: the horizon is a light colour, the top a middle one, in whatever hue fits the world. The program makes dusk and night from them, so never write night colours. Only a place without air or without a sun has a dark sky.
 - Things that touch belong together: a pond lies low, a village has flat ground, a way leads to the buildings.
 - Everything must fit the world and this place, whatever it is.
 {retry}
@@ -48,4 +49,5 @@ Already here: {place.lines}
 Things that grow or stand nearby; use the same names where they fit: {place.things}
 Surfaces used nearby; use the same names where they fit, they need no line under "surfaces": {place.surfaces}
 Sky nearby: {place.sky}
+In the sky of this world (a program draws them): {world.heavens}
 Names already used, invent new ones: {place.names}

@@ -12,6 +12,7 @@ change or restart is needed.
 | `god/command` + `.tools` | God Mode |
 | `world/foundation`, `world/region` + `.schema`, `_retry` | New world, the people and the story of a place |
 | `world/map`, `world/area`, `world/place`, `map_retry` | The maps: world (15 km), area (1.5 km), place (150 m) |
+| `world/heavens`, `heavens_retry` | The sky of a world: suns, moons, planets, stars and night |
 | `interview/turn` + `.tools`, `questions.json` | The interview before a new game |
 | `storyteller/wake` | Loads the language model back after picture and 3D work |
 | `text/shorten` | Makes the short versions |
@@ -56,7 +57,7 @@ Read from the save when used (`Scripts/Rpg/GameStore.cs`).
 `mood`, `inventory`, `relationships`, `nearby`, `region.name`, `region.summary`, `memories.summary`,
 `memories.recent`, `conversation.summary`. For pictures it is the thing shown: `name`, `appearance`.
 
-Some files get extra values from their caller: `input`, `events.new`, `god.world`, `area.*`, `place.*`, `retry`,
+Some files get extra values from their caller: `input`, `events.new`, `god.world`, `area.*`, `place.*`, `world.heavens`, `retry`,
 `recorded`, `missing`, `question`, `opening`, `text`, `words`.
 
 Memories, events and the player's lines in `# history` start with a mark made by the game, for example

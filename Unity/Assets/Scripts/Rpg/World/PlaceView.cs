@@ -154,36 +154,5 @@ namespace EchoCradle.Rpg
             SurfaceLibrary.Destroy(_colors);
             SurfaceLibrary.Destroy(_details);
         }
-
-        private static Color Tint(Color c) => Color.Lerp(c, Color.white * Mathf.Max(c.grayscale, 0.3f), 0.55f);
-
-        /// <summary>Sky, light and haze of a place; <paramref name="blend"/> 0..1 on the way from one place to the next.</summary>
-        public static void ApplySky(SkyRecipe from, SkyRecipe to, float blend, Light sun, ref Material material)
-        {
-            if (material == null) material = new Material(Shader.Find("EchoCradle/PlaceSky"));
-            Color top = Color.Lerp(SurfaceBaker.ToColor(from.Top), SurfaceBaker.ToColor(to.Top), blend);
-            Color horizon = Color.Lerp(SurfaceBaker.ToColor(from.Horizon), SurfaceBaker.ToColor(to.Horizon), blend);
-            Color light = Color.Lerp(SurfaceBaker.ToColor(from.Sun), SurfaceBaker.ToColor(to.Sun), blend);
-            float clouds = Mathf.Lerp(from.Clouds, to.Clouds, blend), haze = Mathf.Lerp(from.Haze, to.Haze, blend);
-            material.SetColor("_Top", top);
-            material.SetColor("_Horizon", horizon);
-            material.SetColor("_Sun", light);
-            material.SetFloat("_Clouds", clouds);
-            material.SetVector("_SunDirection", -sun.transform.forward);
-            RenderSettings.skybox = material;
-            // The sky may be any colour; the light is only tinted by it, so things keep their own colours.
-            sun.color = Color.Lerp(light, Color.white, 0.55f);
-            sun.intensity = 1.25f - 0.45f * clouds;
-            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = Tint(Color.Lerp(top, horizon, 0.5f)) * 0.62f;
-            RenderSettings.ambientEquatorColor = Tint(horizon) * 0.45f;
-            RenderSettings.ambientGroundColor = Tint(horizon) * 0.25f;
-            RenderSettings.fog = true;
-            RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogColor = horizon;
-            // The air closes before the end of the built land (at least 150 m around the player).
-            RenderSettings.fogStartDistance = Mathf.Lerp(70f, 5f, haze);
-            RenderSettings.fogEndDistance = Mathf.Lerp(148f, 90f, haze);
-        }
     }
 }

@@ -33,10 +33,7 @@ namespace EchoCradle.Editor
             foreach ((string file, int x, int y) in Examples)
             {
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene);
-                Light sun = new GameObject("Sun").AddComponent<Light>();
-                sun.type = LightType.Directional;
-                sun.shadows = LightShadows.Soft;
-                sun.transform.rotation = Quaternion.Euler(38f, -35f, 0f);
+                var sky = new SkyView(new GameObject("Sky").transform);
                 var atlas = new WorldAtlas { Seed = 4711 };
                 GridMap area = Read("area");
                 atlas.AddArea(5, 5, area);
@@ -54,8 +51,10 @@ namespace EchoCradle.Editor
                 Debug.Log($"[preview] {file}: ground {groundMs} ms, all {clock.ElapsedMilliseconds} ms, heights {ground.Heights.Min():0.0}..{ground.Heights.Max():0.0}, " +
                           $"{ground.Scatter.Count} scattered, {ground.Bridges.Count} bridges, {ground.Liquids.Count} liquids");
                 Scatter(view);
-                Material sky = null;
-                PlaceView.ApplySky(map.Sky, map.Sky, 1f, sun, ref sky);
+                Heavens heavens = HeavensReader.Read(File.ReadAllText("Assets/Tests/Maps/sky-" + file + ".txt"));
+                SkyAir air = SkyAir.Of(map.Sky);
+                void At(double hour) => sky.Show(heavens, air, atlas.Seed, hour * 60 + 1e-6);
+                At(10);
                 Camera camera = new GameObject("Camera").AddComponent<Camera>();
                 camera.clearFlags = CameraClearFlags.Skybox;
                 camera.farClipPlane = 600f;
@@ -65,9 +64,92 @@ namespace EchoCradle.Editor
                 RenderSettings.fog = true;
                 Shoot(camera, ground, new Vector3(6f, 3f, -34f), new Vector3(2f, 2f, 10f), output, file + "-walk1");
                 Shoot(camera, ground, new Vector3(-30f, 3f, 4f), new Vector3(30f, 1f, 10f), output, file + "-walk2");
+                foreach (double hour in new[] { 0, 3, 5, 6, 8, 12, 17, 18.8, 19.5, 20.5, 22 })
+                {
+                    At(hour + 24);
+                    string name = $"{file}-h{hour:00.0}".Replace('.', '_');
+                    Shoot(camera, ground, new Vector3(-30f, 3f, 4f), new Vector3(30f, 14f, hour < 12 ? 10f : 0f), output, name);
+                    // The middle of the sky: east in the morning, south at noon, west in the evening.
+                    float turn = (float)((hour - 12) * 15 * Mathf.Deg2Rad);
+                    Shoot(camera, ground, new Vector3(0f, 6f, 0f), new Vector3(-Mathf.Sin(turn) * 30f, 22f, -Mathf.Abs(Mathf.Cos(turn)) * 30f), output, name + "-sky");
+                }
+                if (file == "valley") Flicker(camera, ground, heavens, air, atlas.Seed, At);
                 view.Dispose();
+                sky.Dispose();
                 library.Clear();
             }
+        }
+
+        /// <summary>
+        /// How much the picture of the ground trembles while the light moves for two game minutes: the sum of all
+        /// changes between frames, minus the change from the first to the last one. 0 = only smooth changes.
+        /// Compared with one light that turns a little every frame, and with frozen time. Also the time one picture takes.
+        /// </summary>
+        private static void Flicker(Camera camera, PlaceGround ground, Heavens heavens, SkyAir air, uint seed, Action<double> at)
+        {
+            RenderSettings.fog = false;
+            var from = new Vector3(6f, 14f, -34f);
+            var to = new Vector3(6f, 0f, -14f);
+            from.y += ground.HeightAt(from.x, from.z);
+            to.y += ground.HeightAt(to.x, to.z);
+            camera.transform.position = from;
+            camera.transform.LookAt(to);
+            var target = new RenderTexture(1280, 720, 24) { antiAliasing = 4 };
+            var picture = new Texture2D(1280, 720, TextureFormat.RGB24, false);
+            camera.targetTexture = target;
+            byte[] Frame()
+            {
+                camera.Render();
+                RenderTexture.active = target;
+                picture.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0);
+                RenderTexture.active = null;
+                return picture.GetRawTextureData();
+            }
+            Light[] lights = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Include);
+            Light first = lights.First(l => l.name == "Sky Light"), second = lights.First(l => l != first);
+            void Pose(string way, double minutes)
+            {
+                at((way == "frozen time" ? Math.Floor(minutes / 60) * 60 : minutes) / 60);
+                if (way != "one turning light") return;
+                SkyLight light = SkyState.Light(heavens, air, seed, minutes);
+                first.transform.rotation = Quaternion.LookRotation(-light.Direction);
+                first.color = light.Color;
+                first.intensity = light.Intensity;
+                first.enabled = true;
+                second.enabled = false;
+            }
+            foreach (float hour in new[] { 8f, 17f })
+            foreach (string way in new[] { "frozen time", "one turning light", "two fading lights" })
+            {
+                byte[] start = null, held = null;
+                long all = 0, net = 0;
+                for (int i = 0; i <= 100; i++)
+                {
+                    Pose(way, hour * 60 + i / 50.0);
+                    byte[] now = Frame();
+                    if (start == null) { start = now; held = (byte[])now.Clone(); continue; }
+                    for (int p = 0; p < now.Length; p++)
+                    {
+                        int step = Math.Abs(now[p] - held[p]);
+                        if (step < 3) continue; // Rounding: nobody sees it.
+                        all += step;
+                        held[p] = now[p];
+                    }
+                }
+                for (int p = 0; p < held.Length; p++) net += Math.Abs(held[p] - start[p]);
+                Debug.Log($"[flicker] hour {hour} {way}: trembling {(all - net) / (double)held.Length:0.0000}, smooth change {net / (double)held.Length:0.0000}");
+            }
+            foreach (string way in new[] { "no shadows", "one turning light", "two fading lights", "no shadows", "one turning light", "two fading lights" })
+            {
+                foreach (Light light in lights) light.shadows = way == "no shadows" ? LightShadows.None : LightShadows.Soft;
+                Pose(way == "no shadows" ? "one turning light" : way, 480.5);
+                Frame();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 200; i++) camera.Render();
+                Frame(); // Waits for the graphics card.
+                Debug.Log($"[speed] {way}: {clock.Elapsed.TotalMilliseconds / 201:0.00} ms per picture");
+            }
+            camera.targetTexture = null;
         }
 
         /// <summary>Plain stand-ins where the game puts generated models.</summary>
