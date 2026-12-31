@@ -23,9 +23,10 @@ CAPABILITIES = ("agentic", "tts", "stt", "image", "object_3d", "image_to_3d", "a
 DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "object_3d", "image_to_3d", "animation")
 #: Most jobs of one role that may run at once (a pipeline's ``parallel_jobs``).
 PARALLEL_JOBS_LIMIT = 8
-#: Text requests the loaded text model answers at once. The scheduler keeps the last one
-#: free for the player (``Scheduler._full``). More would not help much: they share the GPU.
-TEXT_SLOTS = 2
+#: Text requests the loaded text model answers at once. With 2 the scheduler keeps the last one
+#: free for the player (``Scheduler._full``), but Strata 0.1.89 then returned garbled answers in a
+#: long game (exp. 0124, section 4): 1 until that is solved.
+TEXT_SLOTS = 1
 
 
 class ConfigurationError(ValueError):

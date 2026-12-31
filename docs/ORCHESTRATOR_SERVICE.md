@@ -265,8 +265,7 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
   start early and short ones (picture, object) fill the gaps, so a batch finishes
   sooner. Running jobs are never interrupted; no job is skipped or dropped. One
   model instance runs one job at a time, or its pipeline's `parallel_jobs` at once:
-  text 2 (`TEXT_SLOTS`; the last one only for `interactive` jobs, so a character can
-  answer while a long text is written; two at once share the model's speed),
+  text 1 (`TEXT_SLOTS`; two at once garbled answers with Strata 0.1.89, experiment 0124),
   Dust objects 5 (model slots), TripoSG 2 (one infers on the GPU while the other's
   CPU finish step runs in its own process), animation 3 (one resident worker keeps the
   rig and motion models loaded and serves the jobs in turn, while their Blender steps

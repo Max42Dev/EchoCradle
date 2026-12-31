@@ -129,9 +129,14 @@ cap: the bigger Qwen4 evicts the picture model at load, which needs ~50 s to com
 - **The engine can count too much memory as free** (8.2 GiB, nvidia-smi 6.4, picture model
   loaded): it gave nothing back. The request is repeated in the engine's own numbers.
 
-### 4. Two requests at once (2026-12-31): kept
+### 4. Two requests at once (2026-12-31): switched off again
 
-`TEXT_SLOTS = 2`; the scheduler keeps the last slot for interactive jobs. One run of
+**Garbled answers.** In a long game, answers of two joined requests turned into nonsense: an endless
+`<tool_call>`, "in on on in", or an end after one character. Requests sent alone to the same engine were
+fine, and a freshly started engine never did it. `TEXT_SLOTS` is 1 until the cause is known. The numbers
+below are from before, with two slots; the catalog has the one-slot costs again.
+
+With `TEXT_SLOTS = 2` the scheduler keeps the last slot for interactive jobs. One run of
 `src/two_slots.py` through the service, 9.8 GiB expert cache, no game running:
 
 | | Writing | Reading |

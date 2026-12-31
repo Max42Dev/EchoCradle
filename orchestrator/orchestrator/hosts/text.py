@@ -13,9 +13,8 @@ Every call names its reasoning mode and, optionally, the context window it needs
 running one restarts the server with a larger power-of-two bucket (bounded by the model's
 ``max_context``) once in-flight calls have finished.
 
-Up to ``TEXT_SLOTS`` requests run at once. One alone takes Strata's normal path; a second one
-shares the speed with it. Each slot keeps its own KV cache in VRAM (0.42 GiB at 32k tokens);
-Strata cannot lend it to the expert cache together with ``vram_elastic``. Strata finds a
+Up to ``TEXT_SLOTS`` requests run at once. With several, each slot keeps its own KV cache in
+VRAM (0.42 GiB at 32k tokens); Strata cannot lend it to the expert cache together with ``vram_elastic``. Strata finds a
 conversation it has seen by its text and keeps parked conversations in RAM, so a turn that
 continues one processes only its new tokens.
 
