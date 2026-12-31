@@ -2,6 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "ideas",
     "style_short",
     "style_long",
     "premise",
@@ -13,45 +14,56 @@
     "skills"
   ],
   "properties": {
+    "ideas": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 160
+      },
+      "description": "Four very different troubles this world could have, one short sentence each. Only notes for yourself"
+    },
     "style_short": {
       "type": "string",
-      "description": "The world style in 2-6 words, usable in a picture description",
+      "description": "The look of the world in 2-6 words, usable in a picture description",
       "minLength": 3,
       "maxLength": 60
     },
     "style_long": {
       "type": "string",
-      "description": "2-3 sentences on how this world looks and feels: architecture, clothing, technology, nature, mood",
+      "description": "Description, 3-4 sentences: what the world looks like and how people live there. Buildings, clothes, tools or machines, nature. No events and no plot",
       "minLength": 20,
-      "maxLength": 500
+      "maxLength": 600
     },
     "premise": {
       "type": "string",
-      "description": "2-sentence overarching campaign plot hook and central tension native to the setting: only what everyone living there knows. Never mention the player character and never write 'you'",
-      "minLength": 12,
-      "maxLength": 340
+      "description": "Story, 3-4 sentences: what everyone living there knows about the trouble. First how things normally were, then what happened, then what it means for people now. Never mention the player character and never write 'you'",
+      "minLength": 40,
+      "maxLength": 650
     },
     "player_story": {
       "type": "string",
-      "description": "1-2 sentences in third person with the player character's name: why this person is here now and what they carry. Other people do not know this",
+      "description": "Background, 2-3 sentences in third person with the player character's name: who this person is, why they come here now, and what they want or carry. Other people do not know this",
       "minLength": 12,
-      "maxLength": 340
+      "maxLength": 450
     },
     "hidden_story": {
       "type": "string",
-      "description": "2-3 sentences the player must discover: who or what is really behind the premise, and what happens if nobody acts",
-      "minLength": 20,
-      "maxLength": 500
+      "description": "Story, 3-5 sentences: the truth the player can find out. Who or what caused the trouble, how and why, and what will happen next if nobody acts. It explains everything the premise leaves open",
+      "minLength": 40,
+      "maxLength": 800
     },
     "opening_area_brief": {
       "type": "string",
-      "description": "Concrete concept for the starting locale where the player enters the story",
+      "description": "Description, 1-2 sentences: the place where the player arrives. What kind of place it is, and who lives or works there. It is a normal morning. Never write 'you'",
       "minLength": 8,
-      "maxLength": 220
+      "maxLength": 300
     },
     "integrity_resource_name": {
       "type": "string",
-      "description": "Setting-fitting survival pool name (e.g. Resolve, Blood, Hull, Composure)",
+      "description": "What the player loses when hurt or exhausted, one common word that fits the world (e.g. Resolve, Blood, Hull, Composure)",
       "minLength": 2,
       "maxLength": 36
     },
@@ -69,19 +81,19 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "Evocative attribute name",
+            "description": "One common word for a quality of body or mind that a person can have much or little of; not a part of the body",
             "minLength": 2,
             "maxLength": 32
           },
           "description": {
             "type": "string",
-            "description": "Complete 1-sentence description of what this attribute governs",
+            "description": "One simple sentence: what somebody with much of it does well. For everybody, so without any name",
             "minLength": 4,
-            "maxLength": 150
+            "maxLength": 180
           }
         }
       },
-      "description": "Exactly 4 core attributes tailored to this world."
+      "description": "Exactly 4 basic abilities that fit this world and differ clearly from each other."
     },
     "skills": {
       "type": "array",
@@ -99,13 +111,13 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "Skill name authentic to the world setting",
+            "description": "Skill name, 1-3 words that tell at once what one can do",
             "minLength": 2,
             "maxLength": 40
           },
           "category": {
             "type": "string",
-            "description": "Engine domain tag",
+            "description": "Kind of skill",
             "minLength": 4,
             "maxLength": 16,
             "enum": [
@@ -124,14 +136,14 @@
           },
           "description": {
             "type": "string",
-            "description": "Complete 1-sentence description of actions governed by this skill",
+            "description": "One simple sentence: what one can do with this skill. For everybody, so without any name",
             "minLength": 4,
-            "maxLength": 150
+            "maxLength": 180
           }
         }
       },
-      "description": "4 to 5 setting-native skills covering combat, social, craft, and investigate/explore."
+      "description": "4 to 5 skills that fit this world: at least one each for combat, social, craft, and investigate or explore."
     }
   },
-  "description": "Campaign plot premise and setting-specific RPG rules vocabulary."
+  "description": "The beginning of the game: world, trouble, secret and abilities."
 }

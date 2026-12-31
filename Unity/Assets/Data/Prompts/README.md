@@ -64,6 +64,26 @@ Some files get extra values from their caller: `input`, `events.new`, `god.world
 Memories, events and the player's lines in `# history` start with a mark made by the game, for example
 `Day 3, 14:05, Old Mill`.
 
+## Language and kinds of text
+
+Players need not be native speakers. Every prompt that writes text for them asks for everyday words, complete sentences
+and one thought per sentence, and gives a long thought more sentences instead of pressing it together. Length limits in
+the `.schema` and `.tools` files leave room for that; do not lower them to make texts shorter.
+
+Each text has one job, named at the start of its field description:
+
+| Kind | Fields | Tells |
+| --- | --- | --- |
+| Story | `premise`, `hidden_story`, `situation` | What happened, in order, who did it and why |
+| Background | `player_story` | Who the player character is and why they are here |
+| Description | `style_long`, `opening_area_brief`, `summary`, things and items | What something is and looks like, no events |
+| Goal | `goal` | What somebody wants, and why |
+| Summary | `text/shorten` | What happened, shorter, nothing new |
+
+`ideas` in `world/foundation.schema` and `plan` in `world/region.schema` are notes the model writes for itself: it finds four
+different stories before it tells one, and decides what really happened before it writes about it. The game does not
+read them. If stories resemble each other, change how ideas are chosen; do not forbid single motifs.
+
 ## No hints about content
 
 The `world/*` map and building files explain forms, measures, limits and a way of working. They never say what a

@@ -5,7 +5,7 @@ Answer in exactly this form and write nothing else. Replace everything in <> and
 
 brief: <your instructions to yourself for building this place, one paragraph>
 name: <name of this place>
-summary: <what a visitor sees, hears and smells here, one or two sentences>
+summary: <what a visitor sees, hears and smells here, two or three short sentences>
 people: <yes if somebody lives or works here, otherwise no>
 sky: <#top> <#horizon> <#sunlight> | haze <0 to 1> | clouds <0 to 1> | wind <0 to 1> | mist <0 to 1> | warm <-1 to 1> | vivid <-1 to 1> | contrast <-1 to 1>
 air: <what floats in the air> | <#colour> | size <metres> | amount <0 to 1> | moves <drift, fall, rise or swarm> | when <day, night or always> | glow <0 to 3>
@@ -25,6 +25,7 @@ surfaces:
 <name of a surface> | <#colour> | <pattern> <size> <#colour> | <pattern> <size> <#colour> | shine <0 to 1> | grows <height> <#colour> <#colour of the tips>
 
 Rules:
+- name and summary are shown to the player: a short name that is easy to say, and complete sentences in everyday words that are understood at once. Say what is there at any time of the day, not what it is like or what it means.
 - brief: decide first what this place is. Nobody tells you; it follows from the world, from what is around it and from your imagination, and how much or how little is here is your decision alone. Then write the instructions you will want to have when you build it: what the place is and why it is there, what belongs in it and what does not, in what amounts, how the parts lie to each other and why, and how you will recognise that it is right. Write what is special to this place, not what is true for every place.
 - legend: 1 to 6 letters, only for the ground itself. "height" is metres above or below the normal ground here, -5 to 15. "shape" is one of: flat, hills, rough, ridges, dunes, terraces, basin. Every line says its "liquid": "none" for ground to walk on dry; what it is and its colour where water or another liquid stands, shallow or deep. Only a liquid that gives light by itself, which water does not, also gets "glow 1". Such a line has the shape basin and a height below 0, which is its depth (-0.4 to wade, -2 to swim), and its surface is the solid bottom: a liquid is never a surface. Big assets need level ground.
 - lines: 0 to 3 channels that lower the ground, only inside this place; without "liquid" they are dry. What is listed below as "already here" is made by the program: do not repeat it, but let the place fit it.

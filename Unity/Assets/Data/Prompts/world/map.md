@@ -11,6 +11,7 @@ rows:
 <10 rows with 10 letters each>
 
 Rules:
+- Write names and descriptions in everyday words: say plainly what is there.
 - What there is, how many kinds and how they lie to each other is your decision alone; it follows from the world described below. 2 to 9 letters.
 - Neighbouring squares belong together: connected regions, not a random mix.
 - The four middle squares (E5, F5, E6, F6) have the same letter: there the story begins.

@@ -2,6 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "plan",
     "name",
     "summary",
     "npcs",
@@ -11,17 +12,23 @@
     "situation"
   ],
   "properties": {
+    "plan": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 500,
+      "description": "Only notes for yourself, the player never reads them, 2 sentences: what really happened in this place, who did it and why, and what each person here knows about it"
+    },
     "name": {
       "type": "string",
-      "description": "Evocative place name fitting the setting",
+      "description": "Name of the place, 1-4 words",
       "minLength": 2,
       "maxLength": 52
     },
     "summary": {
       "type": "string",
-      "description": "Vivid 1-2 sentence sensory description of the locale",
+      "description": "Description, 2-3 sentences: what a visitor sees, hears and smells here at any time of the day",
       "minLength": 12,
-      "maxLength": 260
+      "maxLength": 400
     },
     "npcs": {
       "type": "array",
@@ -40,27 +47,27 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "Character name",
+            "description": "Name of the person, short and easy to say",
             "minLength": 2,
             "maxLength": 40
           },
           "role": {
             "type": "string",
-            "description": "Setting-appropriate calling or title",
+            "description": "Job or place in the community in 1-6 common words, so that one can picture the person",
             "minLength": 2,
             "maxLength": 64
           },
           "personality": {
             "type": "string",
-            "description": "Two comma-separated traits",
+            "description": "Two comma-separated character traits, each one common adjective",
             "minLength": 3,
             "maxLength": 64
           },
           "goal": {
             "type": "string",
-            "description": "What they want right now",
+            "description": "One or two full sentences: what this person wants right now, and why",
             "minLength": 4,
-            "maxLength": 140
+            "maxLength": 260
           },
           "humanoid": {
             "type": "boolean",
@@ -68,7 +75,7 @@
           }
         }
       },
-      "description": "1 to 2 talkable characters with independent motives in this locale."
+      "description": "1 to 2 people one can talk to. Each wants something different."
     },
     "threat": {
       "type": "object",
@@ -82,28 +89,28 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "Creature or adversary name",
+          "description": "Name of the creature or opponent, 1-4 words",
           "minLength": 2,
           "maxLength": 44
         },
         "role": {
           "type": "string",
-          "description": "Creature/adversary classification",
+          "description": "What it is and what it looks like, 3-10 common words",
           "minLength": 2,
-          "maxLength": 64
+          "maxLength": 90
         },
         "goal": {
           "type": "string",
-          "description": "Instinct or immediate motive",
+          "description": "One full sentence: what it wants, and why that is dangerous for people",
           "minLength": 4,
-          "maxLength": 130
+          "maxLength": 240
         },
         "humanoid": {
           "type": "boolean",
           "description": "True if the body is human-shaped: upright on two legs with two arms and a head (people, elves, goblins, golems, robots). False for beasts, serpents, insects, swarms, slimes, plants, spirits or machines without that shape."
         }
       },
-      "description": "An active hostile creature, adversary, or guardian native to this setting."
+      "description": "One hostile creature or person that belongs to this place and to its trouble."
     },
     "props": {
       "type": "array",
@@ -121,21 +128,21 @@
         "properties": {
           "label": {
             "type": "string",
-            "description": "Short 3D object name (authentic to setting)",
+            "description": "What the thing is, 1-4 words. One single solid object",
             "minLength": 2,
             "maxLength": 44
           },
           "description": {
             "type": "string",
-            "description": "Appearance and narrative relevance",
+            "description": "First sentence: what it looks like (shape, material, colour). Second sentence: why it matters here",
             "minLength": 6,
-            "maxLength": 160
+            "maxLength": 260
           },
           "interaction_hint": {
             "type": "string",
-            "description": "Concrete action the player can try",
+            "description": "What the player can try with it, starting with a verb, without a full stop",
             "minLength": 4,
-            "maxLength": 96
+            "maxLength": 110
           },
           "difficulty": {
             "type": "integer",
@@ -145,7 +152,7 @@
           }
         }
       },
-      "description": "2 interactive physical landmarks or objects in the scene."
+      "description": "2 things to examine or use that help to understand or solve the situation."
     },
     "items": {
       "type": "array",
@@ -162,15 +169,15 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "Setting-authentic item name",
+            "description": "What the item is, 1-4 words",
             "minLength": 2,
             "maxLength": 44
           },
           "description": {
             "type": "string",
-            "description": "What it is and how it helps",
+            "description": "First sentence: what it looks like. Second sentence: what one uses it for",
             "minLength": 6,
-            "maxLength": 150
+            "maxLength": 220
           },
           "consumable_heal": {
             "type": "boolean",
@@ -178,7 +185,7 @@
           }
         }
       },
-      "description": "2 setting-authentic items lying in the area (one gear/tool, one restorative consumable)."
+      "description": "2 things lying around here: one tool or piece of gear, one that restores strength."
     },
     "situation": {
       "type": "object",
@@ -191,25 +198,25 @@
       "properties": {
         "title": {
           "type": "string",
-          "description": "Compelling quest/situation title",
+          "description": "Title of the situation, 2-6 common words",
           "minLength": 3,
           "maxLength": 64
         },
         "description": {
           "type": "string",
-          "description": "What is unfolding and why it matters",
+          "description": "Story, 3-4 sentences, as people here would tell it to a stranger: what happened, who is involved and what each of them wants, and in the last sentence what people here do not understand or cannot solve",
           "minLength": 10,
-          "maxLength": 240
+          "maxLength": 600
         },
         "stakes": {
           "type": "string",
-          "description": "Consequences of action or inaction",
+          "description": "One or two full sentences: what happens to whom if nobody helps, and what gets better if somebody does",
           "minLength": 6,
-          "maxLength": 160
+          "maxLength": 300
         }
       },
-      "description": "Open-ended plot situation connecting the locals, threat, and landmarks with multiple ways to engage."
+      "description": "What is going on here. It connects the people, the threat and the things, and can be solved in more than one way."
     }
   },
-  "description": "Complete setting-authentic region bundle authored for the campaign."
+  "description": "The people, things and situation of one place."
 }

@@ -14,6 +14,7 @@ lines:
 <name> | <squares it passes> | path | width <metres> | surface <what it is made of, 2 to 4 words>
 
 Rules:
+- Write names and descriptions in everyday words: say plainly what is there.
 - What the places are, how many kinds there are and how they lie to each other is your decision alone; it follows from the world and this area. 2 to 9 letters. "height" is metres of the ground; neighbouring places differ by 20 m at most.
 - "people yes" where somebody lives or works. The story begins in square F6: its letter fits what is said about the beginning.
 - Lines run through several places. 0 to 4 lines: "channel" lowers the ground; add "liquid" with a colour only if something flows in it, and "glow 1" if it shines. "path" is a way to walk or drive. A channel follows low places. List the squares a line passes, in order. A line that leaves the area ends at the edge of the map.

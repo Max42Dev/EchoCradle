@@ -1,2 +1,2 @@
 # text
-Greetings! Tell me what is happening here and how I can get involved.
+Hello! What is going on here, and is there anything I can do to help?

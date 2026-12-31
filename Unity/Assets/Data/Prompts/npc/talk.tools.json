@@ -15,7 +15,7 @@
         "properties": {
           "mood": {
             "type": "string",
-            "description": "Your updated mood word",
+            "description": "Your mood now, one common adjective",
             "minLength": 2,
             "maxLength": 32
           },
@@ -27,9 +27,9 @@
           },
           "memory_note": {
             "type": "string",
-            "description": "Subjective recollection of what happened",
+            "description": "What you will remember about this moment and what you think of it, 1-2 full sentences in first person",
             "minLength": 4,
-            "maxLength": 160
+            "maxLength": 300
           }
         }
       }
