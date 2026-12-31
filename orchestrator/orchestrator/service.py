@@ -541,13 +541,13 @@ class _Runtime:
         self.facade: Any = None
         self.model_store: ModelStore | None = None
         self.store_lock = store_lock
-        # One executor per role: one model instance never runs two jobs at once (the 3D
-        # roles: up to their pipeline's parallel_jobs, which the scheduler enforces),
+        # One executor per role: one model instance never runs two jobs at once (text and
+        # the 3D roles: up to their pipeline's parallel_jobs, which the scheduler enforces),
         # different roles may overlap whenever admission says they fit.
         self.executors = {
             name: concurrent.futures.ThreadPoolExecutor(
                 max_workers=(PARALLEL_JOBS_LIMIT if name in (
-                    "object_3d", "image_to_3d", "animation") else 1),
+                    "agentic", "object_3d", "image_to_3d", "animation") else 1),
                 thread_name_prefix=name)
             for name in (*ROLES, "control")
         }
@@ -1556,8 +1556,7 @@ class _Runtime:
             # A reasoning call's thinking allowance comes on top of max_tokens (the
             # answer's budget), so prompt, thinking and answer must all fit.
             allowance = host.reasoning_allowance(spec.reasoning, spec.reasoning_budget)
-            tokens = host._post("/tokenize", {"content": serialized}).get("tokens")
-            if (not isinstance(tokens, list) or len(tokens) + image_tokens + allowance
+            if (host.count_tokens(serialized) + image_tokens + allowance
                     + spec.max_tokens + 256 > window):
                 raise ServiceError("CONTEXT_LIMIT", f"Prompt, reasoning allowance "
                                    f"({allowance}) and output exceed the {window}-token "

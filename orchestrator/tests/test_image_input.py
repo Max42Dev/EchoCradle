@@ -444,7 +444,7 @@ def budget_host(tokens: int, seen: list) -> SimpleNamespace:
     return SimpleNamespace(
         context_window=context_window, reasoning_allowance=reasoning_allowance,
         stream_chat_with_tools=chat,
-        _post=lambda path, payload: seen.append(payload) or {"tokens": [0] * tokens},
+        count_tokens=lambda text: seen.append(text) or tokens,
         image_tokens=lambda images: sum(1000 for _ in images))
 
 
@@ -464,7 +464,7 @@ def test_budget_counts_image_tokens(tokens: int, fits: bool) -> None:
             assert caught.value.code == "CONTEXT_LIMIT"
             return
         assert service._infer(job)["text"] == "a red square"
-        tokenized = seen[0]["content"]
+        tokenized = seen[0]
         assert "<image>" in tokenized and "base64" not in tokenized
         assert seen[1][0]["content"][1] == {"type": "image", "data": png()}
     finally:

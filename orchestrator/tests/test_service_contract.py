@@ -61,7 +61,7 @@ def test_inference_accepts_admitted_schema_roots(schema: dict, output: str) -> N
     service.loop = asyncio.new_event_loop()
     service.facade = facade(text=SimpleNamespace(loaded_model_id="offline",
         context_window=context_window, reasoning_allowance=reasoning_allowance,
-        _post=lambda *args: {"tokens": [1]},
+        count_tokens=lambda text: 1,
         stream_chat=lambda *args, **kwargs: iter([output]),
     ))
     job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "json_schema": schema}))
@@ -94,7 +94,7 @@ def test_long_texts_and_extra_fields_do_not_discard_an_answer(output: str, accep
     service.loop = asyncio.new_event_loop()
     service.facade = facade(text=SimpleNamespace(loaded_model_id="offline",
         context_window=context_window, reasoning_allowance=reasoning_allowance,
-        _post=lambda *args: {"tokens": [1]},
+        count_tokens=lambda text: 1,
         stream_chat=lambda *args, **kwargs: iter([output]),
     ))
     job = service.submit(JobSpec.parse({"kind": "text", "priority": "interactive", "text": "test", "json_schema": REGION}))
@@ -244,7 +244,7 @@ def test_tool_records_preserve_real_host_order_and_model_ids() -> None:
 
     service.facade = facade(text=SimpleNamespace(
         context_window=context_window, reasoning_allowance=reasoning_allowance,
-        _post=lambda *args: {"tokens": [1]},
+        count_tokens=lambda text: 1,
         stream_chat_with_tools=chat,
     ))
     try:
@@ -353,7 +353,7 @@ def test_real_host_reports_delivery_only_on_continuation_response(ending: str) -
     }), "offline", float("inf"))
     host = TextHost(base_url="http://offline")
     host._model = SimpleNamespace(descriptor=SimpleNamespace(id="offline", params={}))
-    host._post = lambda *args: {"tokens": [1]}
+    host.count_tokens = lambda text: 1
     requests = []
 
     def chunks(payload: dict, **kwargs: object):

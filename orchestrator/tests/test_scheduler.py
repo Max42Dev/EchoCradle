@@ -688,3 +688,31 @@ def test_idle_is_reported_once_after_the_last_work(rig):
     r.clock[0] += 5
     r.scheduler.pump()
     assert len(r.idled) == 2
+
+
+# -- text slots -----------------------------------------------------------------
+
+def test_background_text_leaves_the_last_slot_to_the_player(rig):
+    r = rig({"agentic": 6}, resident={"agentic": 6}, parallel={"agentic": 2})
+    r.submit("region", "agentic", "background")
+    r.submit("quest", "agentic", "blocking")
+    assert r.started() == ["region"]
+    assert r.phase("quest") == ("waiting_resources", {"reason": "model_busy"})
+    r.submit("answer", "agentic", "interactive")
+    assert r.started() == ["region", "answer"]  # Beside the long text, not after it.
+    r.submit("answer-2", "agentic", "interactive")
+    assert r.phase("answer-2") == ("waiting_resources", {"reason": "model_busy"})
+    r.finish("region")
+    assert r.started()[-1] == "answer-2"  # Before the older preparation text.
+    r.finish("answer")
+    assert r.phase("quest")[1] == {"reason": "model_busy"}
+    r.finish("answer-2")
+    assert r.started()[-1] == "quest"
+    assert r.hosts["agentic"].loads == 1
+
+
+def test_two_players_get_both_text_slots(rig):
+    r = rig({"agentic": 6}, resident={"agentic": 6}, parallel={"agentic": 2})
+    r.submit("one", "agentic", "interactive")
+    r.submit("two", "agentic", "interactive")
+    assert r.started() == ["one", "two"]

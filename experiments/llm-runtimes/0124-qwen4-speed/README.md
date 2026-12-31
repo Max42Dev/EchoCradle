@@ -128,3 +128,21 @@ cap: the bigger Qwen4 evicts the picture model at load, which needs ~50 s to com
   another model works.
 - **The engine can count too much memory as free** (8.2 GiB, nvidia-smi 6.4, picture model
   loaded): it gave nothing back. The request is repeated in the engine's own numbers.
+
+### 4. Two requests at once (2026-12-31): kept
+
+`TEXT_SLOTS = 2`; the scheduler keeps the last slot for interactive jobs. One run of
+`src/two_slots.py` through the service, 9.8 GiB expert cache, no game running:
+
+| | Writing | Reading |
+| --- | --- | --- |
+| Chat alone | 60-62 tok/s (54 after the busy phase) | 948-965 tok/s |
+| Script alone | 118 tok/s | 1114 tok/s |
+| Chat beside a long region text | 41-43 tok/s, answer in 3.7-4.4 s | 939-955 tok/s |
+| That region text | 41.5 tok/s | 801 tok/s |
+
+- One slot was not measured again on this PC. Section 3 has 45-54 tok/s (chat) and
+  117-123 tok/s (script) on another rented PC, so the comparison is only approximate.
+- The two slots take 0.85 GiB at 32k tokens. Peak 16.5 GiB with a 9.8 GiB cache, so the base
+  is 6.7 GiB instead of 6.3.
+- `STRATA_SLOT_KV_ELASTIC=1` (slot memory on demand) stays off beside `vram_elastic`.

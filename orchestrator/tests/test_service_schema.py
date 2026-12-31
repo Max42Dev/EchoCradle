@@ -55,7 +55,7 @@ def test_server_constrains_and_validates_output(output: str, valid: bool) -> Non
     runtime.sessions = {}
     runtime.facade = SimpleNamespace(text=SimpleNamespace(
         stream_chat=chat, context_window=context_window, reasoning_allowance=reasoning_allowance,
-        _post=lambda *args: {"tokens": [1]},
+        count_tokens=lambda text: 1,
     ))
     job = SimpleNamespace(
         spec=JobSpec.parse({"kind": "text", "priority": "interactive", "text": "Name?", "json_schema": SCHEMA}),

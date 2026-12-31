@@ -15,8 +15,10 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
   which keeps the total time of a batch short. A running job is never interrupted and
   no job is ever dropped or skipped.
 * One model instance runs one job at a time, or ``parallel(role)`` jobs for a role whose
-  pipeline serves several at once (Dust's model slots): a ready job whose role is full
-  waits (``model_busy``) without holding back other roles.
+  pipeline serves several at once (the slots of Dust and the text model): a ready job
+  whose role is full waits (``model_busy``) without holding back other roles.
+* The last slot of an interactive model is for the player: other jobs never take it, so
+  one long text in the background does not make a character's answer wait.
 * A job whose provisioning is unfinished waits (``provisioning``) without holding
   back others: it does not consume memory yet.
 * Gaps are filled: a job that does not fit in memory (``resources``) waits, and any
@@ -283,10 +285,14 @@ class Scheduler:
         self._dirty = True
         self._lock.notify_all()
 
-    def _full(self, role: str) -> bool:
-        """(Lock held) The role runs as many jobs as it may (or is being restored)."""
+    def _full(self, role: str, priority: str) -> bool:
+        """(Lock held) No slot of the role is free for a job of ``priority`` (or the model
+        is being restored). The last slot of an interactive model is kept for the player."""
         keys = self._busy.get(role, ())
-        return f"warm:{role}" in keys or len(keys) >= max(1, self._parallel(role))
+        slots = self._parallel(role)
+        if role in self.interactive and priority != "interactive":
+            slots -= 1
+        return f"warm:{role}" in keys or len(keys) >= max(1, slots)
 
     def _vacate(self, role: str, key: str) -> bool:
         """(Lock held) Drop one running key of ``role``; whether it was running."""
@@ -411,7 +417,7 @@ class Scheduler:
                     self._set(entry, "waiting_resources",
                               {"reason": "queued_behind", "job": holder.key}, notes)
                     continue
-                if self._full(entry.role):
+                if self._full(entry.role, entry.priority):
                     self._set(entry, "waiting_resources", {"reason": "model_busy"}, notes)
                     continue
                 if (self._restore and entry.priority != "interactive"

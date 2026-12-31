@@ -13,7 +13,9 @@ Every call names its reasoning mode and, optionally, the context window it needs
 running one restarts the server with a larger power-of-two bucket (bounded by the model's
 ``max_context``) once in-flight calls have finished.
 
-One request runs at a time (the orchestrator runs one text job at once). Strata finds a
+Up to ``TEXT_SLOTS`` requests run at once. One alone takes Strata's normal path; a second one
+shares the speed with it. Each slot keeps its own KV cache in VRAM (0.42 GiB at 32k tokens);
+Strata cannot lend it to the expert cache together with ``vram_elastic``. Strata finds a
 conversation it has seen by its text and keeps parked conversations in RAM, so a turn that
 continues one processes only its new tokens.
 
@@ -43,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from orchestrator.catalog import FileRole
+from orchestrator.config import TEXT_SLOTS
 from orchestrator.hosts.base import HostError
 from orchestrator.images import (IMAGES_LIMIT, ImageError, ImageInput, estimate_tokens,
                                  openai_messages, tool_message)
@@ -299,6 +302,14 @@ class TextHost:
             pass
 
     # -- inference ---------------------------------------------------------
+
+    def count_tokens(self, text: str) -> int:
+        """Tokens of ``text``; holds the server, which another call may want to restart."""
+        with self._lease():
+            tokens = self._post("/tokenize", {"content": text}).get("tokens")
+        if not isinstance(tokens, list):
+            raise HostError("unexpected tokenize payload")
+        return len(tokens)
 
     def _payload(
         self,
@@ -948,7 +959,7 @@ class TextHost:
                                    max(0, self.context - self.default_context))
         wanted = max(0.0, plan.expert_cache_gib + gib)
         cache, free = self._keep_vram_free(free_gib - gib)
-        if cache > wanted:
+        if cache - wanted > 1 / 1024:  # More than a rounded MiB.
             # The engine takes "free" from CUDA, which can miss other programs' memory on
             # Windows (1.8 GiB too much beside the picture model: nothing was given back,
             # exp. 0124). Ask again in its own numbers.
@@ -961,7 +972,7 @@ class TextHost:
         """The engine resizes until it sees ``gib`` free; returns its (cache, free) in GiB."""
         request = urllib.request.Request(
             f"{self._base()}/v1/vram", headers={"Content-Type": "application/json"},
-            data=json.dumps({"reserve_mib": math.ceil(max(0.0, gib) * 1024)}).encode())
+            data=json.dumps({"reserve_mib": math.ceil(round(max(0.0, gib) * 1024, 3))}).encode())
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 answer = json.load(response)
@@ -1035,7 +1046,8 @@ class TextHost:
             "exe": str(engine), "cwd": str(control), "tokenizer": str(pack / "tokenizer"),
             "model_name": model.descriptor.id, "arch": "qwen4exp",
             "log": str(pack / "home" / "engine.log"), "lib_dirs": [], "port": self.port,
-            "drafting": "off", "gpu": self.main_gpu or 0, "gpus_asked": True,
+            "drafting": "off", "parallel": TEXT_SLOTS,
+            "gpu": self.main_gpu or 0, "gpus_asked": True,
             "open_browser": False, "vram_elastic": True, "engine_silence_s": ENGINE_SILENCE_S, "env": ENGINE_ENV,
             "args": ["--pack", str(pack), "--native", str(dense),
                      "--native-dense-gguf", str(dense), "--ple-gguf", str(table),

@@ -23,6 +23,9 @@ CAPABILITIES = ("agentic", "tts", "stt", "image", "object_3d", "image_to_3d", "a
 DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "object_3d", "image_to_3d", "animation")
 #: Most jobs of one role that may run at once (a pipeline's ``parallel_jobs``).
 PARALLEL_JOBS_LIMIT = 8
+#: Text requests the loaded text model answers at once. The scheduler keeps the last one
+#: free for the player (``Scheduler._full``). More would not help much: they share the GPU.
+TEXT_SLOTS = 2
 
 
 class ConfigurationError(ValueError):

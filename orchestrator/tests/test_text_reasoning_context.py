@@ -316,7 +316,7 @@ def _budget_host(tokens: int, seen: list[dict]) -> SimpleNamespace:
 
     return SimpleNamespace(context_window=context_window,
                            reasoning_allowance=reasoning_allowance, stream_chat=stream_chat,
-                           _post=lambda *args: {"tokens": [0] * tokens})
+                           count_tokens=lambda text: tokens)
 
 
 def test_budget_uses_the_default_window() -> None:
@@ -362,7 +362,7 @@ def test_window_above_the_model_maximum_is_a_context_limit() -> None:
         raise ContextLimitError(requested or 0, 16384)
 
     host = SimpleNamespace(context_window=limited,
-                           _post=Mock(side_effect=AssertionError("no tokenize")))
+                           count_tokens=Mock(side_effect=AssertionError("no tokenize")))
     with pytest.raises(ServiceError) as caught:
         _schema_runtime(host)._infer(_job(context_window=65536))
     assert caught.value.code == "CONTEXT_LIMIT" and "16384" in caught.value.message
@@ -379,7 +379,7 @@ def test_tool_path_forwards_reasoning_and_window() -> None:
 
     service.facade = facade(text=SimpleNamespace(
         context_window=context_window, reasoning_allowance=reasoning_allowance,
-        _post=lambda *args: {"tokens": [1]},
+        count_tokens=lambda text: 1,
         stream_chat_with_tools=chat,
     ))
     job = _Job(str(uuid4()), JobSpec.parse({**TEXT, "reasoning": "low",
@@ -481,6 +481,30 @@ def test_restart_waits_for_in_flight_calls(served) -> None:
     with host._lease():
         assert host._active == 1
     assert host._active == 0 and not host._restarting
+
+
+def test_restart_waits_for_a_token_count(served) -> None:
+    host, starts = served
+    counting, release = threading.Event(), threading.Event()
+
+    def post(path: str, payload: dict) -> dict:
+        counting.set()
+        assert release.wait(5)
+        return {"tokens": [1, 2, 3]}
+    host._post = post  # type: ignore[method-assign]
+    counts: list[int] = []
+    counter = threading.Thread(target=lambda: counts.append(host.count_tokens("three words")))
+    counter.start()
+    assert counting.wait(5)
+    before = len(starts)
+    grower = threading.Thread(target=host.ensure_context, args=(12000,))
+    grower.start()
+    grower.join(0.2)
+    assert grower.is_alive() and len(starts) == before
+    release.set()
+    counter.join(5)
+    grower.join(5)
+    assert counts == [3] and len(starts) == before + 1
 
 
 def test_failed_growth_restores_the_previous_context(served, monkeypatch) -> None:

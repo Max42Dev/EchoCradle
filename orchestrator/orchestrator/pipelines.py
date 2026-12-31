@@ -17,7 +17,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .catalog import Catalog, ModelDescriptor
-from .config import CAPABILITIES, PARALLEL_JOBS_LIMIT, ConfigurationError, finite_nonnegative
+from .config import (CAPABILITIES, PARALLEL_JOBS_LIMIT, TEXT_SLOTS, ConfigurationError,
+                     finite_nonnegative)
 from .placement import TextPlacement
 from .runtimes import RuntimeCatalog
 
@@ -388,6 +389,8 @@ class PipelineCatalog:
                     cuda_resident = full.vram_gib
                     cuda_ram = resident_ram = full.ram_gib
                     limits["placement"] = "adaptive: experts in RAM, spare VRAM caches them"
+                if text:
+                    limits["parallel_jobs"] = TEXT_SLOTS
                 entries.append(PipelineDescriptor(
                     id=f"{model.id}:{device}", capability=capability,
                     model_ids=(model.id,), asset_ids=assets,

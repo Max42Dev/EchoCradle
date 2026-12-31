@@ -163,7 +163,7 @@ def test_the_service_runs_one_round_and_returns_it() -> None:
 
     host = SimpleNamespace(context_window=context_window,
                            reasoning_allowance=reasoning_allowance, chat_round=chat_round,
-                           _post=lambda *args: {"tokens": [0]})
+                           count_tokens=lambda text: 1)
     runtime = object.__new__(_Runtime)
     runtime.sessions = {}
     runtime.facade = SimpleNamespace(text=host)

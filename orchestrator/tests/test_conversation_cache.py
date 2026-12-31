@@ -71,7 +71,7 @@ def test_service_forwards_the_conversation_to_the_host(conversation: str | None)
 
     host = SimpleNamespace(context_window=context_window,
                            reasoning_allowance=reasoning_allowance, stream_chat=stream_chat,
-                           _post=lambda *args: {"tokens": [0]})
+                           count_tokens=lambda text: 1)
     spec = JobSpec.parse({**TEXT, "json_schema": {"type": "string"},
                           "conversation_id": conversation})
     job = SimpleNamespace(spec=spec, should_stop=lambda: False)
