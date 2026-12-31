@@ -158,7 +158,9 @@ Shader "EchoCradle/PlaceLiquid"
 
                 float fresnel = 0.02 + 0.98 * pow(1 - saturate(dot(normal, view)), 5);
                 float3 bounce = reflect(-view, normal);
-                bounce.y = abs(bounce.y);
+                // A steep wave would mirror flat over the water and pick up single spots of the shore.
+                bounce.y = max(abs(bounce.y), 0.75 * abs(view.y));
+                bounce = normalize(bounce);
                 half3 sky = GlossyEnvironmentReflection(bounce, 0.08, 1);
                 half4 near = Mirror(i.positionWS, bounce, EchoHash(i.positionCS.xy));
                 half3 mirrored = lerp(sky, near.rgb, near.a);

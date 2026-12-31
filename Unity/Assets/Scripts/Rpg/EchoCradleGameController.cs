@@ -514,6 +514,7 @@ namespace EchoCradle.Rpg
             {
                 cam.position = _cameraOverridePosition;
                 cam.LookAt(_cameraOverrideTarget);
+                FocusOnTalk(cam.position);
                 return;
             }
             if (_playerObject == null) return;

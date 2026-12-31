@@ -93,6 +93,33 @@ namespace EchoCradle.Tests
         }
 
         [Test]
+        public void Liquid_AlwaysStandsInAHollow_AndNoneIsDry()
+        {
+            GridMap map = GridMapReader.Read("name: A\nlegend:\na | shore | height 0 | shape flat | liquid none | surface mud\n" +
+                "b | open lake | height -2 | shape flat | liquid lake water #203038 | surface mud\nrows:\naaaaabbbbb");
+            Assert.That(map.Legend[0].Liquid, Is.Empty);
+            Assert.That(map.Legend[0].Shape, Is.EqualTo("flat"));
+            Assert.That(map.Legend[1].Liquid, Is.EqualTo("lake water #203038"));
+            Assert.That(map.Legend[1].Shape, Is.EqualTo("basin"));
+        }
+
+        [Test]
+        public void Lake_IsAsDeepAsTheMapSays()
+        {
+            GridMap map = GridMapReader.Read("name: A\nlegend:\ng | shore | height 0 | shape flat | liquid none | surface mud\n" +
+                "s | shallows | height -0.4 | shape basin | liquid water #203038 | surface mud\n" +
+                "d | deep water | height -2.5 | shape basin | liquid water #203038 | surface mud\nrows:\n" +
+                "gggggggggg\ngggggggggg\ngsssssdddg\ngsssssdddg\ngsssssdddg\ngsssssdddg\ngsssssdddg\ngggggggggg\ngggggggggg\ngggggggggg\nsurfaces:\nmud | #403020");
+            GridMapReader.LinkSurfaces(map, null, Array.Empty<MapLine>());
+            PlaceGround ground = PlaceGroundBuilder.Land(new WorldAtlas { Seed = 5u }, 55, 55, map);
+            float Depth(float x, float z) => ground.WaterAt(x, z) - ground.HeightAt(x, z);
+            Assert.That(Depth(-30f, 7.5f), Is.InRange(0.3f, 1.1f), "One can wade.");
+            Assert.That(Depth(37f, 7.5f), Is.InRange(2f, 3.5f), "One must swim.");
+            Assert.That(Depth(0f, -60f), Is.LessThan(0f), "The shore is dry.");
+            Assert.That(ground.HeightAt(-30f, 60f) - ground.WaterAt(-30f, 7.5f), Is.InRange(-0.5f, 1.5f), "The surface lies just below the banks.");
+        }
+
+        [Test]
         public void SurfaceNone_IsNoMaterial()
         {
             GridMap map = GridMapReader.Read("name: A\nsteep: none\nlegend:\na | meadow | height 0 | surface grass\nrows:\naaaaaaaaaa\n" +

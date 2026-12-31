@@ -75,6 +75,7 @@ namespace EchoCradle.Rpg
                     case "people": legend.People = value.StartsWith("y", StringComparison.OrdinalIgnoreCase); break;
                 }
             }
+            if (legend.Liquid.Length > 0) legend.Shape = "basin"; // Only a hollow holds a liquid.
             map.Legend.Add(legend);
         }
 
@@ -318,7 +319,7 @@ namespace EchoCradle.Rpg
         private static string Liquid(string value)
         {
             string v = Regex.Replace(value ?? "", @"^(with|by)\s+", "").Trim();
-            return v.Equals("none", StringComparison.OrdinalIgnoreCase) || v.Equals("dry", StringComparison.OrdinalIgnoreCase) ||
+            return Regex.IsMatch(v, @"^none\b", RegexOptions.IgnoreCase) || v.Equals("dry", StringComparison.OrdinalIgnoreCase) ||
                    v.Equals("empty", StringComparison.OrdinalIgnoreCase) ? "" : v;
         }
 

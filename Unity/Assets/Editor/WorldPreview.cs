@@ -89,7 +89,16 @@ namespace EchoCradle.Editor
                     float turn = (float)((hour - 12) * 15 * Mathf.Deg2Rad);
                     Shoot(camera, ground, new Vector3(0f, 6f, 0f), new Vector3(-Mathf.Sin(turn) * 30f, 22f, -Mathf.Abs(Mathf.Cos(turn)) * 30f), output, name + "-sky");
                 }
-                if (file == "valley" && Array.IndexOf(Environment.GetCommandLineArgs(), "-flicker") >= 0) Flicker(camera, ground, heavens, air, atlas.Seed, At);
+                if (file == "valley" && Array.IndexOf(Environment.GetCommandLineArgs(), "-flicker") >= 0)
+                {
+                    // Grass, specks and mist move by themselves: still air, so that only shadows can move.
+                    SkyAir windy = air;
+                    air.Wind = air.Mist = 0f;
+                    sky.Air = null;
+                    Flicker(camera, ground, heavens, air, atlas.Seed, At);
+                    air = windy;
+                    sky.Air = map.Sky.Air;
+                }
                 view.Dispose();
                 sky.Dispose();
                 tracks.Dispose();

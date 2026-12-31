@@ -191,7 +191,10 @@ namespace EchoCradle.Rpg
             }
         }
 
-        /// <summary>Connected basin squares share one flat liquid surface, and their shore is never lower than it.</summary>
+        /// <summary>
+        /// Connected basin squares share one flat liquid surface, and their shore is never lower than it.
+        /// The height in the map is the depth (-0.4 to wade, -2 to swim): the surface itself lies just below the banks.
+        /// </summary>
         private static void Basins(PlaceGround ground, float[] wet, float[] legendLevel)
         {
             var seen = new bool[N * N];
@@ -221,13 +224,15 @@ namespace EchoCradle.Rpg
                     open.Push(j);
                 }
                 var core = pool.Where(i => wet[i] > 0.5f).ToList();
-                float level = core.Average(i => ground.Heights[i]) + 2.1f;
+                // The land without the hollow (its noise is 3 m deep); above 0 the whole lake lies higher.
+                float level = core.Average(i => ground.Heights[i] + 3f - Mathf.Min(0f, legendLevel[i])) - 0.35f;
                 byte liquid = LiquidIndex(ground, LiquidOf(ground, start));
                 foreach (int i in pool)
                 {
                     float shore = TerrainNoise.Step(0.5f, 0.12f, wet[i]);
-                    float bed = level - 2.6f * TerrainNoise.Step(0.4f, 0.95f, wet[i]) + 0.4f * shore;
-                    ground.Heights[i] = wet[i] > 0.5f ? Mathf.Min(ground.Heights[i], bed)
+                    float depth = Mathf.Clamp(0.3f - legendLevel[i], 0.4f, 4f) + 0.15f * TerrainNoise.Smooth(i % N * 0.13f, i / N * 0.13f, 77u);
+                    float bed = level - depth * TerrainNoise.Step(0.4f, 0.95f, wet[i]) + 0.4f * shore;
+                    ground.Heights[i] = wet[i] > 0.5f ? bed
                         : Mathf.Max(ground.Heights[i], TerrainNoise.Lerp(level - 0.1f, level + 0.5f, shore));
                     if (wet[i] > 0.2f) { ground.Water[i] = level; ground.LiquidAt[i] = liquid; }
                 }

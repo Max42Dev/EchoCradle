@@ -16,6 +16,7 @@ namespace EchoCradle.Rpg
     /// screenshots, selects and interacts with a generated prop and NPC through the normal
     /// raycast/interaction paths, saves and writes scene-asset-smoke.json. No fakes.
     /// With --scene-asset-smoke-quick it talks, walks into the next place and talks again.
+    /// With --scene-asset-smoke-feel it talks with somebody (soft background) and fights until a blow lands.
     /// With --scene-asset-smoke-motion it stops after the animation checks (walk, run, jump).
     /// </summary>
     public sealed class SceneAssetSmokeDriver : MonoBehaviour
@@ -104,6 +105,13 @@ namespace EchoCradle.Rpg
             if (Array.IndexOf(args, "--scene-asset-smoke-sky") >= 0)
             {
                 yield return SkyTour(report, steps);
+                Finish(report, steps.All(x => (bool?)x["ok"] == true));
+                yield break;
+            }
+
+            if (Array.IndexOf(args, "--scene-asset-smoke-feel") >= 0)
+            {
+                yield return CheckFeel(steps);
                 Finish(report, steps.All(x => (bool?)x["ok"] == true));
                 yield break;
             }
@@ -361,6 +369,47 @@ namespace EchoCradle.Rpg
             repo.SaveToDisk();
             report["saveFolder"] = repo.SaveFolder;
             report["places"] = new JArray(repo.Regions.Values.Select(r => $"{WorldAtlas.Key(r.PlaceX, r.PlaceY)} {r.Name}"));
+        }
+
+        /// <summary>--scene-asset-smoke-feel: the soft background of a talk, and the short stop when a blow lands.</summary>
+        private IEnumerator CheckFeel(JArray steps)
+        {
+            WorldObjectView npc = _game.SpawnedViews.Values.FirstOrDefault(v => v != null && v.Kind == WorldObjectKind.Npc);
+            if (npc != null)
+            {
+                FrameEntity(npc);
+                yield return Shot("before-talk");
+                Task chat = _game.TalkToNpcForTestAsync(npc.EntityId, "What is the news around here?");
+                yield return Shot("talk");
+                while (!chat.IsCompleted) yield return null;
+                steps.Add(new JObject { ["step"] = "talk", ["ok"] = !chat.IsFaulted, ["reply"] = _game.NarratorBanner });
+                _game.EndConversation();
+            }
+
+            string id = _game.SpawnedViews.Values.FirstOrDefault(v => v != null && v.Kind == WorldObjectKind.Monster)?.EntityId;
+            float slowest = 1f, flattest = 1f;
+            int strikes = 0;
+            for (; id != null && strikes < 12 && slowest >= 1f; strikes++)
+            {
+                if (!_game.SpawnedViews.TryGetValue(id, out WorldObjectView target) || target == null) break;
+                FrameEntity(target);
+                yield return new WaitForSeconds(0.3f);
+                float tall = target.transform.localScale.y;
+                _game.TriggerPrimaryInteraction(target);
+                bool shot = false;
+                for (float end = Time.unscaledTime + 1.2f; Time.unscaledTime < end;)
+                {
+                    yield return null;
+                    slowest = Mathf.Min(slowest, Time.timeScale);
+                    if (_game.SpawnedViews.TryGetValue(id, out target) && target != null) flattest = Mathf.Min(flattest, target.transform.localScale.y / tall);
+                    if (shot || flattest > 0.97f) continue;
+                    shot = true;
+                    StartCoroutine(Shot("blow"));
+                }
+            }
+            steps.Add(new JObject { ["step"] = "blow", ["ok"] = slowest < 0.1f && flattest < 0.97f && Time.timeScale == 1f, ["strikes"] = strikes,
+                ["slowestTime"] = slowest, ["flattest"] = Math.Round(flattest, 3), ["message"] = _game.NarratorBanner });
+            _game.ClearCameraOverride();
         }
 
         /// <summary>--scene-asset-smoke-sky: one game day in pictures, a full rest, and the time a frame takes.</summary>

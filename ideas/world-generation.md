@@ -62,7 +62,8 @@ One height per metre, computed off the main thread, the same for the same maps a
    exists yet, and borders always fit.
 3. Lines: `channel` lowers the ground, `path` smooths it. Rivers and ways of the area map cross places
    at points fixed by the area map. Where a way crosses a channel there is a bridge.
-4. Fill basins and channels with liquid.
+4. Fill basins and channels with liquid. A basin is as deep as its height in the map says (-0.4 to wade, -2 to swim),
+   and ground with a liquid always becomes a basin.
 5. What was built on it (section 4): paint areas and ways, level the ground under big things.
 
 Not possible with one height per point: caves, overhangs, floating islands.
