@@ -17,6 +17,10 @@ Unity coroutine tests/setup/teardown are rejected, not silently counted as passe
 PlayMode tests and UTF-specific log assertion handling are outside this harness.
 Do not use this as a general replacement for the Unity Test Framework.
 
+Tests with real models: add `-realModels` to run only the explicit tests (about 5 minutes;
+results in `Unity/Logs/real-model-nunit-tests.xml`). They start their own orchestrator with
+the game's configuration, so stop a running one first.
+
 Results: `Unity/Logs/project-nunit-tests.xml` contains the complete NUnit assembly
 result tree, including failure stacks and explicit skip reasons. The editor exits
 0 only with passing tests, no failures and no inconclusive results; otherwise 1
@@ -30,5 +34,5 @@ Verified 2026-10-25, Unity 6000.6.3f1:
 - Cancellation tests now wait for confirmed client admission/status before cancelling;
   cancellation endpoint assertions remain enforced. Cancellation-subtype handling and
   relative native VAD deployment paths are covered.
-- Both `RealOrchestratorTests` remain explicit and skipped. This diagnostic test run
+- Both `RealOrchestratorTests` remain explicit and skipped in a normal run. This diagnostic test run
   starts no model generation and does not certify the separate live player flow.

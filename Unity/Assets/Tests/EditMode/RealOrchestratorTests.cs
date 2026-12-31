@@ -11,14 +11,39 @@ using UnityEngine;
 
 public sealed class RealOrchestratorTests
 {
+    /// <summary>Starts the service with the game's configuration and waits until its models are loaded.</summary>
+    private static async Task<OwnedOrchestrator> StartLikeTheGameAsync(JObject config, CancellationToken stop)
+    {
+        // The paths in the config are relative to the Unity project; the service needs full ones.
+        string project = Path.GetDirectoryName(Application.dataPath);
+        OwnedOrchestrator owner = await OwnedOrchestrator.StartAsync(
+            Path.GetFullPath(Path.Combine(project, (string)config["service"]["pythonExecutable"])),
+            Path.GetFullPath(Path.Combine(project, (string)config["service"]["packageRoot"])), stop,
+            Path.GetFullPath(Path.Combine(project, "Assets/Data/OrchestratorGame.json")));
+        try
+        {
+            while (true)
+            {
+                string state = (string)(await owner.Client.CapabilitiesAsync(stop))["state"];
+                if (state == "ready") return owner;
+                Assert.That(state, Is.Not.EqualTo("failed").And.Not.EqualTo("stopped").And.Not.EqualTo("draining"));
+                await Task.Delay(250, stop);
+            }
+        }
+        catch
+        {
+            await owner.CloseAsync();
+            throw;
+        }
+    }
+
     [Test, Explicit("Runs the production interview prompts against cached local models."), Timeout(420000)]
     public async Task CachedVoiceService_ProductionInterviewRecordsDirectAnswersAndCorrection()
     {
         JObject config = JObject.Parse(File.ReadAllText(Path.Combine(Application.dataPath, "Data/Interview.json")));
         using (var stop = new CancellationTokenSource(TimeSpan.FromMinutes(6)))
         {
-            OwnedOrchestrator owner = await OwnedOrchestrator.StartAsync(
-                (string)config["service"]["pythonExecutable"], (string)config["service"]["packageRoot"], stop.Token);
+            OwnedOrchestrator owner = await StartLikeTheGameAsync(config, stop.Token);
             try
             {
                 var state = new InterviewState((JObject)config["schema"]);
@@ -64,10 +89,9 @@ public sealed class RealOrchestratorTests
     public async Task CachedVoiceService_NativeUnityClientRunsToolsTtsAndStt()
     {
         JObject config = JObject.Parse(File.ReadAllText(Path.Combine(Application.dataPath, "Data/Interview.json")));
-        string root = Path.GetFullPath(Path.Combine(Application.dataPath, "..", (string)config["service"]["packageRoot"]));
         using (var stop = new CancellationTokenSource(TimeSpan.FromMinutes(4)))
         {
-            OwnedOrchestrator owner = await OwnedOrchestrator.StartAsync((string)config["service"]["pythonExecutable"], root, stop.Token);
+            OwnedOrchestrator owner = await StartLikeTheGameAsync(config, stop.Token);
             try
             {
                 int calls = 0;

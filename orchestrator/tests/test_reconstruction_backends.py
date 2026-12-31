@@ -684,8 +684,8 @@ def test_rasterizer_depth_and_coverage():
     assert (face_id[face_id >= 0] == 1).all()
 
 
+@pytest.mark.worker_python
 def test_bake_uses_reference_colour_on_visible_side_and_gltf_v_down():
-    pytest.importorskip("scipy")
     # A front-facing quad (normal +Z) filling the reference: left half red, right
     # half blue over green. UVs: u = x, v = 1 - y (glTF: v grows downwards).
     vertices = np.array([[-0.5, 0, 0], [0.5, 0, 0], [0.5, 1, 0], [-0.5, 1, 0]], dtype=float)
@@ -706,9 +706,8 @@ def test_bake_uses_reference_colour_on_visible_side_and_gltf_v_down():
     assert tuple(texture[28, 28]) == (0, 255, 0)  # bottom right
 
 
+@pytest.mark.worker_python
 def test_camera_fit_recovers_yaw_of_asymmetric_prop():
-    pytest.importorskip("scipy")
-    pytest.importorskip("PIL")
     # An L-shaped block: silhouette depends on yaw.
     boxes = [((-0.5, 0, -0.1), (0.5, 0.3, 0.1)), ((0.3, 0, -0.1), (0.5, 0.8, 0.1)),
              ((-0.5, 0, -0.6), (-0.3, 0.3, 0.1))]
@@ -831,8 +830,8 @@ def test_outward_flips_only_inverted_meshes():
     assert np.array_equal(mesh_contract.outward(vertices, inverted), faces)
 
 
+@pytest.mark.worker_python
 def test_keep_object_drops_specks_and_rejects_empty_foreground():
-    pytest.importorskip("scipy")
     from orchestrator.visual_workers import foreground
 
     alpha = np.zeros((64, 64), dtype=np.uint8)

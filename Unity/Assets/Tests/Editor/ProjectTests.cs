@@ -19,7 +19,8 @@ namespace EchoCradle.Editor
     /// Diagnostic runner for ordinary project NUnit tests inside the real engine.
     /// Deliberately does not enter UTF's package-global prebuild pipeline (the
     /// performance package hangs there). Not a replacement for UTF/PlayMode runs.
-    /// Explicit model tests retain NUnit's normal skipped results. Unity coroutine
+    /// Explicit model tests retain NUnit's normal skipped results; with <c>-realModels</c>
+    /// on the command line only they run (stop a running orchestrator first). Unity coroutine
     /// tests/setups are rejected rather than silently omitted or reported as passed.
     /// </summary>
     public static class ProjectTests
@@ -45,8 +46,9 @@ namespace EchoCradle.Editor
                         throw new NotSupportedException("Use UTF for coroutine tests: " + type.FullName + "." + method.Name);
                 }
 
+                bool realModels = Environment.GetCommandLineArgs().Contains("-realModels");
                 string output = Path.GetFullPath(Path.Combine(Application.dataPath,
-                    "../Logs/project-nunit-tests.xml"));
+                    realModels ? "../Logs/real-model-nunit-tests.xml" : "../Logs/project-nunit-tests.xml"));
                 Directory.CreateDirectory(Path.GetDirectoryName(output));
                 var runner = new NUnitTestAssemblyRunner(new DefaultTestAssemblyBuilder());
                 runner.Load(assembly, new Dictionary<string, object>
@@ -68,11 +70,12 @@ namespace EchoCradle.Editor
                 };
                 Debug.Log("ProjectTests: actual Unity engine; assembly=" + assembly.Location +
                     "; discovered=" + runner.LoadedTest.TestCaseCount +
-                    "; bypass=all UTF prebuild hooks; explicit models not selected.");
+                    "; bypass=all UTF prebuild hooks; only explicit model tests=" + realModels + ".");
                 // This Unity NUnit fork's SimpleWorkItemDispatcher always creates
                 // a thread, even with zero workers. Execute its real work-item
                 // tree inline instead; no test bodies or results are substituted.
-                WorkItem work = WorkItem.CreateWorkItem(runner.LoadedTest, TestFilter.Empty);
+                WorkItem work = WorkItem.CreateWorkItem(runner.LoadedTest,
+                    realModels ? ExplicitTests(runner.LoadedTest) : TestFilter.Empty);
                 work.InitializeContext(context);
                 work.Execute();
                 ITestResult result = work.Result;
@@ -89,6 +92,20 @@ namespace EchoCradle.Editor
                 SynchronizationContext.SetSynchronizationContext(previousContext);
                 EditorApplication.Exit(exitCode);
             }
+        }
+
+        /// <summary>NUnit runs an explicit test only when a filter names it.</summary>
+        private static TestFilter ExplicitTests(ITest root)
+        {
+            var names = new List<string>();
+            void Collect(ITest test)
+            {
+                if (!test.IsSuite && test.RunState == RunState.Explicit)
+                    names.Add("<test>" + System.Security.SecurityElement.Escape(test.FullName) + "</test>");
+                foreach (ITest child in test.Tests) Collect(child);
+            }
+            Collect(root);
+            return TestFilter.FromXml("<filter><or>" + string.Concat(names) + "</or></filter>");
         }
     }
 }
