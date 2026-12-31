@@ -40,10 +40,10 @@ class PlacementPlan:
 class TextPlacement:
     """A text model's costs in GiB (catalog ``placement`` object).
 
-    ``gpu_base_vram_gib`` is the VRAM without any cached expert: dense weights, KV cache for
-    the catalog default context (with several ``TEXT_SLOTS`` one more per slot), prompt buffers
-    and CUDA context. ``expert_gib`` is the size of all ``experts`` routed experts together.
-    ``host_ram_gib`` is the RAM besides them.
+    ``gpu_base_vram_gib`` is the VRAM without any cached expert: dense weights, KV caches
+    (the engine's own and one per ``TEXT_SLOTS``) for the catalog default context, prompt
+    buffers and CUDA context. ``expert_gib`` is the size of all ``experts`` routed experts
+    together. ``host_ram_gib`` is the RAM besides them.
     ``kv_gib_per_1k_tokens`` is the extra GPU KV cache per 1024 tokens of window above the
     default: a larger window keeps the VRAM budget and shrinks the expert cache.
     """

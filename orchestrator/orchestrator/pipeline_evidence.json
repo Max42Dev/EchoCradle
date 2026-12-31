@@ -300,22 +300,22 @@
                 "No complete exact native/Python/voice-data license closure established"
             ]
         },
-        "runtime:strata:0.1.89:win-cuda13-x64": {
-            "revision": "eeafb7efee3c",
+        "runtime:strata:0.1.100:win-cuda13-x64": {
+            "revision": "0ad1f3d24c20",
             "license_source": "https://github.com/Niko1221/Strata/blob/main/LICENSE",
-            "metadata_source": "https://api.github.com/repos/Niko1221/Strata/releases/tags/v0.2.37",
+            "metadata_source": "https://api.github.com/repos/Niko1221/Strata/releases/tags/v0.2.48",
             "archives": [
                 {
-                    "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.37/strata-q4-lite-0.1.89-windows-x86_64-cuda-cuda13.tar.gz",
+                    "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.48/strata-q4-lite-0.1.100-windows-x86_64-cuda-cuda13.tar.gz",
                     "head_status": 200,
-                    "size_bytes": 561983608,
-                    "sha256": "2999584688b54ecb7e81c8f01ee14d7dff57bb29b8242387721cb6ae6c0976cf"
+                    "size_bytes": 708275236,
+                    "sha256": "473d5869142f2a1f3d2d94a0b88c518bf5fb0d094e4cd7e31ad59c8def3bb87d"
                 },
                 {
-                    "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.38/strata-control-0.1.90-windows-x86_64.zip",
+                    "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.48/strata-control-0.1.100-windows-x86_64.zip",
                     "head_status": 200,
-                    "size_bytes": 64075830,
-                    "sha256": "c0f413bd9fbdcb667bf7b19e3c4a9fdba8c4b8e616a0cee4444f024c6a8958cc"
+                    "size_bytes": 64521326,
+                    "sha256": "88fe52816d5f88399b0f6284516d57ca2cbd69f98b9beac4f87d1d81e05424e2"
                 }
             ],
             "stack_complete": false,

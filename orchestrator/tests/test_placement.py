@@ -216,7 +216,7 @@ def test_strata_gets_the_resolved_expert_cache(launch) -> None:
     config = launch.config()
     assert (_flag(config, "--expert-cache"), _flag(config, "--max-context")) == ("2560", "32768")
     assert config["gpu"] == 1 and config["vision"]["gpu"] is False
-    assert config["parallel"] == TEXT_SLOTS == 1
+    assert config["parallel"] == TEXT_SLOTS == 2
     assert _flag(config, "--ple-gguf").endswith("part.gguf")
     command = launch.spawn.call_args.args[0]
     assert command[command.index("--host") + 1] == "127.0.0.1" and "--offline" in command

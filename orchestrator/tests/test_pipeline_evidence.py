@@ -70,7 +70,7 @@ def test_same_id_cannot_inherit_evidence_for_changed_deployment(changes) -> None
 def test_agentic_text_uses_cuda_deployment_only() -> None:
     catalog = PipelineCatalog.default()
     cuda = catalog.get("qwen4-35b-a3b-ud-q4kxl:cuda")
-    assert cuda.asset_ids[1] == "runtime:strata:0.1.89:win-cuda13-x64"
+    assert cuda.asset_ids[1] == "runtime:strata:0.1.100:win-cuda13-x64"
     assert not any(p.capability == "agentic" and "cpu" in p.devices for p in catalog)
     model = Catalog.default().get("qwen4-35b-a3b-ud-q4kxl")
     evidence = cuda.eligibility_evidence[0]

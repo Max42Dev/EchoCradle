@@ -72,7 +72,7 @@ cache. `orchestrator/hosts/strata_prepare.py` makes the 3.5 GB of extra files St
 - Images work with the reader on the CPU (8.8 s for the first).
 - `--mmap-experts` (experts in Windows' file cache): 25-28 tok/s, so the locked RAM is the gain.
 - Prompts over 4096 tokens crash the engine and it then hangs, unless
-  `STRATA_PREFILL_LAYER_MAJOR=0` is set (Strata #10724).
+  `STRATA_PREFILL_LAYER_MAJOR=0` is set (Strata #10724; solved in 0.1.100, section 4).
 - `src/in_orchestrator.py` (real orchestrator, game settings): 48-51 tok/s; Qwen4 stayed loaded
   beside a DreamShaper picture and a Dust object.
 
@@ -129,12 +129,27 @@ cap: the bigger Qwen4 evicts the picture model at load, which needs ~50 s to com
 - **The engine can count too much memory as free** (8.2 GiB, nvidia-smi 6.4, picture model
   loaded): it gave nothing back. The request is repeated in the engine's own numbers.
 
-### 4. Two requests at once (2026-12-31): switched off again
+### 4. Two requests at once (2026-12-31), with Strata 0.1.100
 
-**Garbled answers.** In a long game, answers of two joined requests turned into nonsense: an endless
-`<tool_call>`, "in on on in", or an end after one character. Requests sent alone to the same engine were
-fine, and a freshly started engine never did it. `TEXT_SLOTS` is 1 until the cause is known. The numbers
-below are from before, with two slots; the catalog has the one-slot costs again.
+**Garbled answers with 0.1.89, solved by the update to 0.1.100 (release 0.2.48).** In a long game, answers of
+two joined requests turned into nonsense: an endless `<tool_call>`, "in on on in", or an end after one
+character. Requests sent alone to the same engine were fine.
+
+**Cause: a fault in Strata 0.1.89, in its fast word choice (`STRATA_VHEAD_BITPLANE`, on by default for this
+GPU family).** The engine keeps one note per step size: "this step still has to calculate the scores of all
+words". Single and joined requests share that note. When a single sampled request runs its first two-token
+step, it clears the note for joined steps too, and these then pick words from old scores. The same fault is
+reported for another trigger as Strata issue 10774; since release 0.2.39 each plan has its own note.
+
+Test on a fresh engine: a joined pair, a single request with accepted-word guesses, then four joined pairs.
+Version 0.1.89: 4 of 4 pairs broke, 0 of 4 with `STRATA_VHEAD_BITPLANE=0`. Version 0.1.100 with its normal
+settings: 0 of 4, also none after the graphics memory was shrunk and grown again. It also read a 16,000-token
+prompt correctly without `STRATA_PREFILL_LAYER_MAJOR=0`, at 2358 tok/s, so that setting is gone.
+
+In the real game with 0.1.100: 4 joined pairs through the service were fine while the game ran and the
+expert cache was at its smallest (1.3 GiB). Free RAM with the engine alone: 2.4 GiB, before 1.9 GiB.
+
+The table below was measured with 0.1.89.
 
 With `TEXT_SLOTS = 2` the scheduler keeps the last slot for interactive jobs. One run of
 `src/two_slots.py` through the service, 9.8 GiB expert cache, no game running:

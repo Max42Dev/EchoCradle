@@ -56,7 +56,7 @@ Configuration is trusted local operator input, never a job field or model output
 Overrides replace the complete file and require a service restart.
 
 The text engine Strata is pinned in `orchestrator/runtimes.json`. Unified startup
-publishes it to `models/runtime-strata-0.1.89-win-cuda13-x64/` and passes this managed
+publishes it to `models/runtime-strata-0.1.100-win-cuda13-x64/` and passes this managed
 path to the text host.
 Old flat version directories are not automatically adopted. Missing deployments
 are queued only after eligible resolution, on startup or demand as configured.

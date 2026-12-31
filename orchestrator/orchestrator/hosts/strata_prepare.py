@@ -24,6 +24,8 @@ class DenseReader(split.gguf.GGUFReader):
     def __init__(self, path: str) -> None:
         super().__init__(path)
         self.tensors = [t for t in self.tensors if not split.ROUTED_EXPERTS.match(t.name)]
+        # The declared total counts the experts too; the tool would look for them in shard 2.
+        self.fields.pop("split.tensors.count", None)
 
 
 class Published(iq_pack.Model):

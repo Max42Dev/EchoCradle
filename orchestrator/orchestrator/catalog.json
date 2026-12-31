@@ -262,14 +262,14 @@
                 }
             ],
             "size_gb": 34.59,
-            "vram_gb": 26.2,
+            "vram_gb": 26.6,
             "ram_gb": 3.5,
             "placement": {
-                "gpu_base_vram_gib": 6.3,
+                "gpu_base_vram_gib": 6.7,
                 "expert_gib": 19.92,
                 "experts": 10240,
                 "host_ram_gib": 1.8,
-                "kv_gib_per_1k_tokens": 0.027
+                "kv_gib_per_1k_tokens": 0.054
             },
             "params": {
                 "context": 32768,

@@ -180,7 +180,7 @@ reclaimable bytes, without deleting selected assets or choosing smaller models.
 Visual `image`, `object_3d` (objects: Dust), `image_to_3d` (living subjects) and
 `animation` resolve to cached visual workers (weights on disk), with CPU
 `placeholder-*` pipelines as fallbacks. A pipeline's `workload_limits.parallel_jobs`
-(default 1; Dust 5) is how many jobs of its role run at once on the one loaded
+(default 1; text 2, Dust 5) is how many jobs of its role run at once on the one loaded
 instance; its peak VRAM covers all of them. The Dust deployment keys are
 `llama_server`, `dust_model` + `dust_model_sha256`, `dust_mmproj` +
 `dust_mmproj_sha256`, `dust_model_revision`, `sand3d_lib` and `sand3d_revision`

@@ -13,8 +13,9 @@ Every call names its reasoning mode and, optionally, the context window it needs
 running one restarts the server with a larger power-of-two bucket (bounded by the model's
 ``max_context``) once in-flight calls have finished.
 
-Up to ``TEXT_SLOTS`` requests run at once. With several, each slot keeps its own KV cache in
-VRAM (0.42 GiB at 32k tokens); Strata cannot lend it to the expert cache together with ``vram_elastic``. Strata finds a
+Up to ``TEXT_SLOTS`` requests run at once. One alone takes Strata's normal path; a second one
+shares the speed with it. Each slot keeps its own KV cache in VRAM (0.42 GiB at 32k tokens);
+Strata cannot lend it to the expert cache together with ``vram_elastic``. Strata finds a
 conversation it has seen by its text and keeps parked conversations in RAM, so a turn that
 continues one processes only its new tokens.
 
@@ -58,9 +59,7 @@ log = logging.getLogger(__name__)
 CONVERSATION_CACHE_MIB = 512
 #: The prompt path keeps converted dense weights in VRAM (part of ``gpu_base_vram_gib``).
 PROMPT_WEIGHT_CACHE_MIB = 1536
-#: Engine 0.1.89 crashes on prompts longer than one chunk in this path (Strata #10724).
-ENGINE_ENV = {"STRATA_PREFILL_LAYER_MAJOR": "0",
-              "STRATA_PF_W8A8_CACHE_MIB": str(PROMPT_WEIGHT_CACHE_MIB)}
+ENGINE_ENV = {"STRATA_PF_W8A8_CACHE_MIB": str(PROMPT_WEIGHT_CACHE_MIB)}
 #: Seconds without a sign of life after which Strata restarts its engine.
 ENGINE_SILENCE_S = 120
 

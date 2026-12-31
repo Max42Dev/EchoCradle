@@ -27,7 +27,7 @@ from text_models import SMALL
 def restored(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", Mock(side_effect=AssertionError("No network")))
     runtime = RuntimeDescriptor(
-        "strata", "0.1.89", "win-cuda13-x64", "strata.exe",
+        "strata", "0.1.100", "win-cuda13-x64", "strata.exe",
         ("https://example.invalid/b13603/runtime.zip",),
         archive_sha256=("a" * 64,), archive_size_bytes=(650_000_000,),
         installed_size_bytes=14,

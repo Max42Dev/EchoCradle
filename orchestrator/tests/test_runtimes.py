@@ -33,7 +33,7 @@ def write_runtime(path: Path, **changes: object) -> Path:
 
 def test_packaged_runtime_is_pinned() -> None:
     engine, dust = (RuntimeCatalog.default().get(name) for name in ("strata", "llama.cpp"))
-    assert (engine.version, engine.variant) == ("0.1.89", "win-cuda13-x64")
+    assert (engine.version, engine.variant) == ("0.1.100", "win-cuda13-x64")
     assert (dust.version, dust.variant) == ("b13603", "win-cuda-12.4-x64")
     assert all(len(r.archives) == len(r.archive_sha256) == 2 for r in (engine, dust))
 
