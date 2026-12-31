@@ -281,7 +281,9 @@ dependencies, memory or a model load is unbounded server-side (callers cancel).
 * Memory is decided from numbers only: each pipeline's expected peak and resident
   VRAM/RAM against what is free now. On Windows a third limit counts: RAM plus swap
   file, against which a program's RAM *and* VRAM are charged (a self-managed swap file
-  stops at an eighth of the system drive). 2 GiB of it stay free. Jobs of one loaded
+  stops at an eighth of the system drive). 2 GiB of it stay free, and the text model
+  shrinks its VRAM until 4 GiB are free (after its load, before a request, every 5 s
+  while nothing runs; it loads small enough to leave 6 GiB), so that other programs can be opened beside the game. Jobs of one loaded
   model share its peak. Work that must leave room for interactive models also leaves the
   RAM they may still allocate.
 * The text model's VRAM is dynamic: the part above its 6.3 GiB base is a cache of its

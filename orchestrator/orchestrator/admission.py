@@ -111,7 +111,9 @@ class RuntimeAdmission:
 
     A loaded, idle one gives VRAM back at once: before anything is evicted for VRAM (or
     allocatable memory, which shrinking frees too), its expert cache shrinks (the host's
-    ``resize_vram``). ``regrow`` returns the VRAM once nothing runs.
+    ``resize_vram``). ``regrow`` returns the VRAM once nothing runs. It also gives memory
+    back when other programs took it: right after its load, before its next job and while
+    nothing runs, so that Windows never refuses memory to the game.
     """
 
     def __init__(self, resolved: ResolvedConfiguration, storage: ManagedStorage,
@@ -367,6 +369,8 @@ class RuntimeAdmission:
         while True:
             try:
                 self._check_budget(role, reserve)
+                if cap is not None and unloaded:
+                    self._leave_spare(role)
                 return evicted
             except AdmissionError as error:
                 if error.code != "INSUFFICIENT_RESOURCES":
@@ -401,6 +405,12 @@ class RuntimeAdmission:
     #: Allocatable memory (RAM + swap file) kept for Windows, the game and drift. A start
     #: that runs into the limit crashes (Blender did beside Qwen4, exp. 0124).
     COMMIT_RESERVE_GIB = 2.0
+    #: What an elastic model leaves of it for programs that start later. At 2 GiB, opening an
+    #: editor crashed the game while it loaded (2026-12-31).
+    SPARE_COMMIT_GIB = 4.0
+    #: The same for its load, which cannot give anything back for over a minute while the game
+    #: starts too (3 GiB taken by another program then left 0.1 GiB of 4).
+    LOAD_SPARE_COMMIT_GIB = 6.0
     #: Least VRAM worth resizing for (the engine moves its cache in 0.5 GiB pieces).
     REGROW_STEP_GIB = 0.5
 
@@ -444,12 +454,42 @@ class RuntimeAdmission:
         else:
             log.info("%s now uses %.2f GiB VRAM (asked for %+.2f)", role, now, gib)
 
+    def _leave_spare(self, role: str) -> None:
+        """Load a split a little smaller when its full size would use up what Windows can
+        allocate: a load takes over a minute, and the game often starts meanwhile."""
+        free = self._snapshot().available_commit_gib
+        if free is None:
+            return
+        placement = self.resolved.selections[role].placement
+        plan = placement.plan(self._allotted[role])
+        missing = self.LOAD_SPARE_COMMIT_GIB - (free - plan.vram_gib - plan.ram_gib)
+        smaller = max(plan.vram_gib - missing,
+                      placement.gpu_base_vram_gib + MIN_EXPERT_CACHE_GIB)
+        if smaller < plan.vram_gib:
+            self._allotted[role] = smaller
+
+    def _relieve(self, role: str) -> None:
+        """Shrink the loaded, elastic ``role`` when Windows has little left to allocate."""
+        if (role not in self._leases or role in self._loading or self._cap(role) is None
+                or not hasattr(self.hosts[role], "resize_vram")):
+            return
+        free = self._snapshot().available_commit_gib
+        placement = self.resolved.selections[role].placement
+        spare = (self.hosts[role].vram_budget_gib - placement.gpu_base_vram_gib
+                 - MIN_EXPERT_CACHE_GIB)
+        if free is not None and spare >= self.REGROW_STEP_GIB:
+            missing = self.SPARE_COMMIT_GIB - free
+            if missing >= self.REGROW_STEP_GIB:
+                self._resize(role, -min(missing, spare))
+
     def regrow(self) -> None:
-        """While nothing runs, give a shrunken model the VRAM that is free now."""
+        """While nothing runs, give a shrunken model the VRAM that is free now, or take
+        some when other programs need the memory."""
         with self._condition:
             role, _ = self._elastic("")
             if role is None or self._active or self._loading or self._stopping:
                 return
+            self._relieve(role)
             missing = self._allotted.get(role, 0.0) - self.hosts[role].vram_budget_gib
             if missing < self.REGROW_STEP_GIB:
                 return
@@ -458,7 +498,7 @@ class RuntimeAdmission:
             free = (_budget(self.resolved.config, hardware, device).ai_vram_gib
                     - self.SHRINK_HEADROOM_GIB)
             if hardware.available_commit_gib is not None:
-                free = min(free, hardware.available_commit_gib - self.COMMIT_RESERVE_GIB)
+                free = min(free, hardware.available_commit_gib - self.SPARE_COMMIT_GIB)
             if min(missing, free) >= self.REGROW_STEP_GIB:
                 self._resize(role, min(missing, free))
 
@@ -553,6 +593,7 @@ class RuntimeAdmission:
                 self.load_seconds[role] = round(now - began, 3)
                 self.loads += 1
                 service_log.record(log, "loaded", role=role)
+                self._relieve(role)  # Programs started during the long load.
                 self._last_used[role] = now
                 self._changed()
             return
@@ -581,6 +622,8 @@ class RuntimeAdmission:
             if exclusive and self._active.get(role, 0) >= self.parallel(role):
                 raise AdmissionError(role, code="MODEL_BUSY", resource="instance")
             self._forget_dead(role)
+            if role not in self._active:  # It cannot resize during a request.
+                self._relieve(role)
             evicted = self._check_with_eviction(
                 role, tuple(reserve), frozenset(self.hosts) if preload else protection,
                 frozenset(keep), preload)

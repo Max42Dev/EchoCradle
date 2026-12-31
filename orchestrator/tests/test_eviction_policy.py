@@ -432,8 +432,41 @@ def test_ram_and_vram_together_must_fit_what_windows_can_allocate(rig):
     r.commit = llm.vram + llm.ram + 2 + 6  # 6 GiB beside the reserve of 2.
     assert r.run("image") == [] and llm.resizes == []
     assert r.run("object_3d") == [] and llm.resizes == [8.75]  # 1 left, 7 needed.
-    r.admission.regrow()  # VRAM is free, allocatable memory is not.
-    assert llm.resizes == [8.75]
+    r.admission.regrow()  # VRAM is free, allocatable memory is not: 4 GiB stay for others.
+    assert llm.resizes == [8.75, 7.0]
+    r.admission.regrow()
+    assert llm.resizes == [8.75, 7.0]
+
+
+def test_the_llm_loads_smaller_when_its_full_size_would_leave_nothing_to_others(rig):
+    from test_placement import PROFILE
+    r = placed_rig(rig, cap=15.0, vram=20)
+    r.commit = 15 + PROFILE.plan(15).ram_gib + 2.5  # Fits, but only 2.5 GiB would be left.
+    r.run("agentic")
+    assert r.hosts["agentic"].launched_with == pytest.approx(11.5)
+    assert r.snapshot().available_commit_gib == pytest.approx(6.0)
+
+
+def test_the_llm_makes_room_when_other_programs_take_the_memory(rig):
+    # 2026-12-31: an editor opened while the game loaded; Windows refused memory to the game.
+    r = elastic_rig(rig, vram=30, others={"image": (3, 3, 2, 2)})
+    llm = r.hosts["agentic"]
+    r.commit = llm.vram + llm.ram + 10
+    r.admission.regrow()
+    assert llm.resizes == []
+    r.commit -= 8  # Opened while nothing runs.
+    r.admission.regrow()
+    assert llm.resizes == [13.0]
+    r.commit -= 3  # Opened just before the next answer.
+    answer = r.admission.admit("agentic")
+    assert llm.resizes == [13.0, 10.0]
+    r.commit -= 2  # It cannot resize while it answers.
+    r.admission.regrow()
+    assert llm.resizes == [13.0, 10.0]
+    answer.release()
+    r.commit += 13  # All closed again.
+    r.admission.regrow()
+    assert llm.vram == 15.0
 
 
 def test_a_voice_job_waits_for_running_work_instead_of_evicting_the_llm(rig):
