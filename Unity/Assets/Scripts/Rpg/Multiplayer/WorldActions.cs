@@ -20,6 +20,8 @@ namespace EchoCradle.Rpg
 
         /// <summary>Something others can see or hear.</summary>
         public event Action<WorldNotice> Noticed;
+        /// <summary>The world takes one turn at a time, whoever caused it.</summary>
+        private readonly SemaphoreSlim _worldTurn = new SemaphoreSlim(1, 1);
         /// <summary>A player stands at the closed border of this square.</summary>
         public event Action<string, int, int> PlaceWanted;
 
@@ -241,9 +243,9 @@ namespace EchoCradle.Rpg
             try
             {
                 string beat;
-                await agents.Turn.WaitAsync(token);
-                try { beat = await agents.Story.RunDirectorBeatIfDueAsync(_repo, token); }
-                finally { agents.Turn.Release(); }
+                await _worldTurn.WaitAsync(token);
+                try { beat = await agents.World.RunDirectorBeatIfDueAsync(_repo, token); }
+                finally { _worldTurn.Release(); }
                 if (!string.IsNullOrEmpty(beat)) Raise(new WorldNotice { Line = "[World Consequence] " + beat, Words = beat });
                 if (partner != null && agents.Summaries != null) await agents.Summaries.UpdateAsync(_repo, partner, token);
             }

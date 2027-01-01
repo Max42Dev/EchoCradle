@@ -110,7 +110,12 @@ namespace EchoCradle.Rpg
 
         private static async Task CloseAgentsAsync(Task<PlayerAgents> agents)
         {
-            try { (await agents).Client?.Dispose(); }
+            try
+            {
+                PlayerAgents open = await agents;
+                await open.CloseAsync();
+                open.Client?.Dispose();
+            }
             catch (Exception) { } // It never came to life.
         }
 

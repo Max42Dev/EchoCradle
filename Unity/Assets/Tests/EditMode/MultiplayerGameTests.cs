@@ -30,6 +30,7 @@ namespace EchoCradle.Tests
         private NoModels _models;
         private readonly List<FriendSession> _friends = new List<FriendSession>();
         private Func<IAgentModel> _model;
+        private IAgentModel _background;
         private float _time;
 
         [SetUp]
@@ -37,6 +38,7 @@ namespace EchoCradle.Tests
         {
             _folder = Path.Combine(Path.GetTempPath(), "echocradle-friends-" + Guid.NewGuid().ToString("N"));
             _model = () => new ScriptedModel("Good day.");
+            _background = new ScriptedModel("");
         }
 
         [TearDown]
@@ -56,7 +58,7 @@ namespace EchoCradle.Tests
             _actions = new WorldActions(_world);
             _line = new MemoryLink();
             _models = new NoModels();
-            _host = new HostSession(_world, _actions, _line, _models, () => Task.FromResult(new PlayerAgents(_model(), null)), "1.0", false);
+            _host = new HostSession(_world, _actions, _line, _models, () => Task.FromResult(new PlayerAgents(_model(), _background, null)), "1.0", false);
             await test();
         }, Frame);
 
@@ -160,6 +162,26 @@ namespace EchoCradle.Tests
             await berts.DoAsync(new PlayerCommand { Kind = CommandKind.Say, Text = "Over here!" });
             Assert.That(shownTo, Is.EqualTo("player.main"), "On the host's screen the player is the host, also while Bert acts.");
             Assert.That(_world.Events.Last().Summary, Does.Contain("Over here!"));
+        });
+
+        [Test]
+        public void ATalk_DoesNotWaitForTheWorldsOwnTurn() => Play(async () =>
+        {
+            using (var go = new System.Threading.ManualResetEventSlim())
+            {
+                var slow = new ScriptedModel(_ => { go.Wait(10000); return "The wind turns."; });
+                _background = slow;
+                (FriendSession annas, _) = await Join("Anna");
+                for (int i = 0; i < 4; i++) await annas.DoAsync(new PlayerCommand { Kind = CommandKind.Say, Text = "Hello " + i });
+                try
+                {
+                    Assert.That((await annas.DoAsync(new PlayerCommand { Kind = CommandKind.Talk, Target = Npc.Id, Text = "Hello" })).Ok, Is.True);
+                    await OneThread.Until(() => slow.Calls == 1, "the world begins its turn");
+                    Assert.That((await annas.DoAsync(new PlayerCommand { Kind = CommandKind.Talk, Target = Npc.Id, Text = "And now?" })).Ok, Is.True);
+                    Assert.That(go.IsSet, Is.False, "The answer came while the world still thinks.");
+                }
+                finally { go.Set(); }
+            }
         });
 
         [Test]

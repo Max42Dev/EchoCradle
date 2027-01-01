@@ -425,6 +425,7 @@ namespace EchoCradle.Rpg
         private void RebuildAgentServices(OrchestratorClient client)
         {
             _worldArchitect = new WorldGenerationCoordinator(client);
+            if (_agents != null) _ = _agents.CloseAsync();
             _agents = new PlayerAgents(client);
         }
 
