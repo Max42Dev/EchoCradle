@@ -58,6 +58,8 @@ namespace EchoCradle.Rpg
         private string _livingMeshPipelineId = "";
         private string _unavailableReason = "The local AI orchestrator is not running, so 3D models cannot be generated.";
         private string _animationPipelineId = "";
+        /// <summary>In a friend's game: where the models come from, the host.</summary>
+        private ISceneAssetGenerator _host;
         private int _epoch;
         private bool _preparing;
         private bool _preparingBackground;
@@ -89,7 +91,7 @@ namespace EchoCradle.Rpg
         /// Characters need their rigged, animated model before a region counts as ready (real
         /// pipelines only; otherwise characters are static).
         /// </summary>
-        public bool CanAnimate => _client != null && _unavailableReason.Length == 0 &&
+        public bool CanAnimate => _host != null ? _hostAnimates : _client != null && _unavailableReason.Length == 0 &&
                                   _animationPipelineId.Length > 0 && !IsPlaceholder(_animationPipelineId);
 
         public string ImagePipelineId => _imagePipelineId;
@@ -134,6 +136,55 @@ namespace EchoCradle.Rpg
             if (_repo != null) CreatePreparer();
         }
 
+        private bool _hostAnimates;
+
+        /// <summary>A friend's game gets its models from the host and makes none itself; null: on its own again.</summary>
+        /// <param name="animated">The host's characters are animated.</param>
+        public void UseHost(ISceneAssetGenerator host, bool animated)
+        {
+            _host = host;
+            _hostAnimates = animated;
+            _preparer = null; // The next world gets a new one.
+        }
+
+        /// <summary>
+        /// Makes and stores models that somebody else shows, without loading them here. Runs beside the other
+        /// preparations and never makes a model twice. <paramref name="found"/> is called for each finished one.
+        /// </summary>
+        public async Task MakeForOthersAsync(IReadOnlyList<AppearanceRequest> requests, bool urgent, Action<SceneAssetIndexEntry> found, CancellationToken token)
+        {
+            SceneAssetStore store = _store;
+            RegionAssetPreparer preparer = CreatePreparer(urgent ? OrchestratorPriority.Blocking : OrchestratorPriority.Background, "SCENE_ASSET_FRIEND ", import: false);
+            preparer.PromoteWhenWaiting = urgent;
+            Task<PreparationResult> making = preparer.PrepareAsync(requests, token, sha => true);
+            var open = new List<AppearanceRequest>(requests);
+            while (true)
+            {
+                bool done = making.IsCompleted;
+                for (int i = open.Count - 1; i >= 0; i--)
+                {
+                    if (!store.TryGet(open[i].Key, out SceneAssetIndexEntry entry) || entry.Status != SceneAssetIndexEntry.StatusReady ||
+                        !AnimationDone(open[i], entry)) continue;
+                    open.RemoveAt(i);
+                    found(entry);
+                }
+                if (done) break;
+                await Task.WhenAny(making, Task.Delay(250, token));
+            }
+            GenerationsStarted += preparer.GenerationsStarted;
+            BackgroundGenerationsStarted += preparer.GenerationsStarted;
+            PreparationResult result = await making;
+            if (!result.Ok) throw new InvalidDataException(result.Failure.Error);
+        }
+
+        /// <summary>A stored model, or null while it is not finished.</summary>
+        public SceneAssetIndexEntry FinishedModel(string key, bool isCharacter) =>
+            _store != null && _store.TryGet(key, out SceneAssetIndexEntry entry) && entry.Status == SceneAssetIndexEntry.StatusReady &&
+            (!isCharacter || !CanAnimate || RegionAssetPreparer.AnimationSettled(entry)) ? entry : null;
+
+        /// <summary>The file with this hash, or null.</summary>
+        public string FileOf(string sha256) => _store != null && File.Exists(_store.GlbPath(sha256)) ? _store.GlbPath(sha256) : null;
+
         /// <summary>Object pipelines that emit the echocradle-scene-mesh/1 contract.</summary>
         public static readonly string[] ObjectMeshPipelines = { "dust-research-v1-4b-q4km:cuda" };
 
@@ -166,23 +217,32 @@ namespace EchoCradle.Rpg
         private void CreatePreparer()
         {
             if (_store == null) return;
-            int epoch = _epoch;
-            RegionAssetPreparer Create(OrchestratorPriority priority, string tag)
-            {
-                ISceneAssetGenerator generator = _unavailableReason.Length == 0
-                    ? new OrchestratorSceneAssetGenerator(_client, _imagePipelineId, priority)
-                    : null;
-                return new RegionAssetPreparer(_store, generator, _unavailableReason,
-                    log: line => Debug.Log(tag + line), accept: (request, glb, token) => AcceptGeneratedAsync(glb, epoch, token),
-                    claims: _claims, acceptAnimated: (request, glb, token) => AcceptGeneratedAsync(glb, epoch, token, animated: true))
-                {
-                    AnimateCharacters = CanAnimate,
-                    AnimationPipelineId = _animationPipelineId
-                };
-            }
-            _preparer = Create(OrchestratorPriority.Blocking, "SCENE_ASSET ");
+            _preparer = CreatePreparer(OrchestratorPriority.Blocking, "SCENE_ASSET ");
             _preparer.PromoteWhenWaiting = true;
-            _createBackgroundPreparer = () => Create(OrchestratorPriority.Background, "SCENE_ASSET_BG ");
+            _createBackgroundPreparer = () => CreatePreparer(OrchestratorPriority.Background, "SCENE_ASSET_BG ");
+        }
+
+        /// <param name="import">Load finished models at once, which also shows whether they can be used.</param>
+        private RegionAssetPreparer CreatePreparer(OrchestratorPriority priority, string tag, bool import = true)
+        {
+            int epoch = _epoch;
+            ISceneAssetGenerator generator = _host ?? (_unavailableReason.Length == 0
+                ? new OrchestratorSceneAssetGenerator(_client, _imagePipelineId, priority)
+                : null);
+            Func<byte[], uint, SceneMeshProvenance> validate = null;
+            if (_host != null) validate = (bytes, seed) => SceneMeshValidator.ValidateStrict(bytes, null); // The host may have needed another seed.
+            Func<AppearanceRequest, byte[], CancellationToken, Task> accept = null, acceptAnimated = null;
+            if (import)
+            {
+                accept = (request, glb, token) => AcceptGeneratedAsync(glb, epoch, token);
+                acceptAnimated = (request, glb, token) => AcceptGeneratedAsync(glb, epoch, token, animated: true);
+            }
+            return new RegionAssetPreparer(_store, generator, _unavailableReason, validate,
+                log: line => Debug.Log(tag + line), accept: accept, claims: _claims, acceptAnimated: acceptAnimated)
+            {
+                AnimateCharacters = CanAnimate,
+                AnimationPipelineId = _animationPipelineId
+            };
         }
 
         /// <summary>True when every appearance of the plan is stored (decoded or not).</summary>

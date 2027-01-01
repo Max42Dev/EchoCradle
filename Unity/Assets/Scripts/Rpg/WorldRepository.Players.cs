@@ -14,6 +14,7 @@ namespace EchoCradle.Rpg
     {
         private readonly AsyncLocal<string> _acting = new AsyncLocal<string>();
         private readonly ConcurrentDictionary<string, float> _floors = new ConcurrentDictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, bool> _friends = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, int> _knockouts = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The player of this PC in a friend's copy of the world; empty in the world itself.</summary>
@@ -84,6 +85,40 @@ namespace EchoCradle.Rpg
         public bool IsPlayer(string characterId)
         {
             lock (_sync) return Characters.TryGetValue(characterId ?? "", out CharacterRecord character) && character.Kind == EntityKind.Player;
+        }
+
+        /// <summary>The friends who play right now, without the host. Not saved.</summary>
+        public ICollection<string> Friends => _friends.Keys;
+
+        /// <summary>A friend came or went. Characters of players who are not there stay in the save, but nobody sees them.</summary>
+        public void SetPlaying(string playerId, bool plays)
+        {
+            if (plays) _friends[playerId] = true;
+            else _friends.TryRemove(playerId, out _);
+        }
+
+        /// <summary>The character of a friend who does not play right now.</summary>
+        public bool IsAway(CharacterRecord somebody) => somebody.Kind == EntityKind.Player && !_friends.ContainsKey(somebody.Id) &&
+            !string.Equals(somebody.Id, Campaign.PlayerEntityId, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The player whose PC moves the NPCs of a place: the host where the host is, else the first of the
+        /// friends there; "" where nobody is. Every PC comes to the same answer by itself.
+        /// </summary>
+        public string KeeperOf(string regionId)
+        {
+            lock (_sync)
+            {
+                string keeper = "";
+                foreach (CharacterRecord somebody in Characters.Values)
+                {
+                    if (somebody.Kind != EntityKind.Player || IsAway(somebody) ||
+                        !string.Equals(somebody.RegionId, regionId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.Equals(somebody.Id, Campaign.PlayerEntityId, StringComparison.OrdinalIgnoreCase)) return somebody.Id;
+                    if (keeper.Length == 0 || string.CompareOrdinal(somebody.Id, keeper) < 0) keeper = somebody.Id;
+                }
+                return keeper;
+            }
         }
 
         /// <summary>

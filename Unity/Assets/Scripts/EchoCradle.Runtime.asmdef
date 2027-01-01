@@ -4,6 +4,9 @@
   "references": [
     "EchoCradle.CharacterPreview",
     "Unity.AI.Navigation",
+    "Unity.Collections",
+    "Unity.Netcode.Runtime",
+    "Unity.Networking.Transport",
     "Unity.RenderPipelines.Core.Runtime",
     "Unity.RenderPipelines.Universal.Runtime"
   ],

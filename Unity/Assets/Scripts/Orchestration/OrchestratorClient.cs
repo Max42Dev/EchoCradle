@@ -157,7 +157,7 @@ namespace EchoCradle.Orchestration
 
         internal async Task<JObject> JsonAsync(HttpMethod method, string path, JObject payload,
             CancellationToken token, bool identity = false, bool allowUnready = false,
-            byte[] pcm = null, byte[] binary = null, string mediaType = null)
+            byte[] pcm = null, byte[] binary = null, string mediaType = null, int seconds = 5)
         {
             HttpContent content = null;
             if (payload != null)
@@ -178,7 +178,7 @@ namespace EchoCradle.Orchestration
             }
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
                 try
                 {
                     using (HttpResponseMessage response = await ResponseAsync(method, path, content,

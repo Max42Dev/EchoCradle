@@ -44,7 +44,7 @@ namespace EchoCradle.Rpg
                 foreach (CharacterRecord ch in characters)
                 {
                     if (player != null && string.Equals(ch.Id, player.Id, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!string.Equals(ch.RegionId, region.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.Equals(ch.RegionId, region.Id, StringComparison.OrdinalIgnoreCase) || repo.IsAway(ch)) continue;
                     plan.Add(ch.Id, SceneAppearance.ForCharacter(ch, campaign));
                 }
                 foreach (PropRecord prop in region.Props)

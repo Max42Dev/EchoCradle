@@ -517,7 +517,7 @@ namespace EchoCradle.Rpg
             try
             {
                 if (_files == null || _rewound || !_files.Exists("campaign.json")) return;
-                var places = new HashSet<string>(Characters.Values.Where(c => c.Kind == EntityKind.Player).Select(c => c.RegionId ?? ""), StringComparer.OrdinalIgnoreCase);
+                var places = new HashSet<string>(Characters.Values.Where(c => c.Kind == EntityKind.Player && !IsAway(c)).Select(c => c.RegionId ?? ""), StringComparer.OrdinalIgnoreCase);
                 foreach (CharacterRecord character in Characters.Values)
                     if (places.Contains(character.RegionId ?? ""))
                         _files.Write("characters/" + SaveFiles.FileName(character.Id) + ".json", character);

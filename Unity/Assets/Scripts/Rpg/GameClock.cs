@@ -22,6 +22,13 @@ namespace EchoCradle.Rpg
             _gameMinutesPerRealSecond = MinutesPerDay / (realMinutesPerDay * 60);
         }
 
+        /// <summary>A friend's game: the time is the host's, as it was told last.</summary>
+        public void Follow(WorldRepository repo, double worldMinutes)
+        {
+            repo.Campaign.WorldMinutes = (long)worldMinutes;
+            _elapsed = worldMinutes - (long)worldMinutes;
+        }
+
         /// <summary>Counts play time and moves the world on by every full game minute.</summary>
         public void Tick(WorldRepository repo, float realSeconds)
         {

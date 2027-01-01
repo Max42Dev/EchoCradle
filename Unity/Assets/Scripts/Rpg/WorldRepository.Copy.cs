@@ -17,6 +17,8 @@ namespace EchoCradle.Rpg
         private static readonly ConcurrentDictionary<Type, PropertyInfo[]> Properties = new ConcurrentDictionary<Type, PropertyInfo[]>();
 
         private Action<SaveChange> _changed;
+        /// <summary>In a copy: what the map of each place looks like now, as a hash.</summary>
+        private readonly Dictionary<string, string> _maps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>In a copy: the characters this PC moves itself, whose place must not be set back by what the host saved.</summary>
         public Func<string, bool> MovedHere { get; set; } = _ => false;
@@ -34,10 +36,9 @@ namespace EchoCradle.Rpg
         {
             lock (_sync)
             {
-                _changed = null;
+                _changed = changed; // Who listened before hears what this save changes.
                 if (changed == null) return new List<SaveChange>();
                 SaveToDisk();
-                _changed = changed;
                 List<SaveChange> all = _files.Everything().Where(c => Array.IndexOf(HostOnly, c.File) < 0).ToList();
                 // Lines belong to the records named in the summaries, so the lists come last.
                 return all.Where(c => c.From < 0).OrderBy(c => c.File == "campaign.json" ? 0 : 1).Concat(all.Where(c => c.From >= 0)).ToList();
@@ -60,7 +61,7 @@ namespace EchoCradle.Rpg
             string folder = slash < 0 ? "" : file.Substring(0, slash), name = Path.GetFileNameWithoutExtension(file.Substring(slash + 1));
             switch (folder)
             {
-                case "world/regions": return Record(Regions, name, text, r => r.Id);
+                case "world/regions": return Region(name, text);
                 case "characters": return Record(Characters, name, text, c => c.Id, KeepPlace);
                 case "items": return Record(Items, name, text, i => i.Id);
                 case "situations": return Record(Situations, name, text, s => s.Id);
@@ -101,7 +102,8 @@ namespace EchoCradle.Rpg
 
         private Action Locked(Action step) => () => { lock (_sync) step(); };
 
-        private Action Record<T>(Dictionary<string, T> records, string name, string text, Func<T, string> idOf, Action<T, T> keep = null) where T : class
+        private Action Record<T>(Dictionary<string, T> records, string name, string text, Func<T, string> idOf, Action<T, T> keep = null,
+            Action<T> taken = null) where T : class
         {
             T fresh = text == null ? null : Parse<T>(text);
             return Locked(() =>
@@ -115,11 +117,24 @@ namespace EchoCradle.Rpg
                 if (!records.TryGetValue(idOf(fresh), out T known))
                 {
                     records[idOf(fresh)] = fresh;
+                    taken?.Invoke(fresh);
                     return;
                 }
                 keep?.Invoke(known, fresh);
                 CopyInto(known, fresh);
+                taken?.Invoke(known);
             });
+        }
+
+        /// <summary>The land is built from the map, so an unchanged map stays the same object.</summary>
+        private Action Region(string name, string text)
+        {
+            string map = text == null ? "" : SceneAppearance.Sha256Hex(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(Parse<RegionRecord>(text).Map)));
+            return Record(Regions, name, text, r => r.Id, (known, fresh) =>
+            {
+                if (_maps.TryGetValue(known.Id, out string before) && before == map) fresh.Map = known.Map;
+                else _grounds.TryRemove(known.Id, out _);
+            }, r => _maps[r.Id] = map);
         }
 
         /// <summary>The player of this PC, and who is moved here, are where this PC shows them.</summary>
