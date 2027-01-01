@@ -25,6 +25,7 @@ namespace EchoCradle.Rpg
         /// <summary>The deliberate things without the pieces of rows that were left out.</summary>
         public readonly List<PlaceThing> Standing = new List<PlaceThing>();
         public readonly List<PlaceThing> Grown = new List<PlaceThing>();
+        private readonly Dictionary<PlaceThing, (PlaceBox box, float height)> _houses = new Dictionary<PlaceThing, (PlaceBox, float)>();
 
         /// <param name="land">The ground without anything built, from <see cref="PlaceGroundBuilder.Land"/>.</param>
         public PlaceBuilder(PlaceGround land)
@@ -57,6 +58,7 @@ namespace EchoCradle.Rpg
             Ground = _land.Copy();
             PlaceGroundBuilder.Shape(Ground, Areas, own,
                 Standing.Where(t => !t.InRow && t.Up <= 0f && (t.Asset.IsBuilding || Mathf.Max(t.Asset.FootWidth, t.Asset.FootDepth) > Big)).Select(t => t.Box()).ToList());
+            StandHouses();
             foreach (PlaceSpread spread in Plan.Spreads) Grow(spread);
             foreach (PlaceThing thing in Standing) Stand(thing);
             foreach (PlaceThing thing in Grown) Stand(thing);
@@ -84,6 +86,40 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <summary>
+        /// The height of every building: its lowest corner touches the ground, and no ground comes up through its
+        /// floor. Buildings that touch or overlap are moved apart by a few centimetres, up and aside, so their walls
+        /// and roofs never lie in the same plane.
+        /// </summary>
+        private void StandHouses()
+        {
+            const float apart = 0.045f, roof = 1.3f; // Two roofs stand out this far together.
+            var aside = new Vector2(0.0275f, 0.0125f); // Askew: it moves the walls of every usual direction. No distance between two parts of a building is the same.
+            _houses.Clear();
+            var done = new List<(PlaceBox box, float height, int step)>();
+            foreach (PlaceThing house in Standing.Where(t => t.Asset.IsBuilding))
+            {
+                PlaceBox box = house.Box(), wide = new PlaceBox(box.Centre, box.Width + 2f * roof, box.Depth + 2f * roof, box.Facing);
+                List<(PlaceBox box, float height, int step)> near = done.Where(d => wide.Overlap(d.box) > 0f).ToList();
+                int step = 0;
+                while (near.Any(d => d.step == step)) step++;
+                box = new PlaceBox(box.Centre + aside * step, box.Width, box.Depth, box.Facing);
+                float height = Lowest(box) + house.Up, rise = BuildingBuilder.RoofRise(house.Asset);
+                bool Free((PlaceBox box, float height, int step) d)
+                {
+                    float up = Mathf.Abs(height - d.height), over = rise * Mathf.Abs(Vector2.Dot(box.Centre - d.box.Centre, box.Width < box.Depth ? box.Right : box.Front));
+                    return up > apart && Mathf.Abs(up - over) > 0.01f; // Everything level, then the slopes of the roofs.
+                }
+                for (int i = 0; i < 100 && !near.All(Free); i++) height += 0.01f;
+                done.Add((box, height, step));
+                _houses[house] = (box, height);
+            }
+            foreach (KeyValuePair<PlaceThing, (PlaceBox box, float height)> house in _houses)
+                if (house.Key.Up <= 0f) PlaceGroundBuilder.Sink(Ground, house.Value.box, house.Value.height + 0.03f);
+        }
+
+        private float Lowest(PlaceBox box) => box.Samples().Min(p => Ground.HeightAt(p.x, p.y));
+
         private void Stand(PlaceThing t)
         {
             PlaceBox box = t.Box();
@@ -95,8 +131,9 @@ namespace EchoCradle.Rpg
                 placed.Height = (low + high) * 0.5f;
                 placed.Pitch = Mathf.Atan2(high - low, box.Width) * Mathf.Rad2Deg;
             }
+            else if (_houses.TryGetValue(t, out (PlaceBox box, float height) house)) (placed.Box, placed.Height) = house;
             // On a slope the lowest corner touches the ground, so nothing hangs in the air.
-            else placed.Height = box.Samples().Min(p => Ground.HeightAt(p.x, p.y)) + t.Up;
+            else placed.Height = Lowest(box) + t.Up;
             Ground.Things.Add(placed);
         }
 

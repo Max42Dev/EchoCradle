@@ -56,15 +56,16 @@ namespace EchoCradle.Rpg
             for (int x = 1; x < Side; x++)
             {
                 float level = PlaceGround.NoWater;
+                int owner = -1; // Between two liquids only the higher one is drawn.
                 bool under = false;
                 for (int k = 0; k < 4; k++)
                 {
                     int i = PlaceGround.Index(x + (k & 1), z + (k >> 1));
-                    if (ground.Water[i] <= PlaceGround.NoWater || ground.LiquidAt[i] != liquid) continue;
-                    level = Mathf.Max(level, ground.Water[i]);
+                    if (ground.Water[i] <= PlaceGround.NoWater) continue;
+                    if (ground.Water[i] > level) { level = ground.Water[i]; owner = ground.LiquidAt[i]; }
                     under |= ground.Water[i] > ground.Heights[i];
                 }
-                if (!under) continue;
+                if (!under || owner != liquid) continue;
                 int a = Vertex(x, z, level), b = Vertex(x + 1, z, level), c = Vertex(x, z + 1, level), d = Vertex(x + 1, z + 1, level);
                 triangles.AddRange(new[] { a, c, b, b, c, d });
             }

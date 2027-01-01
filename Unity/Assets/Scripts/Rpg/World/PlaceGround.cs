@@ -6,6 +6,8 @@ namespace EchoCradle.Rpg
 {
     public sealed class Bridge
     {
+        /// <summary>Metres the deck lies above the road that leads to it.</summary>
+        public const float Above = 0.06f;
         public readonly List<Vector3> Points = new List<Vector3>();
         public float Width;
         public string Surface = "";
