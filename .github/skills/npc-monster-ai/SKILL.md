@@ -44,7 +44,7 @@ description: 'Design and implement NPC and monster AI for the RPG, including beh
 - Use the LLM for **dialogue, barks, and intent**, not per-frame decisions.
 - Send a compact context: personality, relationship, recent events, available actions.
 - Request structured output (e.g. `{ "action": "trade", "dialogue": "..." }`).
-- Cache and pre-generate common lines; always have scripted fallbacks.
+- Cache and pre-generate common lines; when the model does not answer, say so clearly (no scripted answers).
 - Rate-limit and run off the main thread; stream dialogue to the UI.
 
 ## Performance

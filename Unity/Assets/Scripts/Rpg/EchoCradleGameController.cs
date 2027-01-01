@@ -1062,6 +1062,7 @@ namespace EchoCradle.Rpg
                     _phase = GamePhase.PreparingRegion;
                     int generatedBefore = _sceneAssets.ForegroundGenerationsStarted;
                     PreparationResult result;
+                    while (!_showingStored.IsCompleted) await Awaitable.NextFrameAsync(_appCts.Token);
                     try
                     {
                         using (PlanOf(regionId, plan)?.Doing()) result = await _sceneAssets.PrepareRegionAsync(plan, _appCts.Token);

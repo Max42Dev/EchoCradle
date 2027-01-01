@@ -155,7 +155,10 @@ namespace EchoCradle.Tests
             Assert.That(heard[0].Line, Is.EqualTo($"[Anna to {Npc.Name}] Hello there"));
             Assert.That(heard[0].KnownTo, Is.EqualTo("player.anna"));
 
+            string shownTo = "";
+            _actions.Noticed += n => shownTo = _world.PlayerId;
             await berts.DoAsync(new PlayerCommand { Kind = CommandKind.Say, Text = "Over here!" });
+            Assert.That(shownTo, Is.EqualTo("player.main"), "On the host's screen the player is the host, also while Bert acts.");
             Assert.That(_world.Events.Last().Summary, Does.Contain("Over here!"));
         });
 

@@ -64,6 +64,7 @@ namespace EchoCradle.Rpg
             yield return Shot("friend");
             _game.NpcsAreActive = true;
             yield return WalkAndWatch(friend);
+            if (!_ok) yield break;
             yield return Until("friend_says", () => _game.FeedLines.Any(l => l.Contains("Hello host")), StepSeconds);
             yield return Until("friend_finished", () => Told("friend-acted"), 900f);
             string taken = Told("friend-took") ? Heard("friend-took") : "";
@@ -87,6 +88,7 @@ namespace EchoCradle.Rpg
             yield return Shot("host");
             _game.NpcsAreActive = true;
             yield return WalkAndWatch(host);
+            if (!_ok || _game.Phase != GamePhase.Exploring) yield break;
 
             _game.TriggerPrimaryInteraction(Seen(host));
             Task said = _game.SubmitInterviewOrChatAsync("Hello host, here I am.");
@@ -126,11 +128,14 @@ namespace EchoCradle.Rpg
         {
             Tell(_role + "-walks", "");
             yield return Until("both_walk", () => Told("host-walks") && Told("friend-walks"), StepSeconds);
+            if (!_ok || _game.Phase != GamePhase.Exploring) yield break;
             Vector3 start = _game.PlayerPosition, seenAt = Seen(other) != null ? Seen(other).transform.position : Vector3.zero;
             float farthest = 0f;
-            for (float t = 0f; t < 6f; t += Time.deltaTime)
+            // The two games start walking at different times: both walk until the other one was seen, and a round more.
+            float from = Time.realtimeSinceStartup;
+            for (float t = 0f; t < 6f || farthest < 1.5f && Time.realtimeSinceStartup - from < 30f; t += Time.deltaTime)
             {
-                _game.PlacePlayerForTest(start + new Vector3(Mathf.Sin(t * Mathf.PI / 6f) * 3f, 0f, 0f));
+                _game.PlacePlayerForTest(start + new Vector3(Mathf.Abs(Mathf.Sin(t * Mathf.PI / 6f)) * 3f, 0f, 0f));
                 if (Seen(other) != null) farthest = Mathf.Max(farthest, Vector3.Distance(Seen(other).transform.position, seenAt));
                 yield return null;
             }

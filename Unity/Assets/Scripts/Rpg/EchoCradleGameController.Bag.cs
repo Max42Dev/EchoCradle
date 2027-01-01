@@ -61,6 +61,7 @@ namespace EchoCradle.Rpg
         private Burden _burden;
         private CancellationTokenSource _bagCts;
         private bool _bagIsWaiting;
+        private Task _showingStored = Task.CompletedTask;
         private string _bagTitle = "Bag", _bagWeightText = "", _bagSelectedId = "";
         private BagDrag _bagDrag;
         private GUIStyle _pileStyle, _bagNameStyle, _pileStyledFor;
@@ -237,6 +238,7 @@ namespace EchoCradle.Rpg
             {
                 try
                 {
+                    if (_phase == GamePhase.Exploring && PendingAppearances > 0) await ShowStoredAsync(token);
                     if (_phase == GamePhase.Exploring && !await BagModelsAsync(true, token) && _wantedPlace == null) await BagModelsAsync(false, token);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -244,6 +246,25 @@ namespace EchoCradle.Rpg
                 try { await Task.Delay(400, token); }
                 catch (OperationCanceledException) { return; }
             }
+        }
+
+        /// <summary>
+        /// Who or what is here with a finished model that is not loaded yet, such as a friend who just came, is shown
+        /// at once. Nothing is made for it, so it does not wait for the models that are being made.
+        /// </summary>
+        private async Task ShowStoredAsync(CancellationToken token)
+        {
+            var stored = new List<(string, AppearanceRequest)>();
+            foreach (AppearanceRequest request in RegionAppearancePlan.Build(_repo, _repo.CurrentRegionId).Unique)
+                if (_sceneAssets.ModelOf(request) == null && _sceneAssets.FinishedModel(request.Key, request.Kind == AppearanceKind.Character) != null &&
+                    !(_bagModelTries.TryGetValue(request.Key, out int tries) && tries >= MaxModelTries)) stored.Add((request.Key, request));
+            if (stored.Count == 0) return;
+            _showingStored = _sceneAssets.PrepareRegionAsync(RegionAppearancePlan.Of(stored), token);
+            await _showingStored;
+            foreach ((string key, AppearanceRequest request) in stored)
+                if (_sceneAssets.ModelOf(request) == null) _bagModelTries[key] = (_bagModelTries.TryGetValue(key, out int n) ? n : 0) + 1;
+            Debug.Log("STORED_MODELS shown=" + stored.Count);
+            RequestSceneRefresh();
         }
 
         /// <summary>

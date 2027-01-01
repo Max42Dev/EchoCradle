@@ -19,7 +19,8 @@ levels, and NPC/monster AI. Unity + Windows. Everything runs locally.
    (owner's decision, 2026-12-31), for example Dust's sand3d programs (3D
    objects), and later NPC/monster AI or shaders.
 6. **Never block the main thread.** LLM/image/network calls are async with
-   scripted fallbacks.
+   a clear message ("try again", "model not found") when they fail. No scripted
+   answers in place of a model's.
 7. **No backwards compatibility.** This is development; things can change.
    Don't keep old code, shims, deprecated paths, or migration layers around —
    replace them outright.

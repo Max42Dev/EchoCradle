@@ -132,7 +132,7 @@ namespace EchoCradle.Rpg
             _repo.RecordEvent(GameplayAgentService.DialogueEvent, toOne ? $"{name} said to {NameOf(c.Target)}: \"{words}\"" : $"{name} said: \"{words}\"",
                 player, toOne ? c.Target : player, explicitWitnesses: c.Witnesses ?? new List<string> { player });
             // Friends hear each other wherever they are.
-            Noticed?.Invoke(new WorldNotice { Actor = player, Target = toOne ? c.Target : "", Act = WorldNotice.Said, Words = words, Line = line, KnownTo = player });
+            Raise(new WorldNotice { Actor = player, Target = toOne ? c.Target : "", Act = WorldNotice.Said, Words = words, Line = line, KnownTo = player });
             return new ActResult { Ok = true, Message = line };
         }
 
@@ -244,7 +244,7 @@ namespace EchoCradle.Rpg
                 await agents.Turn.WaitAsync(token);
                 try { beat = await agents.Story.RunDirectorBeatIfDueAsync(_repo, token); }
                 finally { agents.Turn.Release(); }
-                if (!string.IsNullOrEmpty(beat)) Noticed?.Invoke(new WorldNotice { Line = "[World Consequence] " + beat, Words = beat });
+                if (!string.IsNullOrEmpty(beat)) Raise(new WorldNotice { Line = "[World Consequence] " + beat, Words = beat });
                 if (partner != null && agents.Summaries != null) await agents.Summaries.UpdateAsync(_repo, partner, token);
             }
             catch (OperationCanceledException) { }
@@ -265,14 +265,20 @@ namespace EchoCradle.Rpg
                     (down ??= new List<string>()).Add(somebody.Id);
                 }
             if (down == null) return;
-            foreach (string id in down) Noticed?.Invoke(new WorldNotice { KnockedOut = id, Target = id });
+            foreach (string id in down) Raise(new WorldNotice { KnockedOut = id, Target = id });
+        }
+
+        /// <summary>Who shows it is the player of this PC, whoever acts right now.</summary>
+        private void Raise(WorldNotice notice)
+        {
+            using (_repo.ActAs(null)) Noticed?.Invoke(notice);
         }
 
         private void Notice(string actor, string target, string act, string words = "", string line = "", string knownTo = "", bool addresses = false)
         {
             string place;
             lock (_repo.SyncRoot) place = _repo.Characters.TryGetValue(actor ?? "", out CharacterRecord somebody) ? somebody.RegionId : "";
-            Noticed?.Invoke(new WorldNotice
+            Raise(new WorldNotice
             {
                 Place = place, Actor = actor ?? "", Target = target ?? "", Act = act, Words = words ?? "", Line = line, KnownTo = knownTo, Addresses = addresses
             });

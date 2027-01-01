@@ -13,7 +13,8 @@ namespace EchoCradle.Rpg
     public sealed class NetcodeLink : IGameLink
     {
         private const string Channel = "EchoCradle";
-        private const int SilentMilliseconds = 15000;
+        /// <summary>So long a game may stand still, for example while a big model is loaded. A closed line is noticed at once.</summary>
+        private const int SilentMilliseconds = 60000;
 
         private readonly NetworkManager _manager;
         private readonly bool _hosts;
@@ -32,7 +33,7 @@ namespace EchoCradle.Rpg
             UnityTransport transport = holder.AddComponent<UnityTransport>();
             transport.UseWebSockets = true;
             transport.MaxPayloadSize = GameStream.PieceBytes + 1024;
-            transport.MaxPacketQueueSize = 512;
+            transport.MaxPacketQueueSize = 2048; // What comes in while the picture stands still.
             transport.ConnectTimeoutMS = 1000;
             transport.MaxConnectAttempts = 15;
             transport.DisconnectTimeoutMS = SilentMilliseconds;
@@ -68,6 +69,7 @@ namespace EchoCradle.Rpg
         private void OnDisconnected(ulong id)
         {
             if (_closed) return;
+            Debug.Log($"MULTIPLAYER line closed: {(_hosts ? "friend " + id : "host")}, {_manager.DisconnectReason}");
             if (_hosts) Left?.Invoke(id);
             else LeaveOnce();
         }

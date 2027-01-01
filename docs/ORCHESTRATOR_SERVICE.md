@@ -244,8 +244,13 @@ validation/admission, with no download/inference in the request handler.
 | `GET /v1/batches/{id}` | Batch progress: state, counts by phase, per-job state/phase/wait reason (no results; GET each job). |
 | `POST /v1/batches/{id}/cancel` | Cancel every unfinished job of the batch. |
 | `POST /v1/batches/{id}/priority` | `{"priority": ...}`: raise every unfinished job of the batch (never lowers; running jobs keep running). The game uses it when the player travels to an area whose background preparation is still running. |
-| `POST /v1/peers` | `{"port": ..., "token": ...}`: let the orchestrator on that port run jobs for this one (without `token` it is read from that service's token file); returns the connected peers. See [multiplayer.md](../ideas/model-orchestrator/multiplayer.md). |
-| `DELETE /v1/peers/{name}` | Disconnect a peer (`127.0.0.1:5012`); its unfinished jobs are queued here again. |
+| `GET /v1/multiplayer` | The connection to other players' PCs: role (`host`, `guest` or null), port, invitation, and who is there. See [multiplayer.md](../ideas/model-orchestrator/multiplayer.md). |
+| `POST /v1/multiplayer/host` | `{"port": ..., "game_port": ...}`: open the one encrypted port of a multiplayer game. Returns the invitation (port and secret code). Friends' orchestrators that come in run jobs for this one. |
+| `POST /v1/multiplayer/join` | `{"invitation": ..., "name": ...}`: connect to a host. This orchestrator then runs jobs for the host. |
+| `DELETE /v1/multiplayer` | Close the connection; unfinished jobs of a PC that left are queued again. |
+| `POST /v1/plans` | Announce the tasks that will come and what each one needs: `tasks` (`ref`, `kind`, `after`, `jobs`, `priority`, `subject`) and `done`. Nothing runs yet; the scheduler plans with it. Jobs name their task as `<plan_id>/<ref>`. |
+| `POST /v1/plans/{id}` | Correct the list: new numbers, finished tasks. A list nobody corrects or uses for 120 s is forgotten. |
+| `DELETE /v1/plans/{id}` | Forget the list; its jobs go on. |
 | `GET /v1/artifacts/{id}` | Authorized bounded binary download by cache ID, size/hash/content type; range support for larger future assets. No filesystem path. |
 | `POST /v1/control/shutdown` | Spawned-owner credential only; drain, cancel, unload and close; forbidden to ordinary attached clients. |
 
