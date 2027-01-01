@@ -107,8 +107,9 @@ namespace EchoCradle.Rpg
         private ThirdPersonCameraSettings _cameraTuning;
         private bool _ownsCameraTuning;
         private ThirdPersonCamera _camera;
-        private bool _mouseLook = true;
+        private readonly MouseLookMode _mouseLook = new MouseLookMode();
         private bool _cursorCaptured;
+        private bool _wasCursorCaptured; // At the start of this frame: a click made before that only takes the mouse.
         private readonly MouseLookPointer _lookPointer = new MouseLookPointer();
         private float _playerYaw;
         // Jump: height of the player's feet above the ground and vertical speed while airborne.
@@ -117,6 +118,7 @@ namespace EchoCradle.Rpg
         private bool _textFieldFocused;
         private bool _focusChatRequested;
         private bool _clearFocusRequested;
+        private bool _escapeLeftField; // This Esc press already did its work in OnGUI.
         private bool _automated;
         private bool _cameraOverride;
         private readonly RaycastHit[] _selectionHits = new RaycastHit[16];
@@ -172,8 +174,8 @@ namespace EchoCradle.Rpg
         // Cached IMGUI styles (allocated once)
         private GUIStyle _headerStyle, _wrappedHeaderStyle, _boxStyle, _feedStyle, _buttonStyle, _titleStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle, _crosshairStyle;
 
-        private const string ControlsMouseLook = "WASD: Walk | Shift: Run | Space: Jump\nMouse: Look | Click/F: Interact\nEnter: Chat | Alt/Tab: Cursor | Wheel: Zoom";
-        private const string ControlsFreeCursor = "WASD: Walk | Shift: Run | Space: Jump\nRMB/QE: Camera | Click/F: Interact\nEnter: Chat | Tab: Mouse look | Wheel: Zoom";
+        private const string ControlsMouseLook = "WASD: Walk | Shift: Run | Space: Jump\nMouse: Look | Click/F: Interact\nEnter: Chat | Esc/Alt: Cursor | Wheel: Zoom";
+        private const string ControlsFreeCursor = "WASD: Walk | Shift: Run | Space: Jump\nClick the world/Esc: Mouse look\nRMB/QE: Camera | F: Interact | Enter: Chat";
 
         // Public API for automated PlayMode / smoke testing
         public GamePhase Phase => _phase;
@@ -480,10 +482,13 @@ namespace EchoCradle.Rpg
         /// </summary>
         private void UpdateCursorCapture()
         {
+            _wasCursorCaptured = _cursorCaptured;
             bool exploring = _phase == GamePhase.Exploring && _repo != null && _playerObject != null;
             bool freeCursorHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
-            bool capture = ThirdPersonCamera.ShouldCaptureCursor(_mouseLook, exploring, Application.isFocused,
+            bool capture = ThirdPersonCamera.ShouldCaptureCursor(_mouseLook.Enabled, exploring, Application.isFocused,
                 _activeTab != HudTab.None, _textFieldFocused, freeCursorHeld, _cameraOverride, _automated);
+            // A HUD control that is being pressed still needs the cursor (and its mouse-up).
+            if (capture && !_cursorCaptured && Input.GetMouseButton(0) && GUIUtility.hotControl != 0) return;
             // Re-assert too when something else (the Editor's Esc, focus loss) unlocked the cursor.
             if (capture == _cursorCaptured && (!capture || Cursor.lockState == CapturedLockMode)) return;
             SetCursorCaptured(capture);
@@ -548,7 +553,7 @@ namespace EchoCradle.Rpg
         private bool PointerOverWorld()
         {
             Vector3 m = Input.mousePosition;
-            if (m.x <= 340f || m.y <= 155f || m.y >= Screen.height - _hudTop) return false;
+            if (m.x <= 340f || m.y <= 62f || m.y >= Screen.height - _hudTop) return false;
             return _activeTab == HudTab.None || m.x < Screen.width - 438f;
         }
 
@@ -567,17 +572,19 @@ namespace EchoCradle.Rpg
 
             bool typing = _textFieldFocused;
 
-            // Esc leaves the chat box, else frees the cursor; Tab toggles mouse look; Enter opens the chat box.
-            if (Input.GetKeyDown(KeyCode.Escape))
+            // Alt+Tab and Alt+Esc switch windows; they must not change mouse look as well.
+            bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+            bool panelOpen = _activeTab != HudTab.None;
+            if (Input.GetKeyDown(KeyCode.Escape) && !altHeld && !_escapeLeftField)
             {
-                if (typing) _clearFocusRequested = true;
-                else _mouseLook = false;
+                MouseLookMode.EscapeAction action = _mouseLook.Escape(typing, panelOpen);
+                if (action == MouseLookMode.EscapeAction.LeaveTextField) _clearFocusRequested = true;
+                else if (action == MouseLookMode.EscapeAction.ClosePanel) ToggleTab(_activeTab);
             }
+            _escapeLeftField = false;
             if (!typing)
             {
-                // Alt+Tab switches windows; it must not toggle mouse look as well.
-                bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
-                if (Input.GetKeyDown(KeyCode.Tab) && !altHeld) _mouseLook = !_mouseLook;
+                if (Input.GetKeyDown(KeyCode.Tab) && !altHeld) _mouseLook.Toggle(panelOpen);
                 if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) _focusChatRequested = true;
             }
 
@@ -594,11 +601,21 @@ namespace EchoCradle.Rpg
             if (Mathf.Abs(scroll) > 0.001f && (_cursorCaptured || PointerOverWorld()))
                 _camera.Zoom(scroll);
 
-            // Left-click selects a world entity: under the crosshair in mouse look, else under the cursor.
+            // Left-click selects a world entity under the crosshair, or takes the mouse back (see MouseLookMode).
             if (Input.GetMouseButtonDown(0) && GUIUtility.hotControl == 0)
             {
-                if (_cursorCaptured) TrySelectAtScreenPoint(new Vector3(Screen.width * 0.5f, Screen.height * 0.5f, 0f));
-                else if (PointerOverWorld()) TrySelectAtScreenPoint(Input.mousePosition);
+                switch (_mouseLook.Click(_wasCursorCaptured, PointerOverWorld(), panelOpen, altHeld))
+                {
+                    case MouseLookMode.ClickAction.SelectAtCrosshair:
+                        TrySelectAtScreenPoint(new Vector3(Screen.width * 0.5f, Screen.height * 0.5f, 0f));
+                        break;
+                    case MouseLookMode.ClickAction.SelectAtCursor:
+                        TrySelectAtScreenPoint(Input.mousePosition);
+                        break;
+                    case MouseLookMode.ClickAction.Recapture:
+                        if (typing) _clearFocusRequested = true;
+                        break;
+                }
             }
 
             if (_playerObject == null) return;
@@ -957,7 +974,7 @@ namespace EchoCradle.Rpg
             _playerYaw = 0f;
             _jumpOffset = 0f;
             _jumpVelocity = 0f;
-            _mouseLook = true;
+            _mouseLook.Reset();
             _spawnedViews.Clear();
             _renderedRegionId = "";
             _renderedSceneVersion = -1;
@@ -1827,6 +1844,7 @@ namespace EchoCradle.Rpg
         private void OnGUI()
         {
             EnsureGuiStyles();
+            bool wasTyping = _textFieldFocused;
             _textFieldFocused = false; // Recomputed after the exploration HUD is drawn.
 
             if (_phase == GamePhase.MainMenu)
@@ -1872,6 +1890,18 @@ namespace EchoCradle.Rpg
 
             // The hidden cursor of mouse look may rest over a HUD control: clicks go to the crosshair.
             Event current = Event.current;
+            if (current.type == EventType.KeyDown)
+            {
+                // A focused text field eats the keys Update would see, so Esc leaves the field here.
+                if (current.keyCode == KeyCode.Escape && wasTyping)
+                {
+                    _clearFocusRequested = true;
+                    _escapeLeftField = true;
+                    current.Use();
+                }
+                // Tab toggles mouse look; the GUI would also move the keyboard into the chat box.
+                else if (current.keyCode == KeyCode.Tab || current.character == '\t') current.Use();
+            }
             if (_cursorCaptured && (current.isMouse || current.type == EventType.ScrollWheel)) current.Use();
 
             DrawWorld3DFloatingLabels();
@@ -2267,7 +2297,7 @@ namespace EchoCradle.Rpg
 
             // Left feed + controls guide
             GUI.Box(new Rect(8f, top, 330f, Screen.height - top - 8f), "");
-            float feedY = DrawText(16f, top + 4f, 314f, _mouseLook ? ControlsMouseLook : ControlsFreeCursor, _feedStyle, 52f) + 2f;
+            float feedY = DrawText(16f, top + 4f, 314f, _mouseLook.Enabled ? ControlsMouseLook : ControlsFreeCursor, _feedStyle, 52f) + 2f;
 
             // Quick contextual target card (bottom-left inside panel); the feed gets the room above it
             float cardY = DrawTargetActionCard(14f, Screen.height - 14f, 318f);

@@ -44,6 +44,11 @@ namespace EchoCradle.Rpg
         /// </summary>
         public bool Step(Vector2 position, Vector2 window, float time)
         {
+            if (!Inside(position, window))
+            {
+                Restart();
+                return false;
+            }
             if (_checking && _hasLast)
             {
                 if (time - _warpTime > DetectSeconds) _checking = false;
@@ -69,12 +74,19 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
+        /// A confined cursor is always inside. A minimised window reports far-away positions, which
+        /// say nothing about the kind of pointer.
+        /// </summary>
+        private static bool Inside(Vector2 position, Vector2 window) =>
+            position.x >= -1f && position.y >= -1f && position.x <= window.x + 1f && position.y <= window.y + 1f;
+
+        /// <summary>
         /// -1..1: how far an absolute pointer is pushed into the left (negative) or right
         /// (positive) edge band; 0 for a relative pointer or away from the edges.
         /// </summary>
         public float EdgeTurn(Vector2 position, Vector2 window)
         {
-            if (!IsAbsolute || window.x <= 0f) return 0f;
+            if (!IsAbsolute || window.x <= 0f || !Inside(position, window)) return 0f;
             float band = EdgeFraction * window.x;
             if (position.x < band) return -Mathf.Clamp01((band - position.x) / band);
             float right = window.x - band;
