@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using EchoCradle.Rpg;
 using NUnit.Framework;
 using UnityEngine;
@@ -36,6 +37,116 @@ namespace EchoCradle.Tests
                 heights[i] = 0.9f + (i >= n - drift ? 0.02f * (i - (n - drift)) : 0f);
             }
             return (poses, heights);
+        }
+
+        /// <summary>
+        /// A skeleton like the generated ones (hips, chest, head, arm, leg) with a generated "idle":
+        /// turns of under two degrees that end elsewhere than they start, first key one step in.
+        /// </summary>
+        private static (GameObject root, Transform[] bones, AnimationClip clip) GeneratedIdle()
+        {
+            var root = new GameObject("IdleCharacter");
+            var bones = new List<Transform>();
+            Transform Bone(string name, Transform parent, Vector3 offset)
+            {
+                Transform bone = new GameObject(name).transform;
+                bone.SetParent(parent, false);
+                bone.localPosition = offset;
+                bones.Add(bone);
+                return bone;
+            }
+            Transform hips = Bone("bone_0", root.transform, new Vector3(0f, 0.9f, 0f));
+            Transform chest = Bone("bone_1", hips, new Vector3(0f, 0.4f, 0f));
+            Bone("bone_2", chest, new Vector3(0f, 0.35f, 0f));
+            Transform arm = Bone("bone_3", chest, new Vector3(0.2f, 0.1f, 0f));
+            Bone("bone_4", arm, new Vector3(0f, -0.6f, 0f));
+            Transform leg = Bone("bone_5", hips, new Vector3(0.1f, -0.05f, 0f));
+            Bone("bone_6", leg, new Vector3(0f, -0.8f, 0f));
+
+            var clip = new AnimationClip { name = "Idle", legacy = true };
+            void Turn(string path, float degrees)
+            {
+                var x = new AnimationCurve();
+                var w = new AnimationCurve();
+                for (int i = 1; i <= 80; i++)
+                {
+                    float angle = degrees * (Mathf.Sin(i * 0.11f) + i / 80f) * 0.5f * Mathf.Deg2Rad;
+                    x.AddKey(new Keyframe(i * Step, Mathf.Sin(angle)));
+                    w.AddKey(new Keyframe(i * Step, Mathf.Cos(angle)));
+                }
+                clip.SetCurve(path, typeof(Transform), "localRotation.x", x);
+                clip.SetCurve(path, typeof(Transform), "localRotation.y", AnimationCurve.Constant(Step, 4f, 0f));
+                clip.SetCurve(path, typeof(Transform), "localRotation.z", AnimationCurve.Constant(Step, 4f, 0f));
+                clip.SetCurve(path, typeof(Transform), "localRotation.w", w);
+            }
+            Turn("bone_0/bone_1", 1.5f);
+            Turn("bone_0/bone_1/bone_3", 3f);
+            Turn("bone_0/bone_5", 0.5f);
+            return (root, bones.ToArray(), clip);
+        }
+
+        /// <summary>Largest distance a joint covers, and the largest step between frames, over two loops.</summary>
+        private static (float travel, float step) Measure(AnimationClip clip, GameObject root, Transform joint)
+        {
+            const float frame = 1f / 60f;
+            Bounds box = default;
+            Vector3 last = default;
+            float step = 0f;
+            for (int i = 0; i * frame < clip.length * 2f; i++)
+            {
+                clip.SampleAnimation(root, Mathf.Repeat(i * frame, clip.length));
+                Vector3 p = joint.position;
+                if (i == 0) box = new Bounds(p, Vector3.zero);
+                else step = Mathf.Max(step, Vector3.Distance(last, p));
+                box.Encapsulate(p);
+                last = p;
+            }
+            return (box.size.magnitude, step);
+        }
+
+        [Test]
+        public void AGeneratedIdleThatHardlyMovesIsMadeVisibleAndSeamlessWithoutSlidingFeet()
+        {
+            (GameObject root, Transform[] bones, AnimationClip clip) = GeneratedIdle();
+            AnimationClip idle = null;
+            try
+            {
+                Transform hand = bones[4], foot = bones[6];
+                float visible = CharacterIdle.VisibleTravelShare * 1.6f; // the height of this skeleton
+                (float travel, float step) before = Measure(clip, root, hand);
+                float footBefore = Measure(clip, root, foot).travel;
+                Assert.That(before.travel, Is.LessThan(visible), "the cause: as generated, standing people look frozen");
+                Assert.That(before.step, Is.GreaterThan(0.01f), "and jerk at the seam");
+
+                idle = CharacterIdle.Build(clip, root, bones);
+
+                (float travel, float step) after = Measure(idle, root, hand);
+                Assert.That(after.travel, Is.GreaterThan(visible));
+                Assert.That(after.step, Is.LessThan(0.01f), "no jerk, also where the loop starts again");
+                Assert.That(Measure(idle, root, foot).travel, Is.LessThanOrEqualTo(footBefore + 0.001f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+                Object.DestroyImmediate(clip);
+                if (idle != null) Object.DestroyImmediate(idle);
+            }
+        }
+
+        [Test]
+        public void EverybodyIsAtAnotherPointOfTheIdleAndKeepsIt()
+        {
+            var phases = new List<float>();
+            for (int i = 0; i < 12; i++) phases.Add(CharacterIdle.PhaseOf("Npc:phase-test-" + i));
+            for (int i = 0; i < phases.Count; i++)
+            {
+                Assert.That(CharacterIdle.PhaseOf("Npc:phase-test-" + i), Is.EqualTo(phases[i]));
+                for (int j = i + 1; j < phases.Count; j++)
+                {
+                    float apart = Mathf.Abs(phases[i] - phases[j]);
+                    Assert.That(Mathf.Min(apart, 1f - apart), Is.GreaterThan(0.02f));
+                }
+            }
         }
 
         [Test]
