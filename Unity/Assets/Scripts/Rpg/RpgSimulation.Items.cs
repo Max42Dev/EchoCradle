@@ -219,7 +219,7 @@ namespace EchoCradle.Rpg
         private static Vec3Data SpotBeside(WorldRepository repo, CharacterRecord who)
         {
             Vec3Data here = who.Position ?? new Vec3Data();
-            if (who.Kind == EntityKind.Player && repo.PlayerFloor > 0.05f) return new Vec3Data(here.X, repo.PlayerFloor, here.Z);
+            if (repo.FloorOf(who.Id) > 0.05f) return new Vec3Data(here.X, repo.FloorOf(who.Id), here.Z);
             if (!repo.Regions.TryGetValue(who.RegionId ?? "", out RegionRecord region)) return new Vec3Data(here.X, 0f, here.Z);
             var taken = new List<Vector3>(); // x, z, radius
             foreach (PropRecord prop in region.Props)

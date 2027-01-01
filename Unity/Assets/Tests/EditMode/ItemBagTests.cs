@@ -339,7 +339,7 @@ namespace EchoCradle.Tests
             Assert.That(RpgSimulation.DropItems(repo, "player.main", new[] { "thing" }).Ok, Is.True);
             Assert.That(ground.IsDry(thing.Position.X, thing.Position.Z), Is.True);
 
-            repo.PlayerFloor = 0.4f; // Now on a jetty.
+            repo.SetFloor("player.main", 0.4f); // Now on a jetty.
             Assert.That(RpgSimulation.PickupItem(repo, "player.main", "thing").Ok, Is.True);
             RpgSimulation.DropItems(repo, "player.main", new[] { "thing" });
             Assert.That((thing.Position.X, thing.Position.Y), Is.EqualTo((10f, 0.4f)));
@@ -369,7 +369,7 @@ namespace EchoCradle.Tests
         public void GodMode_UsesTheSameBag()
         {
             WorldRepository repo = World();
-            var god = new GodModeAgentService(null);
+            var god = new GodModeAgentService(ScriptedModel.Missing);
             JObject Spawn(string name, string size, string weight) => god.ExecuteGodTool(repo, "god_spawn_item", new JObject
             {
                 ["name"] = name, ["description"] = "Made by wish.", ["give_to_player"] = true, ["tag"] = "tool", ["bonus_or_heal"] = 1, ["size"] = size, ["weight"] = weight

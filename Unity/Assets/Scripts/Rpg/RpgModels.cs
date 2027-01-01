@@ -243,15 +243,15 @@ namespace EchoCradle.Rpg
         public string Text { get; set; } = "";
     }
 
-    /// <summary>Every word said between the player and one partner (a character, the narrator, ...).</summary>
+    /// <summary>Every word said between one player and one partner (a character, the narrator, ...).</summary>
     public sealed class ConversationRecord
     {
         public const string NarratorId = "narrator";
         public const string GodId = "god";
         public const string InterviewId = "interview";
 
-        /// <summary>A character ID or one of the constants above.</summary>
-        public string PartnerId { get; set; } = "";
+        /// <summary>See <see cref="WorldRepository.TalkId"/>: a character ID or one of the constants above, for further players with theirs.</summary>
+        public string Id { get; set; } = "";
         public List<ConversationTurn> Turns { get; set; } = new List<ConversationTurn>();
         public RollingSummary Summary { get; set; } = new RollingSummary();
     }

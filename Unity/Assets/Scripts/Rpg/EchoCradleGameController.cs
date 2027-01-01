@@ -94,6 +94,8 @@ namespace EchoCradle.Rpg
         // Interview state
         private InterviewState _interviewState;
         private readonly JArray _interviewHistory = new JArray();
+        /// <summary>The narrator could not say the first words.</summary>
+        private bool _openingFailed;
         private bool _interviewWaitingInput;
 
         // 3D Scene Presentation
@@ -403,7 +405,7 @@ namespace EchoCradle.Rpg
                     catch (Exception) { owner.Dispose(); }
                 }
                 _companionReady = false;
-                _companionStatus = "AI service unavailable (" + (ex is OrchestratorException oe ? oe.Code : ex.GetType().Name) + ") — deterministic fallback; only already-generated 3D models can be shown.";
+                _companionStatus = "AI service unavailable (" + (ex is OrchestratorException oe ? oe.Code : ex.GetType().Name) + ") — nobody can answer, and only finished 3D models can be shown.";
                 if (_launchOptions.OrchestratorPort is int port && !_appCts.IsCancellationRequested)
                 {
                     _companionStatus = "Cannot use the Model Orchestrator at 127.0.0.1:" + port + " (" +
@@ -419,8 +421,9 @@ namespace EchoCradle.Rpg
         private void RebuildAgentServices(OrchestratorClient client)
         {
             _worldArchitect = new WorldGenerationCoordinator(client);
-            _agentService = new GameplayAgentService(client);
-            _godService = new GodModeAgentService(client);
+            var model = new OrchestratorAgentModel(client);
+            _agentService = new GameplayAgentService(model);
+            _godService = new GodModeAgentService(model);
             _summaries = new SummaryKeeper(new TextShortener(PromptLibrary.Game, client));
         }
 
@@ -446,7 +449,7 @@ namespace EchoCradle.Rpg
             UpdateMap();
             UpdateBag();
 
-            if (_repo.SceneVersion != _renderedSceneVersion || _repo.Campaign.CurrentRegionId != _renderedRegionId)
+            if (_repo.SceneVersion != _renderedSceneVersion || _repo.CurrentRegionId != _renderedRegionId)
                 RequestSceneRefresh();
             if (_phase != GamePhase.Exploring) return;
 
@@ -1274,6 +1277,12 @@ namespace EchoCradle.Rpg
                 RequestSceneRefresh();
                 PlaySfx(_sfxSuccess);
             }
+            catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                TellNoAnswer(error);
+                if (_godInput.Length == 0) _godInput = cmd;
+            }
             finally
             {
                 EndInteractive();
@@ -1282,46 +1291,37 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <param name="playerMessage">Null for the first words of the narrator.</param>
         private async Task RunInterviewOpeningOrTurnAsync(string playerMessage)
         {
             _busy = true;
             _interviewWaitingInput = false;
+            _openingFailed = false;
             _busyMessage = "Narrator is preparing the campaign interview…";
+            if (playerMessage != null)
+            {
+                AppendFeed("[You] " + playerMessage);
+                _interviewHistory.Add(InterviewState.Message("user", playerMessage));
+            }
             try
             {
                 if (_companionBootstrapTask != null && !_companionBootstrapTask.IsCompleted)
                     await _companionBootstrapTask;
-
-                if (playerMessage != null)
-                {
-                    AppendFeed("[You] " + playerMessage);
-                    _interviewHistory.Add(InterviewState.Message("user", playerMessage));
-                    ApplyDirectInterviewFallbackHeuristic(playerMessage);
-                }
+                if (!_companionReady || _owner == null) throw NoAnswerException.NotRunning();
 
                 string assistantReply;
-                if (_companionReady && _owner != null)
+                _interviewState.AcceptTools(true);
+                try
                 {
-                    _interviewState.AcceptTools(true);
-                    try
-                    {
-                        await _owner.Client.ResetSessionAsync(InterviewPrompt.Tools(_interviewState, PromptLibrary.Game), _interviewState.SessionHandler(), _appCts.Token);
-                        JArray msgs = InterviewPrompt.Messages(_interviewState, _interviewHistory, PromptLibrary.Game);
-                        OrchestratorJob job = await _owner.Client.TextAsync(msgs, 220, 0.6f, GameplayAgentService.LlmDeadlineMs, null, _appCts.Token,
-                            conversationId: GameplayAgentService.ConversationKey("interview", null));
-                        assistantReply = WorldRepository.SanitizeAssistantProse(job.Text);
-                    }
-                    finally
-                    {
-                        _interviewState.AcceptTools(false);
-                    }
+                    await _owner.Client.ResetSessionAsync(InterviewPrompt.Tools(_interviewState, PromptLibrary.Game), _interviewState.SessionHandler(), _appCts.Token);
+                    JArray msgs = InterviewPrompt.Messages(_interviewState, _interviewHistory, PromptLibrary.Game);
+                    OrchestratorJob job = await _owner.Client.TextAsync(msgs, 220, 0.6f, GameplayAgentService.LlmDeadlineMs, null, _appCts.Token,
+                        conversationId: GameplayAgentService.ConversationKey("interview", null));
+                    assistantReply = WorldRepository.SanitizeAssistantProse(job.Text);
                 }
-                else
+                finally
                 {
-                    JArray missing = _interviewState.Missing();
-                    assistantReply = missing.Count == 0
-                        ? "Everything is set! Forging your world now."
-                        : "Tell me your name, world theme (e.g., sci-fi-medieval), character concept, and narrator name (missing: " + string.Join(", ", missing) + ").";
+                    _interviewState.AcceptTools(false);
                 }
 
                 if (!string.IsNullOrEmpty(assistantReply))
@@ -1331,77 +1331,37 @@ namespace EchoCradle.Rpg
                     _interviewHistory.Add(InterviewState.Message("assistant", assistantReply));
                     if (_voiceEnabled) _ = SpeakTextAsync(assistantReply);
                 }
-
-                if (_interviewState.IsComplete)
-                {
-                    JObject snap = _interviewState.Snapshot();
-                    _busy = false;
-                    await CreateCampaignWorldAsync(
-                        (string)snap["username"],
-                        (string)snap["style"],
-                        (string)snap["character_concept"],
-                        (string)snap["ai_name"]);
-                    return;
-                }
-
-                _interviewWaitingInput = true;
+                else if (!_interviewState.IsComplete) throw NoAnswerException.Empty();
             }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { return; }
+            catch (Exception error)
             {
-                Debug.LogWarning("RunInterviewOpeningOrTurnAsync fallback: " + ex);
-                if (_interviewHistory.Count == 0)
-                {
-                    string fallbackGreeting = "Welcome to EchoCradle! Tell me your name, any world theme (e.g., sci-fi-medieval), your character concept, and what to call me.";
-                    _narratorBanner = fallbackGreeting;
-                    AppendFeed("[Narrator] " + fallbackGreeting);
-                }
-                else
-                {
-                    AppendFeed("[Interview Fallback] " + ex.Message);
-                }
-                if (_interviewState.IsComplete)
-                {
-                    JObject snap = _interviewState.Snapshot();
-                    _busy = false;
-                    await CreateCampaignWorldAsync(
-                        (string)snap["username"],
-                        (string)snap["style"],
-                        (string)snap["character_concept"],
-                        (string)snap["ai_name"]);
-                    return;
-                }
-                _interviewWaitingInput = true;
+                if (playerMessage != null) _interviewHistory.RemoveAt(_interviewHistory.Count - 1); // It is said again.
+                else _openingFailed = true;
+                TellNoAnswer(error, playerMessage);
             }
             finally
             {
                 _busy = false;
                 _busyMessage = "";
             }
+            if (!_interviewState.IsComplete)
+            {
+                _interviewWaitingInput = true;
+                return;
+            }
+            JObject snap = _interviewState.Snapshot();
+            await CreateCampaignWorldAsync((string)snap["username"], (string)snap["style"], (string)snap["character_concept"], (string)snap["ai_name"]);
         }
 
-        private void ApplyDirectInterviewFallbackHeuristic(string text)
+        /// <summary>The model gave no answer: says so, and puts the words back so that they can be sent again.</summary>
+        private void TellNoAnswer(Exception error, string typed = null)
         {
-            // Only used when offline or if user supplies structured key:value pairs
-            if (_companionReady && !text.Contains(":")) return;
-            _interviewState.AcceptTools(true);
-            try
-            {
-                foreach (string part in text.Split(new[] { ';', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    int idx = part.IndexOf(':');
-                    if (idx <= 0) continue;
-                    string k = part.Substring(0, idx).Trim().ToLowerInvariant();
-                    string v = part.Substring(idx + 1).Trim();
-                    if (k.Contains("name") && !k.Contains("ai") && !k.Contains("narrator")) _interviewState.RecordPreference("username", v);
-                    else if (k.Contains("style") || k.Contains("theme") || k.Contains("world")) _interviewState.RecordPreference("style", v);
-                    else if (k.Contains("concept") || k.Contains("role") || k.Contains("character")) _interviewState.RecordPreference("character_concept", v);
-                    else if (k.Contains("ai") || k.Contains("narrator") || k.Contains("companion")) _interviewState.RecordPreference("ai_name", v);
-                }
-            }
-            finally
-            {
-                _interviewState.AcceptTools(false);
-            }
+            string message = NoAnswerException.Because(error).Message;
+            Debug.LogWarning("NO_ANSWER " + message + " " + error);
+            AppendFeed("[No answer] " + message);
+            _narratorBanner = message;
+            if (!string.IsNullOrEmpty(typed) && _chatInput.Length == 0) _chatInput = typed;
         }
 
         public void TriggerPrimaryInteraction(WorldObjectView target)
@@ -1411,7 +1371,7 @@ namespace EchoCradle.Rpg
             {
                 case WorldObjectKind.Item:
                 {
-                    SimulationResult res = RpgSimulation.PickupItem(_repo, _repo.Campaign.PlayerEntityId, target.EntityId);
+                    SimulationResult res = RpgSimulation.PickupItem(_repo, _repo.PlayerId, target.EntityId);
                     AppendFeed(res.Message);
                     _narratorBanner = res.Message;
                     PlaySfx(res.Ok ? _sfxSuccess : _sfxInteract);
@@ -1421,7 +1381,7 @@ namespace EchoCradle.Rpg
                 }
                 case WorldObjectKind.Prop:
                 {
-                    SimulationResult res = RpgSimulation.PerformPropTask(_repo, _repo.Campaign.PlayerEntityId, target.EntityId);
+                    SimulationResult res = RpgSimulation.PerformPropTask(_repo, _repo.PlayerId, target.EntityId);
                     AppendFeed(res.Message);
                     _narratorBanner = res.Message;
                     PlaySfx(res.Check?.Band == CheckOutcomeBand.Miss ? _sfxCombat : _sfxSuccess);
@@ -1432,13 +1392,13 @@ namespace EchoCradle.Rpg
                 case WorldObjectKind.Npc:
                 {
                     _activeNpcConversationId = target.EntityId;
-                    _ = TalkToNpcInternalAsync(target.EntityId,
+                    _ = TalkToNpcInternalAsync(target.EntityId, isGreeting: true, message:
                         PromptLibrary.Game.Load("npc/greeting").RenderText("text", new GameStore(_repo).Values(PromptAudience.PlayerFacing, target.EntityId)));
                     break;
                 }
                 case WorldObjectKind.Monster:
                 {
-                    SimulationResult res = RpgSimulation.ResolveAttack(_repo, _repo.Campaign.PlayerEntityId, target.EntityId);
+                    SimulationResult res = RpgSimulation.ResolveAttack(_repo, _repo.PlayerId, target.EntityId);
                     if (res.Ok) Strike(target.EntityId, res.Check != null && res.Check.Band != CheckOutcomeBand.Miss);
                     PlayerStruck(target.EntityId, res);
                     AppendFeed(res.Message);
@@ -1451,7 +1411,7 @@ namespace EchoCradle.Rpg
             }
         }
 
-        private async Task TalkToNpcInternalAsync(string npcId, string message)
+        private async Task TalkToNpcInternalAsync(string npcId, string message, bool isGreeting = false)
         {
             _busy = true;
             _busyMessage = "Character is thinking…";
@@ -1473,6 +1433,8 @@ namespace EchoCradle.Rpg
                 await TriggerDirectorCheckAsync();
                 _ = UpdateSummariesAsync(npcId);
             }
+            catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
+            catch (Exception error) { TellNoAnswer(error, isGreeting ? null : message); }
             finally
             {
                 EndInteractive();
@@ -1508,6 +1470,8 @@ namespace EchoCradle.Rpg
                 await TriggerDirectorCheckAsync();
                 _ = UpdateSummariesAsync(ConversationRecord.NarratorId);
             }
+            catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
+            catch (Exception error) { TellNoAnswer(error, intent); }
             finally
             {
                 EndInteractive();
@@ -1527,7 +1491,14 @@ namespace EchoCradle.Rpg
         private async Task TriggerDirectorCheckAsync()
         {
             if (_agentService == null || _repo == null) return;
-            string beat = await _agentService.RunDirectorBeatIfDueAsync(_repo, _appCts.Token);
+            string beat;
+            try { beat = await _agentService.RunDirectorBeatIfDueAsync(_repo, _appCts.Token); }
+            catch (OperationCanceledException) { return; }
+            catch (NoAnswerException error)
+            {
+                Debug.LogWarning("No turn of the world: " + error.Message); // Nobody waits for it; it comes the next time.
+                return;
+            }
             if (!string.IsNullOrEmpty(beat))
             {
                 AppendFeed($"[World Consequence] {beat}");
@@ -1661,13 +1632,9 @@ namespace EchoCradle.Rpg
                 string transcript = await _owner.Client.TranscribeAsync(pcm, _appCts.Token);
                 if (!string.IsNullOrWhiteSpace(transcript))
                 {
-                    _chatInput = transcript.Trim();
                     _busy = false;
-                    if (_activeTab == HudTab.GodMode)
-                        await SubmitGodCommandAsync(_chatInput);
-                    else
-                        await SubmitInterviewOrChatAsync(_chatInput);
-                    _chatInput = "";
+                    if (_activeTab == HudTab.GodMode) await SubmitGodCommandAsync(transcript);
+                    else await SubmitInterviewOrChatAsync(transcript);
                 }
             }
             catch (Exception ex)
@@ -2182,6 +2149,7 @@ namespace EchoCradle.Rpg
             GUI.enabled = true;
 
             DrawVoiceMicButton(new Rect(x + w - 148f, iy, 128f, 36f));
+            if (_openingFailed && !_busy && GUI.Button(new Rect(x + 170f, iy + 42f, 140f, 28f), "Try again")) _ = RunInterviewOpeningOrTurnAsync(null);
 
             if (GUI.Button(new Rect(x + 20f, iy + 42f, 140f, 28f), "Back to Menu"))
             {
@@ -2357,7 +2325,7 @@ namespace EchoCradle.Rpg
             {
                 if (DrawButton(new Rect(barX + 6f, barY + 2f, 64f, 36f), "Rest"))
                 {
-                    SimulationResult restRes = RpgSimulation.Rest(_repo, _repo.Campaign.PlayerEntityId, fullRest: false);
+                    SimulationResult restRes = RpgSimulation.Rest(_repo, _repo.PlayerId, fullRest: false);
                     AppendFeed(restRes.Message);
                     _narratorBanner = restRes.Message;
                     _repo.SaveToDisk();
@@ -2587,7 +2555,7 @@ namespace EchoCradle.Rpg
                 if (DrawButton(new Rect(rect.x + 12f, qy, hw, 32f), "Unstuck / Fix Clipping"))
                     _ = SubmitGodCommandAsync("Unstuck player to spawn point and clear any clipping props.");
                 if (DrawButton(new Rect(rect.x + 18f + hw, qy, hw, 32f), "Full Heal + 300 XP + 5 LP"))
-                    _ = SubmitGodCommandAsync("Fully heal player.main and grant 300 XP and 5 LP.");
+                    _ = SubmitGodCommandAsync("Fully heal the player and grant 300 XP and 5 LP.");
                 qy += 38f;
                 if (DrawButton(new Rect(rect.x + 12f, qy, hw, 32f), "Spawn Skeleton Key"))
                     _ = SubmitGodCommandAsync("Spawn item \"Skeleton Key\" directly into player inventory.");

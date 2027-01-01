@@ -607,7 +607,7 @@ namespace EchoCradle.Rpg
 
         private void Release(BagDrag drag, Rect grid, Vector2 mouse)
         {
-            string player = _repo.Campaign.PlayerEntityId;
+            string player = _repo.PlayerId;
             var ids = new List<string>();
             foreach (ItemRecord item in drag.Items) ids.Add(item.Id);
             switch (drag.Over)
@@ -635,7 +635,7 @@ namespace EchoCradle.Rpg
             }
         }
 
-        private void UseFromBag(ItemRecord item) => Settle(RpgSimulation.UseConsumableOrItem(_repo, _repo.Campaign.PlayerEntityId, item.Id));
+        private void UseFromBag(ItemRecord item) => Settle(RpgSimulation.UseConsumableOrItem(_repo, _repo.PlayerId, item.Id));
 
         private void Settle(SimulationResult result)
         {
@@ -655,7 +655,7 @@ namespace EchoCradle.Rpg
         /// <summary>A free spot within reach with no wall in between; null when there is none: then the rules look further.</summary>
         private Vec3Data SpotInReach()
         {
-            bool onLand = _repo.PlayerFloor <= 0.05f;
+            bool onLand = _repo.FloorOf(_repo.PlayerId) <= 0.05f;
             PlaceGround ground = CurrentGround;
             Vector3 here = _playerObject.transform.position;
             here.y = _groundY;

@@ -688,7 +688,7 @@ namespace EchoCradle.Rpg
                 height = hit.point.y;
                 floor = height - ground.HeightAt(at.x, at.z);
             }
-            _repo.PlayerFloor = floor;
+            _repo.SetFloor(_repo.PlayerId, floor);
             float drop = _groundY - height;
             if (_jumpOffset > 0f || drop > 0.6f) _jumpOffset = Mathf.Max(0f, _jumpOffset + drop);
             _groundY = height;

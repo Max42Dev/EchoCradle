@@ -589,7 +589,7 @@ namespace EchoCradle.Rpg
             }
             report["frames"] = frames;
             long before = repo.Campaign.WorldMinutes;
-            SimulationResult rest = RpgSimulation.Rest(repo, repo.Campaign.PlayerEntityId, fullRest: true);
+            SimulationResult rest = RpgSimulation.Rest(repo, repo.PlayerId, fullRest: true);
             if (!rest.Ok) repo.AdvanceTime(480); // A monster is near: only the time passes, the sky is the same.
             for (int i = 0; i < 6; i++) yield return Shot("rest-" + i);
             steps.Add(new JObject { ["step"] = "eight_hours_at_once", ["ok"] = repo.Campaign.WorldMinutes - before >= 480, ["message"] = rest.Message });

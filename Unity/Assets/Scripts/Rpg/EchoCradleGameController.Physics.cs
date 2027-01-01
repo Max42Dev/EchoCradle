@@ -90,10 +90,11 @@ namespace EchoCradle.Rpg
 
         private void UpdatePlayerDown()
         {
-            if (_knockoutsOf != _repo) (_knockoutsOf, _knockoutsSeen) = (_repo, _repo.PlayerKnockouts);
-            if (_knockoutsSeen != _repo.PlayerKnockouts)
+            int knockouts = _repo.KnockoutsOf(_repo.PlayerId);
+            if (_knockoutsOf != _repo) (_knockoutsOf, _knockoutsSeen) = (_repo, knockouts);
+            if (_knockoutsSeen != knockouts)
             {
-                _knockoutsSeen = _repo.PlayerKnockouts;
+                _knockoutsSeen = knockouts;
                 _knockAt = Time.time + KnockoutDelaySeconds;
             }
             if (_knockAt > 0f && Time.time >= _knockAt && _playerObject != null)

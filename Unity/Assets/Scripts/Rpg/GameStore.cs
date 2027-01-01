@@ -40,11 +40,14 @@ namespace EchoCradle.Rpg
             CampaignData campaign = _repo.Campaign;
             void Add(string name, Func<string> read) => values.Set(name, () => { lock (_repo.SyncRoot) return read(); });
 
-            Add("player.name", () => campaign.PlayerName);
-            Add("player.concept", () => campaign.PlayerConcept);
-            Add("player.story", () => campaign.PlayerStory);
+            // The player this is done for now; the values may be read later, on another task.
+            CharacterRecord player = _repo.Player;
+            bool first = player == null || Same(player.Id, campaign.PlayerEntityId);
+            Add("player.name", () => first ? campaign.PlayerName : player.Name);
+            Add("player.concept", () => first ? campaign.PlayerConcept : player.Role);
+            Add("player.story", () => first ? campaign.PlayerStory : player.Description);
             Add("player.items", () => PromptValues.List(_repo.Items.Values
-                .Where(i => Same(i.OwnerEntityId, campaign.PlayerEntityId)).Select(i => $"{i.Id}: {i.Name}")));
+                .Where(i => Same(i.OwnerEntityId, player?.Id)).Select(i => $"{i.Id}: {i.Name}")));
             Add("companion.name", () => campaign.CompanionName);
             Add("date", () => WorldRepository.FormatWorldTime(campaign.WorldMinutes));
 
@@ -68,7 +71,7 @@ namespace EchoCradle.Rpg
 
             Add("region.name", () => _repo.CurrentRegion?.Name);
             Add("region.summary", () => _repo.CurrentRegion?.Summary);
-            Add("region.characters", () => PromptValues.List(PeopleIn(_repo.CurrentRegion?.Id, campaign.PlayerEntityId)
+            Add("region.characters", () => PromptValues.List(PeopleIn(_repo.CurrentRegion?.Id, player?.Id)
                 .Select(c => $"{c.Id}: {c.Name} ({c.Role}, mood: {c.Mood}{(c.IsHostile ? ", hostile" : "")}{(c.IsDefeated ? ", incapacitated" : "")})")));
             Add("region.props", () => PromptValues.List((_repo.CurrentRegion?.Props ?? new List<PropRecord>())
                 .Select(p => $"{p.Id}: {p.Label}. {p.Description} ({p.InteractionHint})")));
@@ -110,7 +113,7 @@ namespace EchoCradle.Rpg
         public string ConversationSummary(string partnerId)
         {
             lock (_repo.SyncRoot)
-                return _repo.Conversations.TryGetValue(partnerId, out ConversationRecord talk) ? talk.Summary.Text : "";
+                return _repo.Conversations.TryGetValue(_repo.TalkId(partnerId), out ConversationRecord talk) ? talk.Summary.Text : "";
         }
 
         /// <summary>What the player said with its game time and place: "[Day 3, 14:05, Old Mill] Hello".</summary>
@@ -125,7 +128,7 @@ namespace EchoCradle.Rpg
             var history = new JArray();
             lock (_repo.SyncRoot)
             {
-                if (!_repo.Conversations.TryGetValue(partnerId, out ConversationRecord talk)) return history;
+                if (!_repo.Conversations.TryGetValue(_repo.TalkId(partnerId), out ConversationRecord talk)) return history;
                 for (int i = Math.Max(talk.Summary.Covered, talk.Turns.Count - RecentTurns); i < talk.Turns.Count; i++)
                     history.Add(new JObject
                     {

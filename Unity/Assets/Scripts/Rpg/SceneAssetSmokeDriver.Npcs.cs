@@ -78,7 +78,7 @@ namespace EchoCradle.Rpg
                 // Coming along is their own choice. Here it is about the walking, so who said no comes along too.
                 friend.Stop();
                 friend.Action = NpcAction.Follow;
-                friend.TargetId = _game.Repository.Campaign.PlayerEntityId;
+                friend.TargetId = _game.Repository.PlayerId;
                 friend.NextDecisionAt = Time.time + 25f;
                 foreach (Vector2 way in new[] { Vector2.down, Vector2.left, Vector2.right, Vector2.up }) // The first that is free.
                 {
@@ -276,7 +276,7 @@ namespace EchoCradle.Rpg
                 ["deepestMetres"] = System.Math.Round(deepest, 3), ["personShoved"] = System.Math.Round(shoved, 2), ["thingMoved"] = System.Math.Round(Vector3.Distance(lay, thing.transform.position), 2) });
         }
 
-        private Transform Player => _game.SpawnedViews[_game.Repository.Campaign.PlayerEntityId].transform;
+        private Transform Player => _game.SpawnedViews[_game.Repository.PlayerId].transform;
 
         private void Look(Vector3 at) => _game.SetCameraOverride(at + new Vector3(4.5f, 3.2f, -5.5f), at + Vector3.up);
 

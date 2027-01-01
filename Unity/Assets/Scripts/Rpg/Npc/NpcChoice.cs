@@ -26,26 +26,5 @@ namespace EchoCradle.Rpg
             }
             return last;
         }
-
-        /// <summary>Chances without a model: people stroll, greet and run from danger; enemies attack.</summary>
-        public static double[] Scripted(IReadOnlyList<NpcOption> options, bool isHostile, string attackerId)
-        {
-            var chances = new double[options.Count];
-            for (int i = 0; i < chances.Length; i++)
-            {
-                NpcOption option = options[i];
-                bool struckByIt = option.TargetId.Length > 0 && option.TargetId == attackerId;
-                switch (option.Action)
-                {
-                    case NpcAction.Wander: chances[i] = 0.4; break;
-                    case NpcAction.Idle: chances[i] = 0.3; break;
-                    case NpcAction.MoveTo: chances[i] = 0.1; break;
-                    case NpcAction.Greet: chances[i] = isHostile ? 0 : 0.2; break;
-                    case NpcAction.Attack: chances[i] = isHostile ? 3 : 0; break;
-                    case NpcAction.Flee: chances[i] = struckByIt && !isHostile ? 6 : 0; break;
-                }
-            }
-            return chances;
-        }
     }
 }

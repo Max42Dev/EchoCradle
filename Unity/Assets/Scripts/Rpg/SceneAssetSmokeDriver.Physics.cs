@@ -63,7 +63,7 @@ namespace EchoCradle.Rpg
             Vector3 before = _game.PlayerPosition;
             _game.SetCameraOverride(before + new Vector3(3.2f, 1.8f, -2.2f), before + Vector3.up * 0.7f);
             yield return Shot("down-before");
-            _game.Repository.PlayerKnockouts++; // What a lost fight does.
+            _game.Repository.CountKnockout(_game.Repository.PlayerId); // What a lost fight does.
             float wait = Time.time + 2f;
             while (!_game.PlayerDown && Time.time < wait) yield return null;
             bool fell = _game.PlayerDown;

@@ -87,14 +87,14 @@ namespace EchoCradle.Rpg
             ItemRecord groundItem = repo.Items.Values.FirstOrDefault(i => i.RegionId == repo.CurrentRegion.Id);
             if (groundItem != null)
             {
-                SimulationResult pick = RpgSimulation.PickupItem(repo, repo.Campaign.PlayerEntityId, groundItem.Id);
+                SimulationResult pick = RpgSimulation.PickupItem(repo, repo.PlayerId, groundItem.Id);
                 steps.Add(new JObject { ["step"] = "pickup_item", ["ok"] = pick.Ok, ["msg"] = pick.Message });
             }
 
             PropRecord prop = repo.CurrentRegion.Props.FirstOrDefault();
             if (prop != null)
             {
-                SimulationResult propRes = RpgSimulation.PerformPropTask(repo, repo.Campaign.PlayerEntityId, prop.Id);
+                SimulationResult propRes = RpgSimulation.PerformPropTask(repo, repo.PlayerId, prop.Id);
                 steps.Add(new JObject { ["step"] = "prop_check", ["ok"] = propRes.Ok, ["msg"] = propRes.Message });
             }
 
@@ -129,7 +129,7 @@ namespace EchoCradle.Rpg
             }
 
             // Step 4: Agentic God / Cheat Mode (spawn missing item + fix clipping + grant XP/LP)
-            var godTask = _game.SubmitGodCommandAsync("Spawn item \"Wyrmglass Seal Key\" into player inventory, unstuck any clipping props, and grant 150 XP and 3 LP to player.main.");
+            var godTask = _game.SubmitGodCommandAsync("Spawn item \"Wyrmglass Seal Key\" into player inventory, unstuck any clipping props, and grant 150 XP and 3 LP to the player.");
             yield return WaitTask(godTask, 90f);
             yield return new WaitForSeconds(0.4f);
             ScreenCapture.CaptureScreenshot(Path.Combine(outDir, "03-after-god-mode.png"));

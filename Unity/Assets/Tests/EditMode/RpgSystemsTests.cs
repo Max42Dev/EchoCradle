@@ -176,14 +176,23 @@ namespace EchoCradle.Tests
             var architect = new WorldGenerationCoordinator(null);
             WorldRepository repo = await architect.BuildCampaignWorldAsync(
                 "Tester", "Clockwork Astralpunk", "Cog", "Artificer", "adventurous", 555u, Path.Combine(_tempDir, "god-slot"));
-            var god = new GodModeAgentService(null);
 
             // Put a prop right on top of the player's spawn point
             RegionRecord reg = repo.CurrentRegion;
             reg.Props[0].Position = new Vec3Data(reg.SpawnPoint.X, 0f, reg.SpawnPoint.Z);
 
-            (_, List<string> mutations) = await god.ExecuteGodCommandAsync(
-                repo, "Unstuck clipping at spawn point, resolve quest, give me \"Astral Skeleton Key\", and grant 300 XP and 4 LP.");
+            var god = new GodModeAgentService(new ScriptedModel(tool =>
+            {
+                tool("god_move_or_resize", new JObject { ["target_id"] = reg.Props[0].Id, ["x"] = reg.SpawnPoint.X + 5f, ["y"] = 0f, ["z"] = reg.SpawnPoint.Z, ["scale"] = 1f });
+                tool("god_spawn_item", new JObject
+                {
+                    ["name"] = "Astral Skeleton Key", ["description"] = "Opens everything.", ["give_to_player"] = true, ["tag"] = "key",
+                    ["bonus_or_heal"] = 1, ["size"] = "tiny", ["weight"] = "light"
+                });
+                tool("god_edit_character", new JObject { ["character_id"] = "player", ["grant_xp"] = 300, ["grant_lp"] = 4 });
+                return "Done.";
+            }));
+            (_, List<string> mutations) = await god.ExecuteGodCommandAsync(repo, "Unstuck me, give me a key, and grant 300 XP and 4 LP.");
             Assert.That(mutations.Count, Is.GreaterThanOrEqualTo(3));
             Assert.That(repo.Player.Progression.Level, Is.GreaterThanOrEqualTo(3));
             Assert.That(repo.Player.InventoryItemIds.Count, Is.GreaterThanOrEqualTo(1));

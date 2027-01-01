@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using EchoCradle.Orchestration;
 using EchoCradle.Prompts;
 using Newtonsoft.Json.Linq;
 
@@ -14,6 +13,8 @@ namespace EchoCradle.Rpg
     /// 1. NPC Agent (scoped to its own memory, personality, inventory, and relationship tools).
     /// 2. Freeform Player Action & Director/Narrator Service (interprets creative text/voice actions
     ///    into authoritative engine checks/effects and reacts to durable world events).
+    /// Everything is done for the acting player (<see cref="WorldRepository.ActAs"/>). Without an answer of the
+    /// model they fail with <see cref="NoAnswerException"/> and store nothing.
     /// </summary>
     public sealed class GameplayAgentService
     {
@@ -48,12 +49,19 @@ namespace EchoCradle.Rpg
         /// <summary>Event kind of a talk between the player and a character.</summary>
         public const string DialogueEvent = "dialogue.exchange";
 
-        private readonly OrchestratorClient _client;
+        private readonly IAgentModel _model;
         private readonly PromptLibrary _prompts = PromptLibrary.Game;
 
-        public GameplayAgentService(OrchestratorClient client)
+        public GameplayAgentService(IAgentModel model)
         {
-            _client = client;
+            _model = model ?? throw new ArgumentNullException(nameof(model));
+        }
+
+        /// <summary>Tool calls arrive on a thread of the connection; they belong to the player who asked.</summary>
+        internal static Func<string, JObject, JObject> ForActingPlayer(WorldRepository repo, Func<string, JObject, JObject> tool)
+        {
+            string player = repo.PlayerId;
+            return (name, args) => { using (repo.ActAs(player)) return tool(name, args); };
         }
 
         public async Task<(string reply, List<string> effects)> ConverseWithNpcAsync(
@@ -75,7 +83,7 @@ namespace EchoCradle.Rpg
 
             string cleanInput = (playerUtterance ?? "").Trim();
             ConversationTurn asked = repo.Say(true, cleanInput);
-            // Every answer is stored word for word, also a scripted one.
+            // Every answer is stored word for word.
             (string, List<string>) Commit(string reply)
             {
                 repo.AppendExchange(npc.Id, asked, reply);
@@ -86,78 +94,55 @@ namespace EchoCradle.Rpg
                 return (reply, effects);
             }
 
-            if (_client == null)
+            Func<string, JObject, JObject> handler = (name, args) =>
             {
-                string fallback = BuildFallbackNpcReply(repo, npc, player, cleanInput, effects);
-                onDelta?.Invoke(fallback);
-                return Commit(fallback);
-            }
-
-            try
-            {
-                Func<string, JObject, JObject> handler = (name, args) =>
+                if (name == "update_my_attitude")
                 {
-                    if (name == "update_my_attitude")
+                    lock (repo.SyncRoot)
                     {
-                        lock (repo.SyncRoot)
-                        {
-                            npc.Mood = (string)args["mood"] ?? npc.Mood;
-                            int td = Math.Max(-2, Math.Min(2, (int?)args["trust_delta"] ?? 0));
-                            string note = (string)args["memory_note"] ?? "";
-                            RpgSimulation.AdjustRelationship(npc, player.Id, td, 0, note);
-                            repo.AppendKnowledge(npc.Id, "", "conversation", $"{player.Name} said '{cleanInput}' -> {note}", isBelief: true);
-                            effects.Add($"{npc.Name} mood: {npc.Mood} (trust {(td >= 0 ? "+" : "")}{td})");
-                            return new JObject { ["ok"] = true, ["mood"] = npc.Mood };
-                        }
+                        npc.Mood = (string)args["mood"] ?? npc.Mood;
+                        int td = Math.Max(-2, Math.Min(2, (int?)args["trust_delta"] ?? 0));
+                        string note = (string)args["memory_note"] ?? "";
+                        RpgSimulation.AdjustRelationship(npc, player.Id, td, 0, note);
+                        repo.AppendKnowledge(npc.Id, "", "conversation", $"{player.Name} said '{cleanInput}' -> {note}", isBelief: true);
+                        effects.Add($"{npc.Name} mood: {npc.Mood} (trust {(td >= 0 ? "+" : "")}{td})");
+                        return new JObject { ["ok"] = true, ["mood"] = npc.Mood };
                     }
-                    if (name == "resolve_parley")
+                }
+                if (name == "resolve_parley")
+                {
+                    SimulationResult res = RpgSimulation.ResolveSocialCheck(
+                        repo, player.Id, npc.Id, (string)args["approach"] ?? "parley", (int?)args["difficulty"] ?? 10);
+                    effects.Add(res.Message);
+                    return new JObject
                     {
-                        SimulationResult res = RpgSimulation.ResolveSocialCheck(
-                            repo, player.Id, npc.Id, (string)args["approach"] ?? "parley", (int?)args["difficulty"] ?? 10);
-                        effects.Add(res.Message);
-                        return new JObject
-                        {
-                            ["ok"] = res.Ok,
-                            ["band"] = res.Check?.Band.ToString() ?? "None",
-                            ["summary"] = res.Message
-                        };
-                    }
-                    if (name == "give_item_to_player")
-                    {
-                        SimulationResult res = RpgSimulation.TransferItem(repo, npc.Id, player.Id, (string)args["item_id"] ?? "");
-                        if (res.Ok) effects.Add(res.Message);
-                        return new JObject { ["ok"] = res.Ok, ["message"] = res.Message };
-                    }
-                    if (name == "teach_skill")
-                    {
-                        SimulationResult res = RpgSimulation.TrainWithMentor(repo, player.Id, npc.Id, (string)args["skill_name"] ?? "");
-                        if (res.Ok) effects.Add(res.Message);
-                        return new JObject { ["ok"] = res.Ok, ["message"] = res.Message };
-                    }
-                    return new JObject { ["ok"] = false, ["error"] = "forbidden_tool" };
-                };
+                        ["ok"] = res.Ok,
+                        ["band"] = res.Check?.Band.ToString() ?? "None",
+                        ["summary"] = res.Message
+                    };
+                }
+                if (name == "give_item_to_player")
+                {
+                    SimulationResult res = RpgSimulation.TransferItem(repo, npc.Id, player.Id, (string)args["item_id"] ?? "");
+                    if (res.Ok) effects.Add(res.Message);
+                    return new JObject { ["ok"] = res.Ok, ["message"] = res.Message };
+                }
+                if (name == "teach_skill")
+                {
+                    SimulationResult res = RpgSimulation.TrainWithMentor(repo, player.Id, npc.Id, (string)args["skill_name"] ?? "");
+                    if (res.Ok) effects.Add(res.Message);
+                    return new JObject { ["ok"] = res.Ok, ["message"] = res.Message };
+                }
+                return new JObject { ["ok"] = false, ["error"] = "forbidden_tool" };
+            };
 
-                var store = new GameStore(repo);
-                JArray messages = _prompts.Load("npc/talk").Render(
-                    store.Values(PromptAudience.PlayerFacing, npc.Id).Set("input", GameStore.Marked(asked)), store.ConversationHistory(npc.Id));
-                await _client.ResetSessionAsync(_prompts.Json<JArray>("npc/talk.tools"), handler, token).ConfigureAwait(false);
-
-                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.7f, LlmDeadlineMs, onDelta, token,
-                    conversationId: ConversationKey("npc", npc.Id)).ConfigureAwait(false);
-                string text = WorldRepository.SanitizeAssistantProse(job.Text);
-                if (string.IsNullOrEmpty(text))
-                    text = BuildFallbackNpcReply(repo, npc, player, cleanInput, effects);
-
-                return Commit(text);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error)
-            {
-                UnityEngine.Debug.LogWarning("Scripted answer instead of the model's: " + error.Message);
-                string fallback = BuildFallbackNpcReply(repo, npc, player, cleanInput, effects);
-                onDelta?.Invoke(fallback);
-                return Commit(fallback);
-            }
+            var store = new GameStore(repo);
+            JArray messages = _prompts.Load("npc/talk").Render(
+                store.Values(PromptAudience.PlayerFacing, npc.Id).Set("input", GameStore.Marked(asked)), store.ConversationHistory(npc.Id));
+            string text = await _model.AskAsync(messages, _prompts.Json<JArray>("npc/talk.tools"), ForActingPlayer(repo, handler),
+                256, 0.7f, ConversationKey("npc", repo.TalkId(npc.Id)), onDelta, token).ConfigureAwait(false);
+            if (text.Length == 0) throw NoAnswerException.Empty();
+            return Commit(text);
         }
 
         public async Task<(string narration, List<string> effects)> ResolveFreeformPlayerIntentAsync(
@@ -179,105 +164,88 @@ namespace EchoCradle.Rpg
                 return (text, effects);
             }
 
-            if (_client == null)
+            RegionRecord reg = repo.CurrentRegion;
+            Func<string, JObject, JObject> handler = (name, args) =>
             {
-                string fb = ResolveDeterministicFreeform(repo, intent, effects);
-                onDelta?.Invoke(fb);
-                return Commit(fb);
-            }
-
-            try
-            {
-                RegionRecord reg = repo.CurrentRegion;
-                Func<string, JObject, JObject> handler = (name, args) =>
+                CharacterRecord player = repo.Player;
+                if (name == "perform_skill_check")
                 {
-                    CharacterRecord player = repo.Player;
-                    if (name == "perform_skill_check")
+                    string sk = (string)args["skill_id"] ?? "";
+                    int diff = (int?)args["difficulty"] ?? 10;
+                    string label = (string)args["action_label"] ?? intent;
+                    lock (repo.SyncRoot)
                     {
-                        string sk = (string)args["skill_id"] ?? "";
-                        int diff = (int?)args["difficulty"] ?? 10;
-                        string label = (string)args["action_label"] ?? intent;
-                        lock (repo.SyncRoot)
-                        {
-                            SkillDefinition def = repo.Manifest.Skills.FirstOrDefault(s =>
-                                string.Equals(s.Id, sk, StringComparison.OrdinalIgnoreCase) ||
-                                s.Name.IndexOf(sk, StringComparison.OrdinalIgnoreCase) >= 0)
-                                ?? repo.Manifest.Skills.First();
-                            SituationRecord activeSit = repo.Situations.Values.FirstOrDefault(s =>
-                                (s.Status == SituationStatus.Active || s.Status == SituationStatus.Changed) &&
-                                string.Equals(s.RegionId, reg?.Id, StringComparison.OrdinalIgnoreCase));
-                            string fp = activeSit != null
-                                ? $"{reg?.Id}::sit::{activeSit.Id}::{def.Id}"
-                                : $"{reg?.Id}::skill::{def.Id}";
-                            EpisodeRecord ep = repo.EnsureActiveEpisode(activeSit?.Id ?? ("sit.freeform." + reg?.Id), label, fp);
-                            ep.Contributors.Add(player.Id);
-                            ActionCheckResult chk = ProgressionKernel.RollCheck(player, repo.Manifest, repo.Rng, def.GoverningAttributeId, def.Id, diff, 0, ep.Id);
-                            repo.AdvanceTime(5);
-                            int xp = 0;
-                            if (chk.Band != CheckOutcomeBand.Miss)
-                                xp = repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: chk.Band == CheckOutcomeBand.CleanSuccess, discoveryMade: true, player.Id);
-                            string msg = $"{label}: {chk.Summary}" + (xp > 0 ? $" (+{xp} XP)" : "");
-                            repo.RecordEvent("action.check", $"{player.Name} {RpgSimulation.InWords(chk.Band)}: {label}", player.Id, detail: msg);
-                            effects.Add(msg);
-                            return new JObject { ["ok"] = true, ["band"] = chk.Band.ToString(), ["summary"] = msg };
-                        }
+                        SkillDefinition def = repo.Manifest.Skills.FirstOrDefault(s =>
+                            string.Equals(s.Id, sk, StringComparison.OrdinalIgnoreCase) ||
+                            s.Name.IndexOf(sk, StringComparison.OrdinalIgnoreCase) >= 0)
+                            ?? repo.Manifest.Skills.First();
+                        SituationRecord activeSit = repo.Situations.Values.FirstOrDefault(s =>
+                            (s.Status == SituationStatus.Active || s.Status == SituationStatus.Changed) &&
+                            string.Equals(s.RegionId, reg?.Id, StringComparison.OrdinalIgnoreCase));
+                        string fp = activeSit != null
+                            ? $"{reg?.Id}::sit::{activeSit.Id}::{def.Id}"
+                            : $"{reg?.Id}::skill::{def.Id}";
+                        EpisodeRecord ep = repo.EnsureActiveEpisode(activeSit?.Id ?? ("sit.freeform." + reg?.Id), label, fp);
+                        ep.Contributors.Add(player.Id);
+                        ActionCheckResult chk = ProgressionKernel.RollCheck(player, repo.Manifest, repo.Rng, def.GoverningAttributeId, def.Id, diff, 0, ep.Id);
+                        repo.AdvanceTime(5);
+                        int xp = 0;
+                        if (chk.Band != CheckOutcomeBand.Miss)
+                            xp = repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: chk.Band == CheckOutcomeBand.CleanSuccess, discoveryMade: true, player.Id);
+                        string msg = $"{label}: {chk.Summary}" + (xp > 0 ? $" (+{xp} XP)" : "");
+                        repo.RecordEvent("action.check", $"{player.Name} {RpgSimulation.InWords(chk.Band)}: {label}", player.Id, detail: msg);
+                        effects.Add(msg);
+                        return new JObject { ["ok"] = true, ["band"] = chk.Band.ToString(), ["summary"] = msg };
                     }
-                    if (name == "interact_prop")
-                    {
-                        SimulationResult r = RpgSimulation.PerformPropTask(repo, player.Id, (string)args["prop_id"] ?? "");
-                        effects.Add(r.Message);
-                        return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
-                    }
-                    if (name == "pickup_item")
-                    {
-                        SimulationResult r = RpgSimulation.PickupItem(repo, player.Id, (string)args["item_id"] ?? "");
-                        effects.Add(r.Message);
-                        return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
-                    }
-                    if (name == "attack_target")
-                    {
-                        SimulationResult r = RpgSimulation.ResolveAttack(repo, player.Id, (string)args["target_id"] ?? "");
-                        effects.Add(r.Message);
-                        return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
-                    }
-                    if (name == "rest_camp")
-                    {
-                        SimulationResult r = RpgSimulation.Rest(repo, player.Id, (bool?)args["full_rest"] ?? false);
-                        effects.Add(r.Message);
-                        return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
-                    }
-                    return new JObject { ["ok"] = false };
-                };
+                }
+                if (name == "interact_prop")
+                {
+                    SimulationResult r = RpgSimulation.PerformPropTask(repo, player.Id, (string)args["prop_id"] ?? "");
+                    effects.Add(r.Message);
+                    return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
+                }
+                if (name == "pickup_item")
+                {
+                    SimulationResult r = RpgSimulation.PickupItem(repo, player.Id, (string)args["item_id"] ?? "");
+                    effects.Add(r.Message);
+                    return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
+                }
+                if (name == "attack_target")
+                {
+                    SimulationResult r = RpgSimulation.ResolveAttack(repo, player.Id, (string)args["target_id"] ?? "");
+                    effects.Add(r.Message);
+                    return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
+                }
+                if (name == "rest_camp")
+                {
+                    SimulationResult r = RpgSimulation.Rest(repo, player.Id, (bool?)args["full_rest"] ?? false);
+                    effects.Add(r.Message);
+                    return new JObject { ["ok"] = r.Ok, ["summary"] = r.Message };
+                }
+                return new JObject { ["ok"] = false };
+            };
 
-                var store = new GameStore(repo);
-                JArray messages = _prompts.Load("narrator/action").Render(
-                    store.Values(PromptAudience.PlayerFacing).Set("input", GameStore.Marked(asked)), store.ConversationHistory(ConversationRecord.NarratorId));
-                await _client.ResetSessionAsync(_prompts.Json<JArray>("narrator/action.tools"), handler, token).ConfigureAwait(false);
-
-                OrchestratorJob job = await _client.TextAsync(messages, 256, 0.65f, LlmDeadlineMs, onDelta, token,
-                    conversationId: ConversationKey("narrator", null)).ConfigureAwait(false);
-                string narration = WorldRepository.SanitizeAssistantProse(job.Text);
-                if (string.IsNullOrEmpty(narration))
-                    narration = effects.Count > 0 ? string.Join(" ", effects) : ResolveDeterministicFreeform(repo, intent, effects);
-                return Commit(narration);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error)
-            {
-                UnityEngine.Debug.LogWarning("Scripted narration instead of the model's: " + error.Message);
-                string fb = ResolveDeterministicFreeform(repo, intent, effects);
-                onDelta?.Invoke(fb);
-                return Commit(fb);
-            }
+            var store = new GameStore(repo);
+            JArray messages = _prompts.Load("narrator/action").Render(
+                store.Values(PromptAudience.PlayerFacing).Set("input", GameStore.Marked(asked)), store.ConversationHistory(ConversationRecord.NarratorId));
+            string narration = await _model.AskAsync(messages, _prompts.Json<JArray>("narrator/action.tools"), ForActingPlayer(repo, handler),
+                256, 0.65f, ConversationKey(repo.TalkId(ConversationRecord.NarratorId), null), onDelta, token).ConfigureAwait(false);
+            // What the rules did is told even when the model adds no words of its own.
+            if (narration.Length == 0) narration = effects.Count > 0 ? string.Join(" ", effects) : throw NoAnswerException.Empty();
+            return Commit(narration);
         }
 
         /// <summary>
         /// Director journal consumer: reviews unread committed gameplay events and evolves
         /// world situations, consequences, or emergent opportunities based on player behavior.
+        /// Without an answer the events stay unread for the next time.
         /// </summary>
         public async Task<string> RunDirectorBeatIfDueAsync(WorldRepository repo, CancellationToken token = default)
         {
+            RegionRecord reg = repo.CurrentRegion;
+            if (reg == null) return null;
             List<DurableEvent> unread;
+            int before = repo.Campaign.DirectorEventCursor;
             lock (repo.SyncRoot)
             {
                 // Its own observations are not news to the director; everything else is read once.
@@ -286,15 +254,6 @@ namespace EchoCradle.Rpg
                 repo.Campaign.DirectorEventCursor = repo.Events.Count;
             }
 
-            RegionRecord reg = repo.CurrentRegion;
-            if (reg == null) return null;
-
-            if (_client == null)
-            {
-                return ApplyDeterministicDirectorBeat(repo, reg, unread);
-            }
-
-            string directorSummary = null;
             try
             {
                 Func<string, JObject, JObject> handler = (name, args) =>
@@ -354,108 +313,19 @@ namespace EchoCradle.Rpg
                 var store = new GameStore(repo);
                 JArray messages = _prompts.Load("director/beat").Render(store.Values(PromptAudience.Author)
                     .Set("events.new", PromptValues.List(store.EventLines(unread))));
-                await _client.ResetSessionAsync(_prompts.Json<JArray>("director/beat.tools"), handler, token).ConfigureAwait(false);
-
-                OrchestratorJob job = await _client.TextAsync(messages, 200, 0.65f, LlmDeadlineMs, null, token).ConfigureAwait(false);
-                directorSummary = WorldRepository.SanitizeAssistantProse(job.Text);
-                if (!string.IsNullOrEmpty(directorSummary))
+                string directorSummary = await _model.AskAsync(messages, _prompts.Json<JArray>("director/beat.tools"), ForActingPlayer(repo, handler),
+                    200, 0.65f, null, null, token).ConfigureAwait(false);
+                if (directorSummary.Length > 0)
                 {
                     repo.RecordEvent("director.beat", directorSummary, "director", reg.Id);
                     repo.SaveToDisk();
                 }
                 return directorSummary;
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error)
+            catch (Exception)
             {
-                UnityEngine.Debug.LogWarning("Scripted director beat instead of the model's: " + error.Message);
-                return ApplyDeterministicDirectorBeat(repo, reg, unread);
-            }
-        }
-
-        private static string ApplyDeterministicDirectorBeat(WorldRepository repo, RegionRecord reg, List<DurableEvent> unread)
-        {
-            lock (repo.SyncRoot)
-            {
-                int combatCount = unread.Count(e => e.Kind.StartsWith("combat", StringComparison.OrdinalIgnoreCase));
-                int socialCount = unread.Count(e => e.Kind.StartsWith("social", StringComparison.OrdinalIgnoreCase) || e.Kind.StartsWith("dialogue", StringComparison.OrdinalIgnoreCase));
-                string note = combatCount > socialCount
-                    ? $"Word of forceful clashes in {reg.Name} spreads; locals grow wary and fortify nearby routes."
-                    : $"Your dealings in {reg.Name} stir fresh rumors and open new cooperative possibilities.";
-                repo.RecordEvent("director.beat", note, "director", reg.Id);
-                repo.SaveToDisk();
-                return note;
-            }
-        }
-
-        private static string BuildFallbackNpcReply(WorldRepository repo, CharacterRecord npc, CharacterRecord player, string input, List<string> effects)
-        {
-            string lower = input.ToLowerInvariant();
-            if (lower.Contains("help") || lower.Contains("agree") || lower.Contains("deal") || lower.Contains("please") || lower.Contains("persuade"))
-            {
-                SimulationResult res = RpgSimulation.ResolveSocialCheck(repo, player.Id, npc.Id, "proposal", 10);
-                effects.Add(res.Message);
-                return $"{npc.Name} ({npc.Mood}): \"Let's see if your words hold weight around {repo.CurrentRegion?.Name}.\" ({res.Check?.Band})";
-            }
-            if (lower.Contains("teach") || lower.Contains("train") || lower.Contains("learn"))
-            {
-                SimulationResult res = RpgSimulation.TrainWithMentor(repo, player.Id, npc.Id, repo.Manifest.Skills[0].Id);
-                if (res.Ok) effects.Add(res.Message);
-                return $"{npc.Name}: \"Watch closely—survival in this {repo.Campaign.WorldTheme} demands discipline.\"";
-            }
-            string goal = npc.Goals.FirstOrDefault() ?? "keep things running";
-            return $"{npc.Name} ({npc.Role}, {npc.Mood}): \"Greetings, {player?.Name}. Right now my priority is simple: {goal}.\"";
-        }
-
-        private static string ResolveDeterministicFreeform(WorldRepository repo, string intent, List<string> effects)
-        {
-            CharacterRecord player = repo.Player;
-            RegionRecord reg = repo.CurrentRegion;
-            string lower = intent.ToLowerInvariant();
-
-            if (lower.Contains("rest") || lower.Contains("sleep") || lower.Contains("camp"))
-            {
-                SimulationResult r = RpgSimulation.Rest(repo, player.Id, lower.Contains("full") || lower.Contains("sleep"));
-                effects.Add(r.Message);
-                return r.Message;
-            }
-
-            if (reg != null)
-            {
-                foreach (ItemRecord it in repo.Items.Values.Where(i => i.RegionId == reg.Id).ToList())
-                {
-                    if (lower.Contains("take") || lower.Contains("pick") || lower.Contains(it.Name.ToLowerInvariant()))
-                    {
-                        SimulationResult r = RpgSimulation.PickupItem(repo, player.Id, it.Id);
-                        effects.Add(r.Message);
-                        return r.Message;
-                    }
-                }
-                foreach (PropRecord prop in reg.Props)
-                {
-                    if (lower.Contains(prop.Label.ToLowerInvariant()) || lower.Contains("inspect") || lower.Contains("use") || lower.Contains("repair"))
-                    {
-                        SimulationResult r = RpgSimulation.PerformPropTask(repo, player.Id, prop.Id);
-                        effects.Add(r.Message);
-                        return r.Message;
-                    }
-                }
-            }
-
-            lock (repo.SyncRoot)
-            {
-                SkillDefinition sk = repo.Manifest.Skills.Last();
-                EpisodeRecord ep = repo.EnsureActiveEpisode("sit.survey." + reg?.Id, intent, reg?.Id + "::" + lower);
-                ep.Contributors.Add(player.Id);
-                ActionCheckResult chk = ProgressionKernel.RollCheck(player, repo.Manifest, repo.Rng, sk.GoverningAttributeId, sk.Id, 10, 0, ep.Id);
-                repo.AdvanceTime(5);
-                int xp = chk.Band != CheckOutcomeBand.Miss
-                    ? repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: false, discoveryMade: true, player.Id)
-                    : 0;
-                string msg = $"You attempt '{intent}' ({chk.Summary})" + (xp > 0 ? $" [+{xp} XP]" : "");
-                repo.RecordEvent("action.freeform", $"{player.Name} {RpgSimulation.InWords(chk.Band)}: {intent}", player.Id, detail: msg);
-                effects.Add(msg);
-                return msg;
+                lock (repo.SyncRoot) repo.Campaign.DirectorEventCursor = before;
+                throw;
             }
         }
 

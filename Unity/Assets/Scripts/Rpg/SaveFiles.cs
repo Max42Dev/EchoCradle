@@ -27,7 +27,14 @@ namespace EchoCradle.Rpg
         private readonly Dictionary<string, int> _lines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        public SaveFiles(string root) => _root = root;
+        private readonly Action<SaveChange> _changed;
+
+        /// <param name="changed">Told about every file that changed, with what is new in it.</param>
+        public SaveFiles(string root, Action<SaveChange> changed = null)
+        {
+            _root = root;
+            _changed = changed;
+        }
 
         /// <summary>Files written, added to or deleted since the start.</summary>
         public int Changes { get; private set; }
@@ -62,6 +69,15 @@ namespace EchoCradle.Rpg
             if (lines[lines.Length - 1].Length == 0) _lines[file] = records.Count; // Else the next save writes it new.
         }
 
+        /// <summary>All files as they are now.</summary>
+        public List<SaveChange> Everything()
+        {
+            List<SaveChange> all = _texts.Select(t => new SaveChange { File = t.Key, Text = t.Value }).ToList();
+            foreach (string file in _lines.Keys)
+                if (Exists(file)) all.Add(new SaveChange { File = file, Text = File.ReadAllText(PathOf(file), Encoding.UTF8), From = 0 });
+            return all;
+        }
+
         // ---------------- Writing ----------------
 
         public void Write(string file, object record) => WriteText(file, JsonConvert.SerializeObject(record, JsonSettings));
@@ -87,6 +103,7 @@ namespace EchoCradle.Rpg
             else Replace(file, text.ToString());
             _lines[file] = records.Count;
             Changes++;
+            _changed?.Invoke(new SaveChange { File = file, Text = text.ToString(), From = onDisk });
         }
 
         public void WriteLinesFolder<T>(string folder, IReadOnlyDictionary<string, T> records, Func<T, string> idOf, Func<T, IReadOnlyList<object>> linesOf)
@@ -104,6 +121,7 @@ namespace EchoCradle.Rpg
             Replace(file, text);
             _texts[file] = text;
             Changes++;
+            _changed?.Invoke(new SaveChange { File = file, Text = text });
         }
 
         /// <summary>Either the old or the new file is there, never half of one.</summary>
@@ -135,6 +153,7 @@ namespace EchoCradle.Rpg
                 _texts.Remove(file);
                 _lines.Remove(file);
                 Changes++;
+                _changed?.Invoke(new SaveChange { File = file });
             }
         }
 

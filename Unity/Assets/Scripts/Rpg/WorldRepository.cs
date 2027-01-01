@@ -37,7 +37,7 @@ namespace EchoCradle.Rpg
     /// Authoritative runtime RPG state, event journal, scoped disclosure filter,
     /// deterministic layout helper, and atomic JSON save/load repository.
     /// </summary>
-    public sealed class WorldRepository
+    public sealed partial class WorldRepository
     {
         private readonly object _sync = new object();
 
@@ -131,32 +131,6 @@ namespace EchoCradle.Rpg
             }
         }
 
-        public RegionRecord CurrentRegion
-        {
-            get
-            {
-                lock (_sync)
-                {
-                    if (!string.IsNullOrEmpty(Campaign.CurrentRegionId) &&
-                        Regions.TryGetValue(Campaign.CurrentRegionId, out RegionRecord reg))
-                        return reg;
-                    return Regions.Values.FirstOrDefault();
-                }
-            }
-        }
-
-        public CharacterRecord Player
-        {
-            get
-            {
-                lock (_sync)
-                {
-                    Characters.TryGetValue(Campaign.PlayerEntityId, out CharacterRecord p);
-                    return p;
-                }
-            }
-        }
-
         public DurableEvent RecordEvent(
             string kind,
             string summary,
@@ -168,7 +142,8 @@ namespace EchoCradle.Rpg
         {
             lock (_sync)
             {
-                string regionId = Campaign.CurrentRegionId;
+                // It happens where the one is who does it.
+                string regionId = Characters.TryGetValue(actorId ?? "", out CharacterRecord actor) ? actor.RegionId : CurrentRegionId;
                 var witnesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (explicitWitnesses != null)
                 {
@@ -230,7 +205,7 @@ namespace EchoCradle.Rpg
             {
                 EventId = eventId ?? "",
                 WorldMinute = Campaign.WorldMinutes,
-                RegionId = Characters.TryGetValue(characterId, out CharacterRecord learner) ? learner.RegionId : Campaign.CurrentRegionId,
+                RegionId = Characters.TryGetValue(characterId, out CharacterRecord learner) ? learner.RegionId : CurrentRegionId,
                 Source = string.IsNullOrWhiteSpace(source) ? "memory" : source,
                 Summary = summary,
                 IsBelief = isBelief
@@ -246,12 +221,12 @@ namespace EchoCradle.Rpg
             lock (_sync)
                 return new ConversationTurn
                 {
-                    WorldMinute = Campaign.WorldMinutes, RegionId = Campaign.CurrentRegionId ?? "", Place = CurrentRegion?.Name ?? "",
+                    WorldMinute = Campaign.WorldMinutes, RegionId = CurrentRegionId ?? "", Place = CurrentRegion?.Name ?? "",
                     FromPlayer = fromPlayer, Text = text ?? ""
                 };
         }
 
-        /// <summary>Stores what the player said and the answer given now, word for word.</summary>
+        /// <summary>Stores what the acting player said and the answer given now, word for word.</summary>
         public void AppendExchange(string partnerId, ConversationTurn asked, string reply)
         {
             lock (_sync)
@@ -265,10 +240,11 @@ namespace EchoCradle.Rpg
         {
             lock (_sync)
             {
-                if (!Conversations.TryGetValue(partnerId, out ConversationRecord record))
+                string id = TalkId(partnerId);
+                if (!Conversations.TryGetValue(id, out ConversationRecord record))
                 {
-                    record = new ConversationRecord { PartnerId = partnerId };
-                    Conversations[partnerId] = record;
+                    record = new ConversationRecord { Id = id };
+                    Conversations[id] = record;
                 }
                 record.Turns.Add(turn);
             }
@@ -328,7 +304,7 @@ namespace EchoCradle.Rpg
                 {
                     if (!Characters.TryGetValue(cid, out CharacterRecord entity)) continue;
                     int xp = ProgressionKernel.AwardEpisodeXp(entity, ep, AwardLedger, ChallengeCooldowns);
-                    if (string.Equals(cid, Campaign.PlayerEntityId, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(cid, PlayerId, StringComparison.OrdinalIgnoreCase))
                         playerAward = xp;
                 }
                 Campaign.Revision++;
@@ -516,13 +492,14 @@ namespace EchoCradle.Rpg
         {
             lock (_sync)
             {
+                if (IsCopy) return; // The host saves.
                 if (string.IsNullOrWhiteSpace(SaveFolder))
                     throw new InvalidOperationException("SaveFolder is not set.");
                 if (_rewound) KeepLatestState();
                 _rewound = false;
                 Campaign.Revision = Math.Max(1, Campaign.Revision + 1);
                 Campaign.UpdatedUtc = DateTime.UtcNow.ToString("O");
-                if (_files == null || !_files.Exists("campaign.json")) _files = new SaveFiles(SaveFolder);
+                if (_files == null || !_files.Exists("campaign.json")) _files = new SaveFiles(SaveFolder, Tell);
                 WriteTo(_files);
                 if (restorePoint || _restorePointDue) WriteRestorePoint();
                 _restorePointDue = false;
@@ -531,7 +508,7 @@ namespace EchoCradle.Rpg
 
         /// <summary>
         /// Saves what happens by itself: new lines of talks, memories and events are added, and who moved or was hurt in
-        /// this place gets a new file. Much less work than <see cref="SaveToDisk"/>, however big the world is. Never
+        /// a place with players gets a new file. Much less work than <see cref="SaveToDisk"/>, however big the world is. Never
         /// waits; does nothing while the world is in use or was not saved yet.
         /// </summary>
         public void SaveLife()
@@ -540,8 +517,9 @@ namespace EchoCradle.Rpg
             try
             {
                 if (_files == null || _rewound || !_files.Exists("campaign.json")) return;
+                var places = new HashSet<string>(Characters.Values.Where(c => c.Kind == EntityKind.Player).Select(c => c.RegionId ?? ""), StringComparer.OrdinalIgnoreCase);
                 foreach (CharacterRecord character in Characters.Values)
-                    if (string.Equals(character.RegionId, Campaign.CurrentRegionId, StringComparison.OrdinalIgnoreCase))
+                    if (places.Contains(character.RegionId ?? ""))
                         _files.Write("characters/" + SaveFiles.FileName(character.Id) + ".json", character);
                 int before = _files.Changes;
                 WriteLists(_files);
@@ -593,15 +571,6 @@ namespace EchoCradle.Rpg
             }
         }
 
-        /// <summary>
-        /// How far the floor or bridge the player stands on is above the land; 0 on the land. The game keeps it
-        /// up to date, so that rules on any thread know where to put something down. Not saved.
-        /// </summary>
-        public float PlayerFloor { get; set; }
-
-        /// <summary>How often the player was knocked out since the game started: the game lets the body fall. Not saved.</summary>
-        public int PlayerKnockouts { get; set; }
-
         /// <summary>The computed ground of a place. The first call takes about 0.2 s: make it on a worker thread.</summary>
         public PlaceGround GroundOf(RegionRecord region)
         {
@@ -643,10 +612,10 @@ namespace EchoCradle.Rpg
         {
             var summaries = new SavedSummaries();
             foreach (CharacterKnowledge knowledge in Knowledge.Values) summaries.Knowledge[knowledge.CharacterId] = knowledge.Summary;
-            foreach (ConversationRecord talk in Conversations.Values) summaries.Conversations[talk.PartnerId] = talk.Summary;
+            foreach (ConversationRecord talk in Conversations.Values) summaries.Conversations[talk.Id] = talk.Summary;
             files.Write("summaries.json", summaries); // It lists whose lines there are, so it comes first.
             files.WriteLinesFolder("knowledge", Knowledge, k => k.CharacterId, k => k.Entries);
-            files.WriteLinesFolder("conversations", Conversations, t => t.PartnerId, t => t.Turns);
+            files.WriteLinesFolder("conversations", Conversations, t => t.Id, t => t.Turns);
             files.WriteLines("events/0001.ndjson", Events);
             files.WriteLines("removed.ndjson", Removed);
         }
@@ -688,9 +657,10 @@ namespace EchoCradle.Rpg
             string full = Path.GetFullPath(saveFolder)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string slotRoot = ResolveStorySlotFolder(full);
-            var files = new SaveFiles(full);
             // An old restore point is another folder than the one that is saved to.
-            var repo = new WorldRepository { SaveFolder = slotRoot, _rewound = full != slotRoot, _files = full == slotRoot ? files : null };
+            var repo = new WorldRepository { SaveFolder = slotRoot, _rewound = full != slotRoot };
+            var files = new SaveFiles(full, repo.Tell);
+            if (!repo._rewound) repo._files = files;
             T Need<T>(string file) where T : class => files.Read<T>(file) ?? throw new InvalidDataException("Invalid " + file);
 
             repo.Campaign = Need<CampaignData>("campaign.json");
@@ -711,7 +681,7 @@ namespace EchoCradle.Rpg
             }
             foreach (KeyValuePair<string, RollingSummary> of in summaries.Conversations)
             {
-                var talk = new ConversationRecord { PartnerId = of.Key, Summary = of.Value };
+                var talk = new ConversationRecord { Id = of.Key, Summary = of.Value };
                 files.ReadLines(SaveFiles.LinesFile("conversations", of.Key), talk.Turns);
                 repo.Conversations[of.Key] = talk;
             }

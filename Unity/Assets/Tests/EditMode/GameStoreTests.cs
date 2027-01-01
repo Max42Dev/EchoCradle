@@ -129,7 +129,7 @@ public sealed class GameStoreTests
         WorldRepository repo = await World();
         CharacterRecord npc = Npc(repo);
         string question = string.Join(" ", Enumerable.Repeat("a long question", 40));
-        (string reply, _) = await new GameplayAgentService(null).ConverseWithNpcAsync(repo, npc.Id, question);
+        (string reply, _) = await new GameplayAgentService(new ScriptedModel("Ask the miller.")).ConverseWithNpcAsync(repo, npc.Id, question);
         for (int i = 0; i < 60; i++) repo.AppendKnowledge(npc.Id, "", "rumor", "fact " + i + new string('x', 400), true);
         repo.Story.Hidden = "The mayor did it.";
         repo.Campaign.WorldStyleLong = "Brass and mud.";
@@ -143,6 +143,46 @@ public sealed class GameStoreTests
         Assert.That(loaded.Story.Hidden, Is.EqualTo("The mayor did it."));
         Assert.That(loaded.Campaign.WorldStyleLong, Is.EqualTo("Brass and mud."));
         Assert.That(GameStore.MemoryLines(loaded, npc.Id), Has.None.Contains(question.Substring(0, 60)), "Own talks are not repeated as memories.");
+    }
+
+    [Test]
+    public async Task WithoutAnAnswer_NothingIsMadeUpAndNothingIsStored()
+    {
+        WorldRepository repo = await World();
+        CharacterRecord npc = Npc(repo);
+        int events = repo.Events.Count;
+        var service = new GameplayAgentService(ScriptedModel.Missing);
+        NoAnswerException talk = Assert.ThrowsAsync<NoAnswerException>(() => service.ConverseWithNpcAsync(repo, npc.Id, "Hello?"));
+        Assert.That(talk.Message, Does.StartWith("Model not found"));
+        Assert.ThrowsAsync<NoAnswerException>(() => service.ResolveFreeformPlayerIntentAsync(repo, "I climb the tower."));
+        Assert.ThrowsAsync<NoAnswerException>(() => new GodModeAgentService(new ScriptedModel("")).ExecuteGodCommandAsync(repo, "Give me a key."));
+        Assert.That(repo.Conversations, Is.Empty);
+        Assert.That(repo.Events.Count, Is.EqualTo(events));
+    }
+
+    [Test]
+    public async Task EveryPlayerHasAnOwnConversation_WithTheSamePerson()
+    {
+        WorldRepository repo = await World();
+        CharacterRecord npc = Npc(repo);
+        var friend = new CharacterRecord { Id = "player.ada", Kind = EntityKind.Player, Name = "Ada", RegionId = repo.CurrentRegionId };
+        ProgressionKernel.InitializeEntityProgression(friend, repo.Manifest);
+        repo.Characters[friend.Id] = friend;
+        string actor = "";
+        var service = new GameplayAgentService(new ScriptedModel(tool =>
+        {
+            actor = repo.PlayerId; // The thread of the connection knows nobody...
+            tool("update_my_attitude", new JObject { ["mood"] = "glad", ["trust_delta"] = 1, ["memory_note"] = "kind" }); // ...but the tool does.
+            return "Hello.";
+        }));
+        await service.ConverseWithNpcAsync(repo, npc.Id, "I am Max.");
+        using (repo.ActAs(friend.Id)) await service.ConverseWithNpcAsync(repo, npc.Id, "I am Ada.");
+        Assert.That(repo.PlayerId, Is.EqualTo("player.main"));
+        Assert.That(repo.Conversations[npc.Id].Turns[0].Text, Is.EqualTo("I am Max."));
+        Assert.That(repo.Conversations[npc.Id + "@player.ada"].Turns[0].Text, Is.EqualTo("I am Ada."));
+        Assert.That(npc.Relationships["player.ada"].Trust, Is.EqualTo(1));
+        WorldRepository loaded = WorldRepository.LoadFromDisk(_folder);
+        Assert.That(loaded.Conversations.Keys, Is.EquivalentTo(new[] { npc.Id, npc.Id + "@player.ada" }));
     }
 
     [Test]
@@ -308,7 +348,7 @@ public sealed class GameStoreTests
         WorldRepository repo = await World();
         Assert.That(RestorePoints(), Is.EqualTo(1), "The new world.");
         CharacterRecord npc = Npc(repo);
-        for (int i = 0; i < 3; i++) await new GameplayAgentService(null).ConverseWithNpcAsync(repo, npc.Id, "Hello " + i);
+        for (int i = 0; i < 3; i++) await new GameplayAgentService(new ScriptedModel("Ask the miller.")).ConverseWithNpcAsync(repo, npc.Id, "Hello " + i);
         Assert.That(RestorePoints(), Is.EqualTo(1), "Talking only saves.");
         Assert.That(WorldRepository.LoadFromDisk(_folder).Conversations[npc.Id].Turns.Count, Is.EqualTo(6));
 
@@ -347,7 +387,7 @@ public sealed class GameStoreTests
     public async Task RemovedAndChangedRecordsAreKept()
     {
         WorldRepository repo = await World();
-        var god = new GodModeAgentService(null);
+        var god = new GodModeAgentService(ScriptedModel.Missing);
         PropRecord prop = repo.CurrentRegion.Props[0];
         god.ExecuteGodTool(repo, "god_delete_object", new JObject { ["target_id"] = prop.Id }, new List<string>());
         SituationRecord situation = repo.Situations.Values.First();

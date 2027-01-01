@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using EchoCradle.Orchestration;
 using EchoCradle.Prompts;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -11,18 +10,17 @@ using Newtonsoft.Json.Linq;
 namespace EchoCradle.Rpg
 {
     /// <summary>
-    /// Unrestricted Agentic God / Cheat Mode: gives an agentic LLM (plus deterministic
-    /// fallback parser) full tool access to inspect, fix, spawn, move, resize, recolor,
+    /// Unrestricted Agentic God / Cheat Mode: gives an agentic LLM full tool access to inspect, fix, spawn, move, resize, recolor,
     /// unlock, heal, grant progression, or construct regions/items/NPCs/props on demand.
     /// </summary>
     public sealed class GodModeAgentService
     {
-        private readonly OrchestratorClient _client;
+        private readonly IAgentModel _model;
         private readonly PromptLibrary _prompts = PromptLibrary.Game;
 
-        public GodModeAgentService(OrchestratorClient client)
+        public GodModeAgentService(IAgentModel model)
         {
-            _client = client;
+            _model = model ?? throw new ArgumentNullException(nameof(model));
         }
 
         public JObject ExecuteGodTool(WorldRepository repo, string toolName, JObject args, List<string> auditLog)
@@ -37,7 +35,7 @@ namespace EchoCradle.Rpg
                     case "god_inspect_world":
                     {
                         var entities = new JArray(repo.Characters.Values
-                            .Where(c => reg == null || c.RegionId == reg.Id || c.Id == "player.main")
+                            .Where(c => reg == null || c.RegionId == reg.Id || c.Id == player?.Id)
                             .Take(10)
                             .Select(c => new JObject
                             {
@@ -51,7 +49,7 @@ namespace EchoCradle.Rpg
                             ["pos"] = $"{p.Position.X:F1},{p.Position.Y:F1},{p.Position.Z:F1}"
                         }));
                         var items = new JArray(repo.Items.Values
-                            .Where(i => reg == null || i.RegionId == reg.Id || i.OwnerEntityId == "player.main")
+                            .Where(i => reg == null || i.RegionId == reg.Id || i.OwnerEntityId == player?.Id)
                             .Take(12)
                             .Select(i => new JObject
                             {
@@ -325,7 +323,7 @@ namespace EchoCradle.Rpg
 
                     case "god_edit_character":
                     {
-                        string target = (string)args["character_id"] ?? "player.main";
+                        string target = (string)args["character_id"] ?? "player";
                         CharacterRecord ch = FindCharacterFuzzy(repo, target) ?? player;
                         if (ch == null) return new JObject { ["ok"] = false, ["error"] = "character_not_found" };
 
@@ -465,113 +463,17 @@ namespace EchoCradle.Rpg
                 return ("Enter any world edit, fix, spawn, or progression request.", auditLog);
 
             ConversationTurn asked = repo.Say(true, request);
-            if (_client == null)
-            {
-                string fb = ExecuteDeterministicGodFallback(repo, request, auditLog);
-                onDelta?.Invoke(fb);
-                repo.AppendExchange(ConversationRecord.GodId, asked, fb);
-                repo.SaveToDisk();
-                return (fb, auditLog);
-            }
+            JObject snapshot = ExecuteGodTool(repo, "god_inspect_world", new JObject { ["filter"] = "all" }, new List<string>());
+            Func<string, JObject, JObject> handler = (name, args) => ExecuteGodTool(repo, name, args, auditLog);
 
-            try
-            {
-                JObject snapshot = ExecuteGodTool(repo, "god_inspect_world", new JObject { ["filter"] = "all" }, new List<string>());
-                Func<string, JObject, JObject> handler = (name, args) => ExecuteGodTool(repo, name, args, auditLog);
-
-                JArray messages = _prompts.Load("god/command").Render(new PromptValues()
-                    .Set("god.world", snapshot.ToString(Formatting.None)).Set("input", request));
-                await _client.ResetSessionAsync(_prompts.Json<JArray>("god/command.tools"), handler, token).ConfigureAwait(false);
-
-                OrchestratorJob job = await _client.TextAsync(messages, 300, 0.3f, GameplayAgentService.LlmDeadlineMs, onDelta, token).ConfigureAwait(false);
-                if (auditLog.Count == 0 && IsActionOrientedRequest(request))
-                {
-                    ExecuteDeterministicGodFallback(repo, request, auditLog);
-                }
-                string reply = WorldRepository.SanitizeAssistantProse(job.Text);
-                if (string.IsNullOrEmpty(reply))
-                    reply = auditLog.Count > 0 ? string.Join(" ", auditLog) : "World inspected; ready for edits.";
-                repo.AppendExchange(ConversationRecord.GodId, asked, reply);
-                repo.SaveToDisk();
-                return (reply, auditLog);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error)
-            {
-                UnityEngine.Debug.LogWarning("Scripted God Mode answer instead of the model's: " + error.Message);
-                string fb = ExecuteDeterministicGodFallback(repo, request, auditLog);
-                onDelta?.Invoke(fb);
-                repo.AppendExchange(ConversationRecord.GodId, asked, fb);
-                repo.SaveToDisk();
-                return (fb, auditLog);
-            }
-        }
-
-        private string ExecuteDeterministicGodFallback(WorldRepository repo, string request, List<string> auditLog)
-        {
-            string lower = request.ToLowerInvariant();
-            if (lower.Contains("stuck") || lower.Contains("clip") || lower.Contains("unstuck") || lower.Contains("spawn point"))
-            {
-                ExecuteGodTool(repo, "god_teleport_region", new JObject { ["region_id_or_spawn"] = "spawn" }, auditLog);
-            }
-            if (lower.Contains("heal") || lower.Contains("revive") || lower.Contains("health") || lower.Contains("god"))
-            {
-                ExecuteGodTool(repo, "god_edit_character", new JObject
-                {
-                    ["character_id"] = "player.main", ["full_heal"] = true, ["hostile"] = false,
-                    ["grant_xp"] = lower.Contains("xp") || lower.Contains("level") ? 300 : 0,
-                    ["grant_lp"] = lower.Contains("lp") || lower.Contains("skill") || lower.Contains("level") ? 5 : 0
-                }, auditLog);
-            }
-            else if (lower.Contains("xp") || lower.Contains("level") || lower.Contains("lp") || lower.Contains("skill"))
-            {
-                ExecuteGodTool(repo, "god_edit_character", new JObject
-                {
-                    ["character_id"] = "player.main", ["full_heal"] = true, ["hostile"] = false,
-                    ["grant_xp"] = 300, ["grant_lp"] = 5
-                }, auditLog);
-            }
-            if (lower.Contains("item") || lower.Contains("key") || lower.Contains("give") || lower.Contains("spawn"))
-            {
-                string itemName = ExtractQuotedOrTail(request, "Skeleton Key");
-                ExecuteGodTool(repo, "god_spawn_item", new JObject
-                {
-                    ["name"] = itemName,
-                    ["description"] = "Manifested directly by God Mode to resolve progression.",
-                    ["give_to_player"] = true,
-                    ["tag"] = "key",
-                    ["bonus_or_heal"] = 2,
-                    ["size"] = "tiny",
-                    ["weight"] = "very_light"
-                }, auditLog);
-            }
-            if (lower.Contains("resolve") || lower.Contains("complete") || lower.Contains("quest") || lower.Contains("situation"))
-            {
-                string sitTitle = repo.DiscoveredSituations().FirstOrDefault()?.Title ?? "Local Situation";
-                ExecuteGodTool(repo, "god_edit_situation", new JObject
-                {
-                    ["title_or_id"] = sitTitle, ["status"] = "Resolved", ["note"] = "Resolved by God Mode."
-                }, auditLog);
-            }
-            if (auditLog.Count == 0)
-            {
-                ExecuteGodTool(repo, "god_spawn_prop", new JObject
-                {
-                    ["label"] = TruncateLabel(request),
-                    ["description"] = "Created by God Mode: " + request,
-                    ["solid"] = false
-                }, auditLog);
-            }
-            return string.Join(" ", auditLog);
-        }
-
-        private static bool IsActionOrientedRequest(string req)
-        {
-            string l = req.ToLowerInvariant();
-            return l.Contains("fix") || l.Contains("spawn") || l.Contains("give") || l.Contains("heal") ||
-                   l.Contains("move") || l.Contains("clip") || l.Contains("stuck") || l.Contains("unlock") ||
-                   l.Contains("level") || l.Contains("xp") || l.Contains("delete") || l.Contains("remove") ||
-                   l.Contains("resolve") || l.Contains("add") || l.Contains("create");
+            JArray messages = _prompts.Load("god/command").Render(new PromptValues()
+                .Set("god.world", snapshot.ToString(Formatting.None)).Set("input", request));
+            string reply = await _model.AskAsync(messages, _prompts.Json<JArray>("god/command.tools"),
+                GameplayAgentService.ForActingPlayer(repo, handler), 300, 0.3f, null, onDelta, token).ConfigureAwait(false);
+            if (reply.Length == 0) reply = auditLog.Count > 0 ? string.Join(" ", auditLog) : throw NoAnswerException.Empty();
+            repo.AppendExchange(ConversationRecord.GodId, asked, reply);
+            repo.SaveToDisk();
+            return (reply, auditLog);
         }
 
         private static CharacterRecord FindCharacterFuzzy(WorldRepository repo, string query)
@@ -606,22 +508,5 @@ namespace EchoCradle.Rpg
         }
 
         private static float Clamp01(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);
-
-        private static string ExtractQuotedOrTail(string text, string fallback)
-        {
-            int q1 = text.IndexOf('"');
-            int q2 = q1 >= 0 ? text.IndexOf('"', q1 + 1) : -1;
-            if (q1 >= 0 && q2 > q1 + 1)
-                return text.Substring(q1 + 1, q2 - q1 - 1).Trim();
-            string cleaned = text.Replace("spawn", "", StringComparison.OrdinalIgnoreCase)
-                                 .Replace("give me", "", StringComparison.OrdinalIgnoreCase)
-                                 .Replace("give", "", StringComparison.OrdinalIgnoreCase)
-                                 .Replace("item", "", StringComparison.OrdinalIgnoreCase)
-                                 .Trim(' ', '.', '!', ':');
-            return string.IsNullOrWhiteSpace(cleaned) ? fallback : TruncateLabel(cleaned);
-        }
-
-        private static string TruncateLabel(string s) =>
-            s.Length <= 36 ? s : s.Substring(0, 36).Trim();
     }
 }

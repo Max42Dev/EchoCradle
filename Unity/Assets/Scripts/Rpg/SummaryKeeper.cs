@@ -39,11 +39,11 @@ namespace EchoCradle.Rpg
                 CharacterKnowledge knowledge;
                 lock (repo.SyncRoot)
                 {
-                    repo.Conversations.TryGetValue(partnerId, out talk);
+                    repo.Conversations.TryGetValue(repo.TalkId(partnerId), out talk);
                     repo.Knowledge.TryGetValue(partnerId, out knowledge);
                 }
                 if (talk != null)
-                    await UpdateAsync(repo, talk.Summary, TurnLines(repo, talk), 120, token).ConfigureAwait(false);
+                    await UpdateAsync(repo, talk.Summary, TurnLines(repo, partnerId, talk), 120, token).ConfigureAwait(false);
                 if (knowledge != null)
                     await UpdateAsync(repo, knowledge.Summary, GameStore.MemoryLines(repo, partnerId), 100, token).ConfigureAwait(false);
                 await UpdateAsync(repo, repo.Story.Revealed, GameStore.StoryLines(repo, full: true), 180, token).ConfigureAwait(false);
@@ -69,13 +69,14 @@ namespace EchoCradle.Rpg
             }
         }
 
-        private static List<string> TurnLines(WorldRepository repo, ConversationRecord talk)
+        private static List<string> TurnLines(WorldRepository repo, string partnerId, ConversationRecord talk)
         {
             lock (repo.SyncRoot)
             {
-                string partner = repo.Characters.TryGetValue(talk.PartnerId, out CharacterRecord character)
+                string partner = repo.Characters.TryGetValue(partnerId, out CharacterRecord character)
                     ? character.Name : repo.Campaign.CompanionName;
-                return talk.Turns.Select(t => GameStore.Mark(t.WorldMinute, t.Place) + ", " + (t.FromPlayer ? repo.Campaign.PlayerName : partner) + ": " + t.Text).ToList();
+                string player = repo.Player?.Name ?? repo.Campaign.PlayerName;
+                return talk.Turns.Select(t => GameStore.Mark(t.WorldMinute, t.Place) + ", " + (t.FromPlayer ? player : partner) + ": " + t.Text).ToList();
             }
         }
     }

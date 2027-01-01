@@ -77,17 +77,6 @@ public sealed class NpcDecisionTests
     }
 
     [Test]
-    public void Scripted_PeopleRunFromWhoStruckThem_EnemiesAttack()
-    {
-        IReadOnlyList<NpcOption> options = Situation(new[] { Being("Max") }).Options;
-        NpcAction Best(bool hostile, string attacker) =>
-            options[NpcChoice.Scripted(options, hostile, attacker).Select((c, i) => (c, i)).OrderByDescending(x => x.c).First().i].Action;
-        Assert.That(Best(false, ""), Is.EqualTo(NpcAction.Wander));
-        Assert.That(Best(false, "id.Max"), Is.EqualTo(NpcAction.Flee));
-        Assert.That(Best(true, ""), Is.EqualTo(NpcAction.Attack));
-    }
-
-    [Test]
     public void Memory_ForgetsAfterAWhile_AndRepeatsNothing()
     {
         var memory = new NpcMemory();

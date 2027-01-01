@@ -226,7 +226,7 @@ namespace EchoCradle.Rpg
                     if (fighter.Progression.Resources.TryGetValue(integrityId, out ResourcePoolState pool))
                         pool.Current = Math.Max(1, pool.Maximum / 3);
                     fighter.IsDefeated = false;
-                    repo.PlayerKnockouts++;
+                    repo.CountKnockout(fighter.Id);
                     repo.AdvanceTime(60);
                     msgParts.Add($"{fighter.Name} was knocked out, losing an hour before staggering back up.");
                 }
@@ -234,7 +234,7 @@ namespace EchoCradle.Rpg
                 string fullSummary = string.Join(" ", msgParts);
                 DurableEvent ev = repo.RecordEvent("combat.exchange",
                     fullSummary.Replace($" ({check.Summary})", "").Replace($" (+{xp} XP)", ""), attacker.Id, defender.Id,
-                    witnesses == null || witnesses.Contains(repo.Campaign.PlayerEntityId), witnesses, fullSummary);
+                    witnesses == null || witnesses.Any(repo.IsPlayer), witnesses, fullSummary);
                 if (looksDifferent) repo.BumpSceneVersion(); // Not for every blow: it makes the whole scene new.
                 SimulationResult result = SimulationResult.Success(fullSummary, check, xp, ev.Id);
                 result.PlayerKnockedOut = knockedOut;
@@ -414,10 +414,8 @@ namespace EchoCradle.Rpg
                     return SimulationResult.Fail("NO_PLAYER", "Player missing.");
 
                 bool first = place.Unvisited;
-                repo.Campaign.CurrentRegionId = place.Id;
                 place.Unvisited = false;
-                player.RegionId = place.Id;
-                player.Position = position ?? new Vec3Data(place.SpawnPoint.X, 0f, place.SpawnPoint.Z);
+                repo.MovePlayer(place.Id, position ?? new Vec3Data(place.SpawnPoint.X, 0f, place.SpawnPoint.Z));
                 DurableEvent ev = null;
                 if (first)
                 {
