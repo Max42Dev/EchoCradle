@@ -42,6 +42,8 @@ namespace EchoCradle.Rpg
         public readonly List<PlacedThing> Things = new List<PlacedThing>();
         /// <summary>The ways that lead through this place without being built in it.</summary>
         public readonly List<PlaceWay> Ways = new List<PlaceWay>();
+        /// <summary>Every way one can walk here: those that lead through and those built in this place.</summary>
+        public readonly List<PlaceWay> Roads = new List<PlaceWay>();
         /// <summary>Metres to the nearest channel, measured from its bank (negative = inside).</summary>
         public readonly float[] Bank = new float[Points * Points];
 
@@ -69,6 +71,7 @@ namespace EchoCradle.Rpg
             copy.Bridges.AddRange(Bridges);
             copy.Things.AddRange(Things);
             copy.Ways.AddRange(Ways);
+            copy.Roads.AddRange(Roads);
             return copy;
         }
 

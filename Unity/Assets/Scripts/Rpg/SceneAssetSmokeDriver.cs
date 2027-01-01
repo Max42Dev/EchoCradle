@@ -42,7 +42,7 @@ namespace EchoCradle.Rpg
             Debug.Log("SCENE_ASSET_SMOKE_START " + _out);
 
             float boot = Time.realtimeSinceStartup + 300f;
-            while (!_game.CompanionReady && Time.realtimeSinceStartup < boot) yield return new WaitForSeconds(0.5f);
+            while (!_game.CompanionReady && Array.IndexOf(args, "--offline-fallback") < 0 && Time.realtimeSinceStartup < boot) yield return new WaitForSeconds(0.5f);
             report["companionReady"] = _game.CompanionReady;
             report["objectMeshPipeline"] = _game.SceneAssets.ObjectMeshPipelineId;
             report["livingMeshPipeline"] = _game.SceneAssets.LivingMeshPipelineId;
@@ -107,7 +107,7 @@ namespace EchoCradle.Rpg
                 float until = Time.realtimeSinceStartup + 180f;
                 while (!_game.MenusAreStyled && Time.realtimeSinceStartup < until) yield return new WaitForSeconds(0.5f);
                 steps.Add(new JObject { ["step"] = "menus_styled", ["ok"] = _game.MenusAreStyled });
-                foreach (HudTab tab in new[] { HudTab.None, HudTab.CharacterSheet, HudTab.Inventory, HudTab.Journal, HudTab.GodMode })
+                foreach (HudTab tab in new[] { HudTab.None, HudTab.CharacterSheet, HudTab.Inventory, HudTab.Journal, HudTab.GodMode, HudTab.Map })
                 {
                     _game.OpenTab(tab);
                     yield return Shot("menu-" + tab.ToString().ToLowerInvariant());

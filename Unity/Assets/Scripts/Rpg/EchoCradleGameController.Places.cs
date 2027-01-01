@@ -259,6 +259,7 @@ namespace EchoCradle.Rpg
             foreach ((int, int) key in _places.Keys.ToList()) Forget(key);
             _modelTries.Clear();
             _surfaces.Clear();
+            _map.Dispose();
             ForgetFeel();
             _skyTo = null;
             _sky?.ShowMenu();

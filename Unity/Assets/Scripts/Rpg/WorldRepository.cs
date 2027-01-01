@@ -578,6 +578,9 @@ namespace EchoCradle.Rpg
             return _grounds.GetOrAdd(region.Id, _ => PlaceGroundBuilder.Build(Atlas, region.PlaceX, region.PlaceY, region.Map));
         }
 
+        /// <summary>The ground of a place if it is already computed, else null.</summary>
+        public PlaceGround ReadyGroundOf(RegionRecord region) => _grounds.TryGetValue(region.Id, out PlaceGround ground) ? ground : null;
+
         public void KeepGround(string regionId, PlaceGround ground) => _grounds[regionId] = ground;
 
         private void WriteBundleAtPath(string targetRoot)

@@ -36,7 +36,8 @@ namespace EchoCradle.Rpg
         CharacterSheet,
         Inventory,
         Journal,
-        GodMode
+        GodMode,
+        Map
     }
 
     /// <summary>
@@ -174,8 +175,8 @@ namespace EchoCradle.Rpg
         // Cached IMGUI styles (allocated once)
         private GUIStyle _headerStyle, _wrappedHeaderStyle, _boxStyle, _feedStyle, _buttonStyle, _titleStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle, _crosshairStyle, _barStyle;
 
-        private const string ControlsMouseLook = "WASD: Walk | Shift: Run | Space: Jump\nMouse: Look | Click/F: Interact\nEnter: Chat | Esc/Alt: Cursor | Wheel: Zoom";
-        private const string ControlsFreeCursor = "WASD: Walk | Shift: Run | Space: Jump\nClick the world/Esc: Mouse look\nRMB/QE: Camera | F: Interact | Enter: Chat";
+        private const string ControlsMouseLook = "WASD: Walk | Shift: Run | Space: Jump\nMouse: Look | Click/F: Interact | M: Map\nEnter: Chat | Esc/Alt: Cursor | Wheel: Zoom";
+        private const string ControlsFreeCursor = "WASD: Walk | Shift: Run | Space: Jump\nClick the world/Esc: Mouse look | M: Map\nRMB/QE: Camera | F: Interact | Enter: Chat";
 
         // Public API for automated PlayMode / smoke testing
         public GamePhase Phase => _phase;
@@ -447,6 +448,7 @@ namespace EchoCradle.Rpg
             _clock.Tick(_repo, Time.deltaTime);
             UpdatePlacesStatus();
             UpdateSky();
+            UpdateMap();
 
             if (_repo.SceneVersion != _renderedSceneVersion || _repo.Campaign.CurrentRegionId != _renderedRegionId)
                 RequestSceneRefresh();
@@ -553,7 +555,7 @@ namespace EchoCradle.Rpg
         private bool PointerOverWorld()
         {
             Vector3 m = Input.mousePosition;
-            if (m.x <= 340f || m.y <= 62f || m.y >= Screen.height - _hudTop) return false;
+            if (m.x <= 340f || m.y <= 62f || m.y >= Screen.height - _hudTop || PointerOverMap(m)) return false;
             return _activeTab == HudTab.None || m.x < Screen.width - 438f;
         }
 
@@ -583,6 +585,7 @@ namespace EchoCradle.Rpg
             }
             if (!typing)
             {
+                if (Input.GetKeyDown(KeyCode.M)) ToggleTab(HudTab.Map);
                 if (Input.GetKeyDown(KeyCode.Tab) && !altHeld) _mouseLook.Toggle(panelOpen);
                 if (!_keyLeftField && (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))) _focusChatRequested = true;
             }
@@ -2360,6 +2363,9 @@ namespace EchoCradle.Rpg
 
             DrawVoiceMicButton(new Rect(barX + barW - 130f, barY + 2f, 124f, 36f));
 
+            if (_activeTab == HudTab.Map) DrawLargeMap();
+            else DrawMinimap();
+
             // Status lines stand on the bottom bar; what is above them ends where they begin.
             float bottom = Screen.height - 62f;
             if (_placesStatus.Length > 0)
@@ -2374,16 +2380,17 @@ namespace EchoCradle.Rpg
                 // An interactive reply may queue behind a running background 3D model: say so honestly.
                 float waited = _interactiveCalls > 0 ? Time.realtimeSinceStartup - _interactiveStartedAt : 0f;
                 string busyText = waited >= 3f ? _busyMessage + " (" + (int)waited + " s)" : _busyMessage;
-                // Beside an open panel, so that neither covers the other.
-                float freeW = Screen.width - 352f - (_activeTab == HudTab.None ? 0f : 436f);
+                // Between the minimap and an open panel, so that none covers another.
+                float freeX = MinimapRect.xMax + 10f;
+                float freeW = Screen.width - 8f - freeX - (_activeTab == HudTab.None || _activeTab == HudTab.Map ? 0f : 436f);
                 float busyW = Mathf.Clamp(freeW, 80f, 380f);
                 float busyH = TextHeight(busyText, _bannerStyle, busyW, 34f);
-                DrawBox(new Rect(344f + (freeW - busyW) * 0.5f, bottom - busyH, busyW, busyH), busyText, _bannerStyle);
+                DrawBox(new Rect(freeX + (freeW - busyW) * 0.5f, bottom - busyH, busyW, busyH), busyText, _bannerStyle);
             }
             DrawBorderMessage();
 
             // Right-side drawer for Character Sheet, Inventory, Journal, or God Mode
-            if (_activeTab != HudTab.None)
+            if (_activeTab != HudTab.None && _activeTab != HudTab.Map)
                 DrawSideDrawer(new Rect(Screen.width - 438f, _hudTop, 430f, bottom - _hudTop));
         }
 

@@ -56,6 +56,7 @@ namespace EchoCradle.Rpg
             LeaveOpen();
             Standing.AddRange(Plan.Things.Where(t => t.LeftOutFor.Length == 0));
             Ground = _land.Copy();
+            Ground.Roads.AddRange(Ways);
             PlaceGroundBuilder.Shape(Ground, Areas, own,
                 Standing.Where(t => !t.InRow && t.Up <= 0f && (t.Asset.IsBuilding || Mathf.Max(t.Asset.FootWidth, t.Asset.FootDepth) > Big)).Select(t => t.Box()).ToList());
             StandHouses();

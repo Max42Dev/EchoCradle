@@ -46,6 +46,15 @@ Alt frees it for as long as it is held, and a click then selects what is under
 the cursor. Esc in a text field only leaves the field; with a panel open it
 closes the panel and returns to mouse look.
 
+The minimap at the lower left of the view shows the surroundings with north up:
+the yellow arrow is the player and where the character looks, blue dots are
+people, red dots creatures. **M** opens the large map, and M or Esc closes it. It
+shows the player's square and its eight neighbours with names; a square the
+player has never entered stays blank, also when it is already built in the
+background (`RegionRecord.Unvisited`). `PlaceMapPainter` paints each square once
+from its computed ground, on a worker thread. Pictures without any model or game:
+`-executeMethod EchoCradle.Editor.MapPreview.Run` (options in `MapPreview.cs`).
+
 ## Local prerequisites
 
 - Activate a Unity Editor license in Unity Hub.

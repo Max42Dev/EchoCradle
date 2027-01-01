@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using UnityEngine;
 
@@ -137,13 +136,12 @@ namespace EchoCradle.Rpg
             return entry.Wall;
         }
 
-        /// <summary>"muddy water #5a4a32", "lava #ff5a10 glow 2"</summary>
         private Material LiquidMaterial(string liquid)
         {
-            Match color = Regex.Match(liquid, "#[0-9a-fA-F]{6}"), glow = Regex.Match(liquid, @"glow\s+(\d+(\.\d+)?)");
+            LiquidLook look = LiquidLook.Of(liquid);
             var material = Own(new Material(Shader.Find("EchoCradle/PlaceLiquid")));
-            Color c = SurfaceBaker.ToColor(color.Success ? color.Value : "#2f5f66");
-            float shine = glow.Success ? Mathf.Min(3f, float.Parse(glow.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)) : 0f;
+            Color c = look.Color;
+            float shine = look.Glow;
             c.a = shine > 0f ? 1f : 0.86f;
             material.color = c;
             material.SetFloat("_Glow", shine);

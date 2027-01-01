@@ -68,7 +68,8 @@ namespace EchoCradle.Rpg
             return ground.Map.At(sx, sz).Surface;
         }
 
-        private static (int x, int y) SquareAt(PlaceGround ground, float x, float z, uint seed)
+        /// <summary>The square a point belongs to; outside of 0-9 it is one of the neighbour. Borders are bent.</summary>
+        public static (int x, int y) SquareAt(PlaceGround ground, float x, float z, uint seed)
         {
             float wx = ground.X * WorldAtlas.PlaceSize + x, wz = ground.Y * WorldAtlas.PlaceSize + z;
             float px = x + 7f * TerrainNoise.Fractal(wx / 21f, wz / 21f, seed + 21u, 2) + 4f * TerrainNoise.Fractal(wx / 4f, wz / 4f, seed + 41u, 2);
