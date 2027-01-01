@@ -3,6 +3,17 @@ using UnityEngine;
 
 namespace EchoCradle.Rpg
 {
+    /// <summary>Which models a square still lacks.</summary>
+    public struct ModelNeed
+    {
+        /// <summary>Things are missing (people perhaps too).</summary>
+        public bool Things;
+        /// <summary>Only people or creatures are missing.</summary>
+        public bool People;
+        /// <summary>All were made before and only have to be loaded.</summary>
+        public bool Stored;
+    }
+
     /// <summary>In which order the squares around the player are prepared.</summary>
     public static class PlaceOrder
     {
@@ -28,6 +39,27 @@ namespace EchoCradle.Rpg
                 return byDistance != 0 ? byDistance : (a.y * 1000 + a.x).CompareTo(b.y * 1000 + b.x);
             });
             return order;
+        }
+
+        /// <summary>
+        /// The square whose models are made next, or -1: a place the player waits for, then what only has to be
+        /// loaded, then things, and people last (their models seldom fit beside the language model).
+        /// </summary>
+        /// <param name="needs">In the order of the squares.</param>
+        /// <param name="firstIsWanted">The player waits for the first square.</param>
+        public static int NextModels(IReadOnlyList<ModelNeed> needs, bool firstIsWanted)
+        {
+            int things = -1, people = -1, stored = -1;
+            for (int i = 0; i < needs.Count; i++)
+            {
+                ModelNeed need = needs[i];
+                if (!need.Things && !need.People) continue;
+                if (i == 0 && firstIsWanted) return 0;
+                if (need.Stored && stored < 0) stored = i;
+                if (need.Things && things < 0) things = i;
+                if (need.People && people < 0) people = i;
+            }
+            return stored >= 0 ? stored : things >= 0 ? things : people;
         }
     }
 }

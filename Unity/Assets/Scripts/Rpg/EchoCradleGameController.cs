@@ -1463,7 +1463,7 @@ namespace EchoCradle.Rpg
                 (string reply, List<string> effects) = await _agentService.ConverseWithNpcAsync(_repo, npcId, message, null, _appCts.Token);
                 LastNpcReplySeconds = replyClock.Elapsed.TotalSeconds;
                 PlayerTalked(npcId, message, reply);
-                Debug.Log("NPC_REPLY seconds=" + LastNpcReplySeconds.ToString("F1") + " background=\"" + _placesWork + "\"");
+                Debug.Log("NPC_REPLY seconds=" + LastNpcReplySeconds.ToString("F1") + " background=\"" + PlacesWork + "\"");
                 CharacterRecord npc = _repo.Characters.TryGetValue(npcId, out CharacterRecord c) ? c : null;
                 string speaker = npc != null ? npc.Name : npcId;
                 foreach (string ef in effects) AppendFeed("  -> " + ef);

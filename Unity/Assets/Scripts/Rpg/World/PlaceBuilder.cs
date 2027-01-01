@@ -22,6 +22,8 @@ namespace EchoCradle.Rpg
         /// <summary>The ways that were here before, then the builder's own.</summary>
         public readonly List<PlaceWay> Ways = new List<PlaceWay>();
         public readonly List<PlaceArea> Areas = new List<PlaceArea>();
+        /// <summary>Which ways may not leave the place as commanded, in words.</summary>
+        public readonly List<string> KeptIn = new List<string>();
         /// <summary>The deliberate things without the pieces of rows that were left out.</summary>
         public readonly List<PlaceThing> Standing = new List<PlaceThing>();
         public readonly List<PlaceThing> Grown = new List<PlaceThing>();
@@ -35,12 +37,15 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>The finished ground of a saved place.</summary>
-        public static PlaceGround Replay(PlaceGround land)
+        public static PlaceGround Replay(PlaceGround land) => Rebuild(land).Ground;
+
+        /// <summary>The land with all saved steps carried out.</summary>
+        public static PlaceBuilder Rebuild(PlaceGround land)
         {
             var builder = new PlaceBuilder(land);
             foreach (string step in land.Map.Steps) builder.Plan.Run(step);
             builder.Finish();
-            return builder.Ground;
+            return builder;
         }
 
         public void Finish()
@@ -51,6 +56,9 @@ namespace EchoCradle.Rpg
             Grown.Clear();
             Areas.AddRange(Plan.Lines.Where(l => !l.IsWay).Select(l => l.Area()));
             List<PlaceWay> own = Plan.Lines.Where(l => l.IsWay).Select(l => l.Way()).ToList();
+            KeptIn.Clear();
+            foreach (PlaceWay way in own)
+                KeptIn.AddRange(PlaceExits.Fit(way, _land.Map).Select(side => $"way {way.Name} ends inside: the finished place in the {side} has no way at that point"));
             Ways.AddRange(_land.Ways);
             Ways.AddRange(own);
             LeaveOpen();

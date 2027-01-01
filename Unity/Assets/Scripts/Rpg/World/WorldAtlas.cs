@@ -58,6 +58,14 @@ namespace EchoCradle.Rpg
         public Dictionary<string, GridMap> Areas { get; set; } = new Dictionary<string, GridMap>();
         public Dictionary<string, List<AreaLine>> AreaLines { get; set; } = new Dictionary<string, List<AreaLine>>();
 
+        /// <summary>
+        /// Every border that is decided. The place that is written first decides; its neighbour goes on with the same land
+        /// and the same lake. Key: <see cref="EdgeKey"/>.
+        /// </summary>
+        public Dictionary<string, PlaceBorder> Edges { get; set; } = new Dictionary<string, PlaceBorder>();
+
+        /// <summary>The houses of the places, offered to new places like the things.</summary>
+        public List<AssetOrigin> Buildings { get; set; } = new List<AssetOrigin>();
         public List<AssetOrigin> Things { get; set; } = new List<AssetOrigin>();
         public List<AssetOrigin> Surfaces { get; set; } = new List<AssetOrigin>();
 
@@ -68,7 +76,8 @@ namespace EchoCradle.Rpg
         public void Remember(int x, int y, GridMap map)
         {
             foreach (MapAsset thing in map.Assets)
-                if (!thing.IsBuilding && thing.Placed > 0 && Things.All(t => !Same(t.Name, thing.Name))) Things.Add(new AssetOrigin { Name = thing.Name, X = x, Y = y, Thing = thing });
+                if (thing.IsBuilding && thing.Placed > 0 && Buildings.All(t => !Same(t.Name, thing.Name))) Buildings.Add(new AssetOrigin { Name = thing.Name, X = x, Y = y, Thing = thing });
+                else if (!thing.IsBuilding && thing.Placed > 0 && Things.All(t => !Same(t.Name, thing.Name))) Things.Add(new AssetOrigin { Name = thing.Name, X = x, Y = y, Thing = thing });
             foreach (SurfaceRecipe surface in map.Surfaces)
                 if (Surfaces.All(s => !Same(s.Name, surface.Name))) Surfaces.Add(new AssetOrigin { Name = surface.Name, X = x, Y = y, Surface = surface });
         }
@@ -83,6 +92,76 @@ namespace EchoCradle.Rpg
             float Distance(AssetOrigin a) => Mathf.Sqrt((a.X - x) * (a.X - x) + (a.Y - y) * (a.Y - y));
             return all.Where(a => TerrainNoise.Random((int)(TerrainNoise.HashText(a.Name) & 0xFFFF), 5, seed) < Mathf.Exp(-Distance(a) / 4f) * 1.2f)
                 .OrderBy(Distance).ThenBy(a => a.Name, StringComparer.Ordinal).Take(most).ToList();
+        }
+
+        /// <summary>One name for a border, whichever side it is seen from.</summary>
+        public static string EdgeKey(int x, int y, int dx, int dy) =>
+            Key(Math.Min(x, x + dx), Math.Min(y, y + dy)) + (dx != 0 ? ",east" : ",north");
+
+        /// <summary>
+        /// Makes a new map fit the finished neighbours, which never change: a lake that goes on keeps its liquid and
+        /// colour, and the ground of a neighbour reaches one to three squares into the new place, here more and there
+        /// less, so that one landscape turns into the other without a straight line along the border.
+        /// </summary>
+        public void ContinueEdges(int x, int y, GridMap map)
+        {
+            const int last = GridMap.Size - 1, deepest = 3;
+            var coloured = new HashSet<MapLegend>();
+            var taken = new HashSet<(int, int)>(); // In a corner the first side counts.
+            List<(int dx, int dy, PlaceBorder edge)> finished = Sides.Where(s => Edges.ContainsKey(EdgeKey(x, y, s.dx, s.dy)))
+                .Select(s => (s.dx, s.dy, Edges[EdgeKey(x, y, s.dx, s.dy)])).ToList();
+            // First the outer squares of all sides, which must fit, then what reaches further inside.
+            for (int inside = 0; inside < deepest; inside++)
+            foreach ((int dx, int dy, PlaceBorder edge) in finished)
+                for (int i = 0; i < GridMap.Size; i++)
+                {
+                    if (inside >= Reach(x, y, dx, dy, i)) continue;
+                    int sx = dx > 0 ? last - inside : dx < 0 ? inside : i, sy = dy > 0 ? last - inside : dy < 0 ? inside : i;
+                    if (taken.Add((sx, sy))) Fit(map, sx, sy, edge.Squares[i], coloured);
+                }
+        }
+
+        /// <summary>How many squares the ground of a neighbour reaches into a new place, 1 to 3; it changes slowly along the border.</summary>
+        private int Reach(int x, int y, int dx, int dy, int i)
+        {
+            float along = (dx != 0 ? y : x) * GridMap.Size + i, across = (dx != 0 ? x : y) * 7.3f + (dx + dy) * 2.1f;
+            return Math.Max(1, Math.Min(3, (int)Math.Round(2f + 2.4f * TerrainNoise.Smooth(along / 2.7f, across + 0.5f, Seed + (dx != 0 ? 51u : 52u)))));
+        }
+
+        private static void Fit(GridMap map, int sx, int sy, MapLegend theirs, HashSet<MapLegend> coloured)
+        {
+            bool Wet(MapLegend l) => l.Shape == "basin" && l.Liquid.Length > 0;
+            MapLegend own = map.At(sx, sy);
+            if (Wet(own) && Wet(theirs) && coloured.Add(own)) own.Liquid = theirs.Liquid;
+            if (Wet(own) == Wet(theirs) && Same(own.Surface, theirs.Surface) && (!Wet(own) || own.Liquid == theirs.Liquid)) return;
+            MapLegend like = map.Legend.Find(l => l.Shape == theirs.Shape && l.Height == theirs.Height && Same(l.Surface, theirs.Surface) && l.Liquid == theirs.Liquid);
+            if (like == null)
+            {
+                char letter = 'a';
+                while (map.Legend.Any(l => l.Letter == letter.ToString())) letter++;
+                like = new MapLegend { Letter = letter.ToString(), Description = theirs.Description, Height = theirs.Height, Shape = theirs.Shape, Surface = theirs.Surface, Liquid = theirs.Liquid };
+                map.Legend.Add(like);
+                coloured.Add(like);
+            }
+            string row = map.Rows[GridMap.Size - 1 - sy];
+            map.Rows[GridMap.Size - 1 - sy] = row.Substring(0, sx) + like.Letter + row.Substring(sx + 1);
+        }
+
+        /// <summary>The map of a new place decides the borders that no neighbour has decided yet.</summary>
+        public void DecideEdges(int x, int y, GridMap map) => Edges = EdgesWith(x, y, map);
+
+        /// <summary>The borders after <see cref="DecideEdges"/>. Changes nothing here; about 0.1 s, so make it on a worker thread.</summary>
+        public Dictionary<string, PlaceBorder> EdgesWith(int x, int y, GridMap map)
+        {
+            var edges = new Dictionary<string, PlaceBorder>(Edges);
+            foreach ((string _, int dx, int dy) in Sides)
+            {
+                string key = EdgeKey(x, y, dx, dy);
+                if (edges.ContainsKey(key)) continue;
+                edges[key] = new PlaceBorder { Squares = Enumerable.Range(0, GridMap.Size).Select(i => dx != 0 ? map.At(dx > 0 ? GridMap.Size - 1 : 0, i) : map.At(i, dy > 0 ? GridMap.Size - 1 : 0)).ToList() };
+            }
+            PlaceGroundBuilder.SettleLakes(new WorldAtlas { Seed = Seed, Areas = Areas, AreaLines = AreaLines, Edges = edges }, x, y, map);
+            return edges;
         }
 
         private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);

@@ -24,7 +24,9 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
 * Gaps are filled: a job that does not fit in memory (``resources``) waits, and any
   later job of the same priority that fits may start meanwhile. It holds back every
   lower-priority job (``queued_behind``), and once it has waited ``hold_after`` seconds
-  also every later job of its own priority, so it can never starve.
+  also every later job of its own priority, so it can never starve. Exception: waiting
+  background work never holds back the text model and other interactive ones; it may not
+  evict them anyway, and a character model that does not fit would stop all writing.
 * Models load ahead: once every job of a pass was considered and none lacks memory, the
   model of a job whose dependencies are all running is loaded meanwhile (``warm``), so
   its load overlaps the work before it (a mesh model beside the picture it waits for).
@@ -516,6 +518,12 @@ class Scheduler:
         """(Lock held) Does ``waiting`` (short of memory) hold back ``entry`` (later)?"""
         if RANK[entry.priority] < RANK[waiting.priority]:
             return True
+        if (waiting.priority == "background" and entry.role in self.interactive
+                and entry.role not in self._restore):
+            # Background work can never have the memory of an interactive model, so holding
+            # back that model's jobs wins nothing. It gets its turn to shrink the model
+            # between two of them.
+            return False
         return (waiting.short_since is not None
                 and self._clock() - waiting.short_since >= self.hold_after)
 

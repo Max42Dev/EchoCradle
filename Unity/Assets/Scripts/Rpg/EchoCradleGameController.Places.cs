@@ -37,6 +37,17 @@ namespace EchoCradle.Rpg
             public bool Gone;
         }
 
+        /// <summary>One kind of background work and the square it is for.</summary>
+        private sealed class PlaceTrack
+        {
+            /// <summary>"" when nothing is done.</summary>
+            public string Work = "";
+            public (int x, int y) At;
+
+            public void Begin(int x, int y, string work) => (At, Work) = ((x, y), work);
+            public bool Serves(int x, int y) => Work.Length > 0 && At == (x, y);
+        }
+
         private readonly Dictionary<(int, int), ShownPlace> _places = new Dictionary<(int, int), ShownPlace>();
         private readonly Dictionary<string, int> _modelTries = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private readonly SurfaceLibrary _surfaces = new SurfaceLibrary();
@@ -49,8 +60,11 @@ namespace EchoCradle.Rpg
         private CancellationTokenSource _placesCts;
         private Task _placesTask;
         private bool _placesSuspended;
-        private string _placesWork = "", _placesStatus = "";
-        private (int, int) _placesWorkAt;
+        private string _placesStatus = "";
+        /// <summary>These go on side by side: the language model writes the next place while the models of the others are made.</summary>
+        private readonly PlaceTrack _showing = new PlaceTrack(), _writing = new PlaceTrack(), _making = new PlaceTrack();
+        /// <summary>The models being made are only those of people and creatures.</summary>
+        private bool _makingPeople;
         private float _placesStatusAt;
         /// <summary>The square whose closed border the player ran into: it comes first, even before the language model.</summary>
         private (int, int)? _wantedPlace;
@@ -312,7 +326,7 @@ namespace EchoCradle.Rpg
             _skyTo = null;
             _sky?.ShowMenu();
             _wantedPlace = null;
-            _placesWork = _placesStatus = _borderMessage = _groundRegionId = "";
+            _placesStatus = _borderMessage = _groundRegionId = "";
             if (_mainCamera != null) _mainCamera.clearFlags = CameraClearFlags.SolidColor;
         }
 
@@ -322,7 +336,8 @@ namespace EchoCradle.Rpg
         {
             if (_placesCts != null || _placesSuspended) return;
             _placesCts = CancellationTokenSource.CreateLinkedTokenSource(_appCts.Token);
-            _placesTask = PlacesWorkAsync(_repo, _placesCts.Token);
+            _placesTask = Task.WhenAll(RunTrackAsync(_showing, ShowNextAsync, _repo, _placesCts.Token),
+                RunTrackAsync(_writing, WriteNextAsync, _repo, _placesCts.Token), RunTrackAsync(_making, MakeNextAsync, _repo, _placesCts.Token));
             _ = BagWorkAsync(_placesCts.Token);
         }
 
@@ -333,107 +348,143 @@ namespace EchoCradle.Rpg
             _placesCts?.Cancel();
         }
 
-        private async Task PlacesWorkAsync(WorldRepository repo, CancellationToken token)
+        /// <summary>Takes one step after another until the world is left.</summary>
+        private async Task RunTrackAsync(PlaceTrack track, Func<WorldRepository, CancellationToken, Task<bool>> step, WorldRepository repo, CancellationToken token)
         {
             while (!token.IsCancellationRequested)
             {
                 bool worked = false;
                 try
                 {
-                    worked = _phase == GamePhase.Exploring && await NextPlaceStepAsync(repo, token);
+                    worked = _phase == GamePhase.Exploring && await step(repo, token);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch (Exception error) { Debug.LogWarning("PLACES step failed: " + error); }
-                finally { _placesWork = ""; }
+                finally { track.Work = ""; }
                 try { if (!worked) await Task.Delay(400, token); }
                 catch (OperationCanceledException) { return; }
             }
         }
 
-        /// <summary>The most useful next step around the player; false when there is nothing to do right now.</summary>
-        private async Task<bool> NextPlaceStepAsync(WorldRepository repo, CancellationToken token)
+        /// <summary>This place and the eight around it: the wanted one first, then the nearest.</summary>
+        private List<(int x, int y)> SquaresToPrepare(RegionRecord here) =>
+            PlaceOrder.Around(here.PlaceX, here.PlaceY, _playerObject.transform.position).Prepend((here.PlaceX, here.PlaceY))
+                .OrderBy(p => _wantedPlace == p ? 0 : 1).ToList(); // Stable: nearest first.
+
+        /// <summary>Nobody waits at a border for models that are still missing.</summary>
+        private bool NoModelsWanted(WorldRepository repo)
+        {
+            RegionRecord wanted = _wantedPlace == null ? null : repo.RegionAt(_wantedPlace.Value.Item1, _wantedPlace.Value.Item2);
+            return wanted == null || ModelTries(wanted) >= MaxModelTries || _sceneAssets.IsReady(RegionAppearancePlan.Build(repo, wanted.Id));
+        }
+
+        /// <summary>Shows what is finished: written land at once, its things and its people as soon as their models are there.</summary>
+        private async Task<bool> ShowNextAsync(WorldRepository repo, CancellationToken token)
         {
             RegionRecord here = repo.CurrentRegion;
-            if (here == null || here.Map == null || _playerObject == null) return false;
-            var order = PlaceOrder.Around(here.PlaceX, here.PlaceY, _playerObject.transform.position);
-
-            // 1. Land that is already written appears at once.
-            foreach ((int x, int y) in order)
+            if (here?.Map == null || _playerObject == null) return false;
+            List<(int x, int y)> squares = SquaresToPrepare(here);
+            foreach ((int x, int y) in squares)
             {
                 RegionRecord region = repo.RegionAt(x, y);
-                if (region == null || IsPlaceShown(region)) continue;
-                Work(x, y, "building the land");
+                if (region == null || region == here || IsPlaceShown(region)) continue;
+                _showing.Begin(x, y, "building the land");
                 await ShowPlaceAsync(region, token);
                 return true;
             }
-            var squares = order.Prepend((here.PlaceX, here.PlaceY)).OrderBy(p => _wantedPlace == p ? 0 : 1).ToList(); // Stable: nearest first.
-            // 2. Things and people of every place whose models are there.
             foreach ((int x, int y) in squares)
             {
                 RegionRecord region = repo.RegionAt(x, y);
                 if (region == null || !_places.TryGetValue((x, y), out ShownPlace place) || !place.View.Built) continue;
-                bool ready = _sceneAssets.IsReady(RegionAppearancePlan.Build(repo, region.Id));
+                RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, region.Id);
+                bool ready = _sceneAssets.IsReady(plan.Things());
                 if (ready ? place.Things == null || !place.ThingsComplete : place.Things == null && ModelTries(region) >= MaxModelTries)
                 {
-                    Work(x, y, "placing its things");
+                    _showing.Begin(x, y, "placing its things");
                     await FurnishAsync(place, token);
                     return true;
                 }
-                if (ready && place.Entities == null && region != here && repo.CurrentRegion == here) ShowEntitiesOf(place);
+                if (place.Entities == null && region != here && repo.CurrentRegion == here && _sceneAssets.IsReady(plan)) ShowEntitiesOf(place);
             }
-            RegionRecord wanted = _wantedPlace == null ? null : repo.RegionAt(_wantedPlace.Value.Item1, _wantedPlace.Value.Item2);
-            bool wantedOpen = wanted == null || ModelTries(wanted) >= MaxModelTries || _sceneAssets.IsReady(RegionAppearancePlan.Build(repo, wanted.Id));
-            // 3. The next place, when all written ones have their models. The language model answers the player first.
-            bool waiting = squares.Select(p => repo.RegionAt(p.Item1, p.Item2))
-                .Any(r => r != null && ModelTries(r) < MaxModelTries && !_sceneAssets.IsReady(RegionAppearancePlan.Build(repo, r.Id)));
-            if (wantedOpen && MayStartBackgroundAuthoring && (!waiting || _wantedPlace != null && wanted == null))
-                foreach ((int x, int y) in squares)
-                {
-                    if (repo.RegionAt(x, y) != null) continue;
-                    var clock = System.Diagnostics.Stopwatch.StartNew();
-                    Work(x, y, "inventing and building it");
-                    RegionRecord region = await _worldArchitect.AuthorPlaceAsync(repo, x, y, "", null, token, OrchestratorPriority.Background);
-                    Debug.Log($"PLACE_WRITTEN at={x},{y} name=\"{region.Name}\" seconds={clock.Elapsed.TotalSeconds:F1}");
-                    return true;
-                }
-            // 4. Models: slow. Wanted places first, then new things right here, then places that only use known things.
-            if (wantedOpen && PendingAppearances > 0 && ModelTries(here) < MaxModelTries)
+            LetThingsPass(repo, squares);
+            return false;
+        }
+
+        /// <summary>People who only wait for memory step aside when another place needs things, which fit beside the language model.</summary>
+        private void LetThingsPass(WorldRepository repo, List<(int x, int y)> squares)
+        {
+            if (!_makingPeople || _wantedPlace != null || _modelsCts == null || string.IsNullOrEmpty(_sceneAssets.Background.Status?.WaitingReason)) return;
+            if (squares.Any(p => NeedOf(repo, p).Things)) _modelsCts.Cancel(); // What is finished stays stored.
+        }
+
+        /// <summary>
+        /// Writes the next place. The models of the places before it are made meanwhile (<see cref="MakeNextAsync"/>);
+        /// only a player who waits at a border for models comes first.
+        /// </summary>
+        private async Task<bool> WriteNextAsync(WorldRepository repo, CancellationToken token)
+        {
+            RegionRecord here = repo.CurrentRegion;
+            if (here?.Map == null || _playerObject == null || !MayStartBackgroundAuthoring || !NoModelsWanted(repo)) return false;
+            foreach ((int x, int y) in SquaresToPrepare(here))
             {
-                Work(here.PlaceX, here.PlaceY, "making new things");
-                await PrepareModelsAsync(here, token);
+                if (repo.RegionAt(x, y) != null) continue;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                _writing.Begin(x, y, "inventing and building it");
+                RegionRecord region = await _worldArchitect.AuthorPlaceAsync(repo, x, y, "", null, token, OrchestratorPriority.Background);
+                Debug.Log($"PLACE_WRITTEN at={x},{y} name=\"{region.Name}\" seconds={clock.Elapsed.TotalSeconds:F1}");
+                return true;
+            }
+            return false;
+        }
+
+        private ModelNeed NeedOf(WorldRepository repo, (int x, int y) square)
+        {
+            RegionRecord region = repo.RegionAt(square.x, square.y);
+            if (region == null || ModelTries(region) >= MaxModelTries) return default;
+            RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, region.Id);
+            if (_sceneAssets.IsReady(plan)) return default;
+            bool things = !_sceneAssets.IsReady(plan.Things());
+            return new ModelNeed { Things = things, People = !things, Stored = _sceneAssets.IsStored(plan) };
+        }
+
+        /// <summary>Makes the next 3D models: slow.</summary>
+        private async Task<bool> MakeNextAsync(WorldRepository repo, CancellationToken token)
+        {
+            RegionRecord here = repo.CurrentRegion;
+            if (here?.Map == null || _playerObject == null) return false;
+            bool noneWanted = NoModelsWanted(repo);
+            List<(int x, int y)> squares = SquaresToPrepare(here);
+            List<ModelNeed> needs = squares.Select(p => NeedOf(repo, p)).ToList();
+            bool thingsHere = NeedOf(repo, (here.PlaceX, here.PlaceY)).Things;
+            // New people here wait for the things of other places too, or they would take turns with them for ever.
+            if (noneWanted && PendingAppearances > 0 && ModelTries(here) < MaxModelTries && (thingsHere || !needs.Any(n => n.Things)))
+            {
+                _making.Begin(here.PlaceX, here.PlaceY, "making new things");
+                await PrepareModelsAsync(here, thingsHere, token);
                 RequestSceneRefresh();
                 return true;
             }
-            RegionRecord next = null;
-            foreach ((int x, int y) in squares)
-            {
-                RegionRecord region = repo.RegionAt(x, y);
-                if (region == null || ModelTries(region) >= MaxModelTries) continue;
-                RegionAppearancePlan plan = RegionAppearancePlan.Build(repo, region.Id);
-                if (_sceneAssets.IsReady(plan)) continue;
-                bool stored = _sceneAssets.IsStored(plan);
-                if (next == null || stored) next = region;
-                if (stored || _wantedPlace == (x, y)) break;
-            }
-            if (next == null) return false;
-            {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                Work(next.PlaceX, next.PlaceY, "making its 3D models");
-                PreparationResult result = await PrepareModelsAsync(next, token);
-                Debug.Log($"PLACE_MODELS at={next.PlaceX},{next.PlaceY} ok={result?.Ok} cached={result?.Cached} generated={result?.Timings.Count} seconds={clock.Elapsed.TotalSeconds:F1}");
-                return true;
-            }
+            int next = PlaceOrder.NextModels(needs, !noneWanted);
+            if (next < 0) return false;
+            (int nx, int ny) = squares[next];
+            bool thingsOnly = needs[next].Things && noneWanted && !needs[next].Stored;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            _making.Begin(nx, ny, thingsOnly ? "making its things" : "making its 3D models");
+            PreparationResult result = await PrepareModelsAsync(repo.RegionAt(nx, ny), thingsOnly, token);
+            Debug.Log($"PLACE_MODELS at={nx},{ny} things_only={thingsOnly} ok={result?.Ok} cached={result?.Cached} generated={result?.Timings.Count} seconds={clock.Elapsed.TotalSeconds:F1}");
+            return true;
         }
 
-        private void Work(int x, int y, string what)
-        {
-            _placesWork = what;
-            _placesWorkAt = (x, y);
-        }
+        /// <summary>Everything that is done right now, models last; "" when nothing is.</summary>
+        private string PlacesWork => string.Join("; ", new[] { _showing, _writing, _making }.Where(t => t.Work.Length > 0)
+            .Select(t => $"({t.At.x}, {t.At.y}): {t.Work}"));
+
+        private string WorkAt(int x, int y) =>
+            _showing.Serves(x, y) ? _showing.Work : _writing.Serves(x, y) ? _writing.Work : _making.Serves(x, y) ? _making.Work : null;
 
         private int ModelTries(RegionRecord region) => _modelTries.TryGetValue(region.Id, out int n) ? n : 0;
 
-        private async Task<PreparationResult> PrepareModelsAsync(RegionRecord region, CancellationToken token)
+        private async Task<PreparationResult> PrepareModelsAsync(RegionRecord region, bool thingsOnly, CancellationToken token)
         {
             while (_sceneAssets.IsPreparingBackground || _bagIsWaiting) await Awaitable.NextFrameAsync(token);
             using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
@@ -442,6 +493,8 @@ namespace EchoCradle.Rpg
                 try
                 {
                     RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, region.Id);
+                    _makingPeople = !thingsOnly && _sceneAssets.IsReady(plan.Things());
+                    if (thingsOnly) plan = plan.Things();
                     Task<PreparationResult> preparing = _sceneAssets.PrepareRegionAsync(plan, stop.Token, background: true);
                     if (IsUrgent(region)) await RaiseModelsAsync(token);
                     PreparationResult result = await preparing;
@@ -454,6 +507,7 @@ namespace EchoCradle.Rpg
                 finally
                 {
                     _modelsCts = null;
+                    _makingPeople = false;
                     // Wanted models may have pushed the language model out of memory: load it again for the next talk.
                     if (IsUrgent(region) && (PendingAppearances == 0 || region == _repo?.CurrentRegion)) _ = WakeStorytellerAsync();
                 }
@@ -481,7 +535,7 @@ namespace EchoCradle.Rpg
             _wantedPlace = (x, y);
             _bagCts?.Cancel();
             if (_modelsCts == null) return;
-            if (_placesWorkAt == (x, y)) _ = RaiseModelsAsync(_placesCts.Token);
+            if (_making.Serves(x, y)) _ = RaiseModelsAsync(_placesCts.Token);
             else _modelsCts.Cancel(); // What is finished stays stored.
         }
 
@@ -534,7 +588,7 @@ namespace EchoCradle.Rpg
             if (Time.realtimeSinceStartup > _borderMessageUntil - 2.5f)
             {
                 _borderMessage = !WorldAtlas.Inside(x, y) ? "The world ends here."
-                    : $"Square ({x}, {y}) is not ready yet" + (_placesWork.Length > 0 && _placesWorkAt == (x, y) ? ": " + _placesWork + "…" : ".");
+                    : $"Square ({x}, {y}) is not ready yet" + (WorkAt(x, y) is string work ? ": " + work + "…" : ".");
                 _borderMessageUntil = Time.realtimeSinceStartup + 3f;
             }
             const float stop = half - 0.05f;
@@ -660,8 +714,8 @@ namespace EchoCradle.Rpg
                 if (IsPlaceReady(here.PlaceX + dx, here.PlaceY + dy)) ready++;
             }
             bool waiting = _modelsCts != null && !string.IsNullOrEmpty(_sceneAssets.Background.Status?.WaitingReason);
-            string work = _placesWork.Length > 0 ? $" — ({_placesWorkAt.Item1}, {_placesWorkAt.Item2}): {_placesWork}" +
-                    (waiting ? " (waits for free memory; walk to a border to make that place now)" : "")
+            string work = PlacesWork;
+            work = work.Length > 0 ? " — " + work + (waiting ? " (waits for free memory; walk to a border to make that place now)" : "")
                 : InConversation || _busy ? " — paused while you talk" : "";
             _placesStatus = ready == all ? "" : $"Square ({here.PlaceX}, {here.PlaceY}), {ready} of {all} around it ready{work}";
         }

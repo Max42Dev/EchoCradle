@@ -32,6 +32,7 @@ After every answer the program tells what was done, every problem with its size,
 How to work:
 - You have at most 12 answers, and each one takes a while whatever its length. So put many commands into one answer: everything you can already decide. Begin with what the rest depends on and go on to the details. A simple place needs few answers, one can be enough.
 - Give everything the position it has for a reason: think of who or what put it there, and what it is next to.
+- Ways do not stop at the edge of the place. Where a way of a neighbour arrives, begin a way of yours at exactly that point and lead it on. Toward a neighbour that is finished a way can leave only at such a point, because the neighbour does not change any more. On the other sides a way that shall leave the place ends exactly on the edge (x or y is 0 or 150); the next place goes on with it.
 - After every step compare the map with your brief. Correct the problems. See what is missing, too much, or looks accidental, and change it.
 - The brief is yours. When you see that it is unclear, wrong or could be better, rewrite it with "brief" and go on with the new one.
 - When the place is what your brief says and has no problems, end your answer with "done" and your notes for the next places of this world: what you learned about building itself, not what this place contained; at most 100 words, the old notes that are still true included.
@@ -47,5 +48,7 @@ Your brief: {place.brief}
 The ground, 10 x 10 squares of 15 m; the first row is the north edge (y 135 to 150), the first letter of a row the west edge (x 0 to 15):{place.ground}
 
 Ways that are already here:{place.ways}
+Sides with a finished neighbour: {place.finished}
+Ways of the neighbours that end at the edge of this place:{place.arriving}
 Surfaces: {place.surfaces}
 Assets:{place.assets}

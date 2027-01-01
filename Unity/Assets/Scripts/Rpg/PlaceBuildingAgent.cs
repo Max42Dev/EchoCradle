@@ -44,6 +44,8 @@ namespace EchoCradle.Rpg
             JArray messages = _prompts.Load("world/build").Render(values
                 .Set("place.name", map.Name).Set("place.summary", map.Summary).Set("place.brief", map.Brief).Set("builder.notes", notes)
                 .Set("place.ground", Ground(map)).Set("place.ways", string.Join("", land.Ways.Select(Way)))
+                .Set("place.finished", string.Join(", ", map.FinishedSides))
+                .Set("place.arriving", string.Join("", map.Arriving.Select(PlaceSurroundings.Describe)))
                 .Set("place.surfaces", string.Join(", ", map.Surfaces.Select(s => s.Name)))
                 .Set("place.assets", string.Join("", map.Assets.Select(Asset))));
             string conversation = $"place-{land.X}-{land.Y}";

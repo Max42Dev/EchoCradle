@@ -138,6 +138,7 @@ namespace EchoCradle.Editor
                 int x = here.PlaceX + dx, y = here.PlaceY + dy;
                 GridMap map = GridMapReader.Read(File.ReadAllText("Assets/Tests/Maps/" + file + ".txt"));
                 GridMapReader.LinkSurfaces(map, Array.Empty<SurfaceRecipe>(), repo.Atlas.LinesThrough(x, y).Select(l => l.Line).Where(l => !l.IsChannel).ToList());
+                repo.Atlas.DecideEdges(x, y, map);
                 RegionRecord region = dx == 0 && dy == 0 ? here : new RegionRecord { Id = $"region.example.{x}.{y}", PlaceX = x, PlaceY = y };
                 region.Name = map.Name;
                 region.Map = map;

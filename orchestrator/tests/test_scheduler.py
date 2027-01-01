@@ -257,6 +257,19 @@ def test_a_long_waiting_job_holds_back_its_own_priority_so_it_cannot_starve(rig)
     assert r.started() == ["mesh-1", "picture", "speech"]
 
 
+def test_waiting_background_work_never_holds_back_background_text(rig):
+    r = rig({"agentic": 8, "image_to_3d": 12, "image": 2}, total=13)
+    r.submit("write-1", "agentic", "background")
+    r.submit("character", "image_to_3d", "background")
+    assert r.phase("character")[1]["reason"] == "resources"
+    r.clock[0] += r.scheduler.hold_after
+    r.finish("write-1")
+    r.submit("write-2", "agentic", "background")
+    assert r.started() == ["write-1", "write-2"]
+    r.submit("picture", "image", "background")  # Other work still waits behind it.
+    assert r.phase("picture")[1]["reason"] == "queued_behind"
+
+
 def test_longest_remaining_chain_runs_first(rig):
     r = rig({"image": 1, "image_to_3d": 1, "animation": 1}, total=20)
     # Learn run times: pictures 5 s, meshes 100 s, animations 300 s.

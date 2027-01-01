@@ -31,6 +31,14 @@ namespace EchoCradle.Tests
         private static PlaceThing Thing(PlaceBuilder place, string id) => place.Plan.Things.Single(t => t.Id == id);
 
         [Test]
+        public void WhatIsNoHouse_MayStandInLiquid()
+        {
+            string answer = Run(Builder(), "put box | 135 135", out int problems);
+            Assert.That(problems, Is.Zero, answer);
+            Assert.That(answer, Does.Contain("In liquid, no problem for what belongs there: box 1 stands in liquid"));
+        }
+
+        [Test]
         public void ThingsStandExactlyWhereTheCommandSays()
         {
             PlaceBuilder place = Builder();
@@ -93,7 +101,7 @@ namespace EchoCradle.Tests
 
         [TestCase("put box | 20 20, 20.5 20", "overlaps")]
         [TestCase("put box | 149.9 20", "outside")]
-        [TestCase("put box | 135 135", "liquid")]
+        [TestCase("put hall | 135 135", "liquid")]
         [TestCase("put box | 20 20 0 up 2", "floats")]
         [TestCase("way road | 0 20, 150 20 | width 4 | surface gravel\nput box | 50 21", "stands on way road")]
         [TestCase("put hall | 60 70 180\nput box | hall 1 front | 0 0.3", "blocks the door of hall 1")]
