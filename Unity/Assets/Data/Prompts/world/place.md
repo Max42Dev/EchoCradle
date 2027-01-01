@@ -19,7 +19,7 @@ lines:
 <name> | <squares it passes, such as A3 C4 F5> | channel | width <metres> | depth <metres> | liquid <what liquid> <#colour>
 assets:
 <name> | building <width> x <depth> | floors <number> | roof <roof> <name of a surface> | walls <name of a surface>
-<name> | object <width> x <depth> x <height> | look <shape, material and colours, 6 to 15 words>
+<name> | object <width> x <depth> x <height> | look <shape, material and colours, 10 to 20 words>
 <name> | object <width> x <depth> x <height> | foot <width at the ground> | sways <0 to 1> | light <#colour> <reach> | look <shape, material and colours>
 surfaces:
 <name of a surface> | <#colour> | <pattern> <size> <#colour> | <pattern> <size> <#colour> | shine <0 to 1> | grows <height> <#colour> <#colour of the tips>

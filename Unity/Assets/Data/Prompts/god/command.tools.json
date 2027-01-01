@@ -147,9 +147,9 @@
           },
           "description": {
             "type": "string",
-            "description": "First sentence: only the shape, material and colour of the item itself, as in a picture of it alone, for example: A wide flat metal blade on a short wooden handle. Name no other things and no place. Second sentence: what one uses it for",
+            "description": "First sentence, 10 to 20 words: only the shape, material and colours of the item itself, as in a picture of it alone, for example: A short shovel with a round wooden handle and one wide flat blade of dark grey metal. Name no other things and no place. Second sentence: what one uses it for",
             "minLength": 3,
-            "maxLength": 220
+            "maxLength": 260
           },
           "give_to_player": {
             "type": "boolean",
@@ -206,6 +206,7 @@
         "required": [
           "name",
           "role",
+          "look",
           "goal",
           "hostile",
           "humanoid"
@@ -222,6 +223,12 @@
             "description": "Occupation or creature type",
             "minLength": 2,
             "maxLength": 48
+          },
+          "look": {
+            "type": "string",
+            "description": "What one sees of it, 10 to 20 words. Person: age, hair or head, and the clothes with their colours. Creature: body, head, limbs, surface and colours. Name no place and nothing in the hands",
+            "minLength": 12,
+            "maxLength": 150
           },
           "goal": {
             "type": "string",

@@ -17,8 +17,8 @@ change or restart is needed.
 | `interview/turn` + `.tools`, `questions.json` | The interview before a new game |
 | `storyteller/wake` | Loads the language model back after picture and 3D work |
 | `text/shorten` | Makes the short versions |
-| `image/object`, `character`, `creature` | Pictures the 3D models are made from |
-| `image/thing` | The same for items and for plants, rocks and other things of a map; without the world's style |
+| `image/art_style` | Qwen4 decides once per world how all its pictures are drawn |
+| `image/object`, `character`, `creature` | Pictures the 3D models are made from; `object` is every item and thing. At most 77 word pieces reach the picture model |
 | `image/menu_look` | Qwen4 says what a menu frame of this world is made of (`self.appearance` of the next two) |
 | `image/menu_panel`, `image/menu_button` | The frames of the menus, once per world. The drawn shape they start from is in `orchestrator/visual_workers/menu_frames.py` |
 
@@ -50,7 +50,8 @@ Read from the save when used (`Scripts/Rpg/GameStore.cs`).
 | `companion.name` | The narrator's name |
 | `date` | Date and time in the game (`../World.json` sets how many real minutes a day has) |
 | `world.style` | The requested world in the player's words |
-| `world.style.short`, `world.style.long` | The same in a few words / in a paragraph |
+| `world.style.long` | What exists in this world and looks how, in a paragraph. For texts, never for pictures |
+| `world.art_style` | How its pictures are drawn, in a few words. Only for `image/*` |
 | `world.tone`, `world.skills`, `world.survival_pool`, `world.visited` | Tone, rules, visited places |
 | `story.premise` | The plot hook everyone knows |
 | `story.short` | Short version of the story so far (older part) |

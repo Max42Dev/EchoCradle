@@ -1018,6 +1018,7 @@ namespace EchoCradle.Rpg
             try
             {
                 _sceneAssets.BindWorld(repo);
+                await ArtDirector.EnsureAsync(_owner?.Client, repo.Campaign, _appCts.Token); // Every picture needs it.
                 _ = EnsureMenuSkinAsync(repo);
                 _prepTitle = title ?? "";
                 while (true)
@@ -1251,7 +1252,8 @@ namespace EchoCradle.Rpg
                 if (!string.IsNullOrEmpty(reply) && !mutations.Contains(reply))
                     AppendFeed("[GOD Architect] " + reply);
                 _narratorBanner = reply;
-                _ = EnsureMenuSkinAsync(_repo); // The command may have changed the style of the world.
+                await ArtDirector.EnsureAsync(_owner?.Client, _repo.Campaign, _appCts.Token); // The command may have changed the world.
+                _ = EnsureMenuSkinAsync(_repo);
                 RequestSceneRefresh();
                 PlaySfx(_sfxSuccess);
             }

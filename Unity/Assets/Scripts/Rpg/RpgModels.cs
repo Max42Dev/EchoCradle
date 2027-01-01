@@ -17,8 +17,10 @@ namespace EchoCradle.Rpg
         public string CompanionName { get; set; } = "Echo";
         /// <summary>The world the player asked for, in the player's words.</summary>
         public string WorldTheme { get; set; } = "";
-        /// <summary>The same style in a few words (pictures); empty uses <see cref="WorldTheme"/>.</summary>
-        public string WorldStyleShort { get; set; } = "";
+        /// <summary>How every picture of this world is drawn: no places, no things. Written by <see cref="ArtDirector"/>.</summary>
+        public string ArtStyle { get; set; } = "";
+        /// <summary>The <see cref="WorldTheme"/> the art style was written for; after a change a new one is written.</summary>
+        public string ArtStyleTheme { get; set; } = "";
         /// <summary>The same style in a paragraph (texts); empty uses <see cref="WorldTheme"/>.</summary>
         public string WorldStyleLong { get; set; } = "";
         public string Tone { get; set; } = "grounded adventure";
@@ -179,6 +181,8 @@ namespace EchoCradle.Rpg
         public BodyShape Body { get; set; } = BodyShape.Humanoid;
         public string Name { get; set; } = "";
         public string Role { get; set; } = "";
+        /// <summary>What one sees of them, for the picture; empty for the player and in older saves.</summary>
+        public string Look { get; set; } = "";
         public string Description { get; set; } = "";
         public List<string> Personality { get; set; } = new List<string>();
         public List<string> Goals { get; set; } = new List<string>();

@@ -37,15 +37,15 @@ namespace EchoCradle.Rpg
             try
             {
                 if (repo == null || string.IsNullOrEmpty(repo.SaveFolder)) return;
-                string styleShort = GameStore.ShortStyle(repo.Campaign);
+                string artStyle = ArtDirector.StyleOf(repo.Campaign);
                 string styleLong = string.IsNullOrWhiteSpace(repo.Campaign.WorldStyleLong) ? repo.Campaign.WorldTheme : repo.Campaign.WorldStyleLong;
                 key = SceneAppearance.Sha256Hex(Encoding.UTF8.GetBytes(
-                    "menu-2|" + repo.Campaign.Seed + "|" + styleShort + "|" + styleLong)).Substring(0, 16);
+                    "menu-2|" + repo.Campaign.Seed + "|" + artStyle + "|" + styleLong)).Substring(0, 16);
                 if (key == _skinKey) return; // Shown, or being made.
                 _skinKey = key;
                 uint seed = SceneAppearance.DeriveSeed(repo.Campaign.Seed, key);
                 string path = Path.Combine(repo.SaveFolder, "menu", key);
-                var values = new PromptValues().Set("world.style.short", styleShort)
+                var values = new PromptValues().Set("world.art_style", artStyle)
                     .Set("self.appearance", await MenuLookAsync(path + "-look.txt", styleLong));
                 (string panelText, string panelNot) = MenuPrompt("image/menu_panel", values);
                 (string buttonText, string buttonNot) = MenuPrompt("image/menu_button", values);

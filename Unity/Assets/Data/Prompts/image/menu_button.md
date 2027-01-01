@@ -1,6 +1,6 @@
 # text
 ornate wide button frame made of {self.appearance},
-{world.style.short} style,
+{world.art_style},
 game user interface button, solid border, empty plain dark center, symmetrical, front view, plain white background, game asset
 
 # negative

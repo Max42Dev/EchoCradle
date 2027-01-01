@@ -51,7 +51,7 @@ public sealed class GameStoreTests
         string npc = Npc(repo).Id;
         var store = new GameStore(repo);
         PromptValues Player() => store.Values(PromptAudience.PlayerFacing, npc);
-        PromptValues Picture() => new PromptValues().Set("self.name", "a").Set("self.appearance", "b").Set("world.style.short", "c");
+        PromptValues Picture() => new PromptValues().Set("self.name", "a").Set("self.appearance", "b").Set("world.art_style", "c");
         var known = new Dictionary<string, PromptValues>
         {
             ["npc/talk"] = Player().Set("input", "Hello"),
@@ -77,8 +77,9 @@ public sealed class GameStoreTests
             ["world/region_retry"] = new PromptValues(),
             ["interview/turn"] = new PromptValues().Set("opening", "").Set("recorded", "{}").Set("missing", "[]").Set("question", "?"),
             ["text/shorten"] = new PromptValues().Set("text", "x").Set("words", "20"),
-            ["image/object"] = Picture(), ["image/thing"] = Picture(), ["image/character"] = Picture(), ["image/creature"] = Picture(),
+            ["image/object"] = Picture(), ["image/character"] = Picture(), ["image/creature"] = Picture(),
             ["image/menu_panel"] = Picture(), ["image/menu_button"] = Picture(),
+            ["image/art_style"] = new PromptValues().Set("world.style", "x").Set("world.style.long", ""),
             ["image/menu_look"] = new PromptValues().Set("world.style.long", "x")
         };
         string folder = Path.Combine(PromptLibrary.ProjectRoot(), "Assets", "Data", "Prompts");

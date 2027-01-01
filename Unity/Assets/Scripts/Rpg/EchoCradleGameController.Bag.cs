@@ -310,7 +310,7 @@ namespace EchoCradle.Rpg
         private void DrawBurdenNote()
         {
             if (_burden == Burden.None || _activeTab == HudTab.Inventory) return;
-            float free = Screen.width - 352f - (_activeTab == HudTab.None ? 0f : 436f), width = Mathf.Min(300f, free);
+            float free = Screen.width - 352f - (_activeTab == HudTab.None || _activeTab == HudTab.Map ? 0f : 436f), width = Mathf.Min(300f, free);
             DrawWeight(new Rect(344f + (free - width) * 0.5f, _hudTop + 2f, width, 26f));
         }
 

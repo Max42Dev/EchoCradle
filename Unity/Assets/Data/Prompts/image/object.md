@@ -1,8 +1,8 @@
 # text
 {self.name},
 {self.appearance},
-{world.style.short} style,
-single object, centered, plain white background, three-quarter view, game asset
+{world.art_style},
+one single {self.name}, centered, plain white background, three-quarter view, game asset
 
 # negative
-text, watermark, logo, multiple objects, cropped, cut off, people, scenery, landscape, busy background
+text, watermark, logo, emblem, badge, circle, face, multiple objects, cropped, cut off, people, scenery, landscape, ground, busy background

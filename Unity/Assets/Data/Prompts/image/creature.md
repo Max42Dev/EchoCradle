@@ -1,6 +1,6 @@
 # text
 {self.appearance},
-{world.style.short} style,
+{world.art_style},
 single creature, full body, centered, plain white background, three-quarter view, game asset
 
 # negative

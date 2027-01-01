@@ -33,7 +33,7 @@ namespace EchoCradle.Tests
         }
 
         internal static CampaignData Campaign(uint seed = 77u) =>
-            new CampaignData { Seed = seed, WorldTheme = "Clockwork Marsh Kingdom" };
+            new CampaignData { Seed = seed, WorldTheme = "Clockwork Marsh Kingdom", WorldStyleLong = "Green hills.", ArtStyle = "Cartoon, soft shapes, bright colours" };
 
         // ---------------- keys, seeds, prompts ----------------
 
@@ -80,10 +80,11 @@ namespace EchoCradle.Tests
             var prop = new PropRecord { Id = "prop.chest", Label = "Wooden  Treasure\tChest", Description = "An iron-banded chest. It hums softly." };
             AppearanceRequest p = SceneAppearance.ForProp(prop, Campaign());
             Assert.That(p.Kind, Is.EqualTo(AppearanceKind.Object));
-            Assert.That(p.Prompt, Does.StartWith("wooden treasure chest, an iron-banded chest, clockwork marsh kingdom style"));
-            Assert.That(p.Prompt, Does.EndWith("style, single object, centered, plain white background, three-quarter view, game asset"));
+            Assert.That(p.Prompt, Does.StartWith("wooden treasure chest, an iron-banded chest, cartoon, soft shapes, bright colours,"));
+            Assert.That(p.Prompt, Does.EndWith("one single wooden treasure chest, centered, plain white background, three-quarter view, game asset"));
             Assert.That(p.Prompt, Does.Not.Contain("hums"), "Only the first clause of the description is used.");
-            Assert.That(p.NegativePrompt, Is.EqualTo("text, watermark, logo, multiple objects, cropped, cut off, people, scenery, landscape, busy background"));
+            Assert.That(p.NegativePrompt, Does.Contain("scenery").And.Contain("emblem"));
+            Assert.That(p.Prompt, Does.Not.Contain("marsh").And.Not.Contain("hills"), "What exists in the world is not how it is drawn.");
 
             var monster = new CharacterRecord { Kind = EntityKind.Monster, IsHostile = true, Name = "Ash Wyrm", Role = "Cinder Beast" };
             AppearanceRequest m = SceneAppearance.ForCharacter(monster, Campaign());
@@ -93,6 +94,9 @@ namespace EchoCradle.Tests
 
             var npc = new CharacterRecord { Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith" };
             Assert.That(SceneAppearance.ForCharacter(npc, Campaign()).Prompt, Does.Not.Contain("mira"));
+            npc.Look = "An old woman with grey hair in a blue coat";
+            Assert.That(SceneAppearance.ForCharacter(npc, Campaign()).Prompt, Does.StartWith("lantern smith, an old woman with grey hair in a blue coat, cartoon"));
+            Assert.That(ArtDirector.StyleOf(new CampaignData { WorldTheme = "Green hills" }), Is.EqualTo("natural colours"), "Never the world instead of the style.");
 
             AppearanceRequest thing = SceneAppearance.ForThing("Reed Clump ", "", Campaign());
             Assert.That(thing.Kind, Is.EqualTo(AppearanceKind.Object));

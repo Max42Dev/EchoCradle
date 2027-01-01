@@ -3,7 +3,6 @@
   "additionalProperties": false,
   "required": [
     "ideas",
-    "style_short",
     "style_long",
     "premise",
     "player_story",
@@ -24,12 +23,6 @@
         "maxLength": 160
       },
       "description": "Four very different troubles this world could have, one short sentence each. Only notes for yourself"
-    },
-    "style_short": {
-      "type": "string",
-      "description": "The look of the world in 2-6 words, usable in a picture description",
-      "minLength": 3,
-      "maxLength": 60
     },
     "style_long": {
       "type": "string",

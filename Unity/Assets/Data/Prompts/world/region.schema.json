@@ -40,6 +40,7 @@
         "required": [
           "name",
           "role",
+          "look",
           "personality",
           "goal",
           "humanoid"
@@ -56,6 +57,12 @@
             "description": "Job or place in the community in 1-6 common words, so that one can picture the person",
             "minLength": 2,
             "maxLength": 64
+          },
+          "look": {
+            "type": "string",
+            "description": "What one sees of this person, 10 to 20 words: age, hair or head, and the clothes with their colours. Name no place, nothing in the hands and no character trait",
+            "minLength": 12,
+            "maxLength": 150
           },
           "personality": {
             "type": "string",
@@ -83,6 +90,7 @@
       "required": [
         "name",
         "role",
+        "look",
         "goal",
         "humanoid"
       ],
@@ -95,9 +103,15 @@
         },
         "role": {
           "type": "string",
-          "description": "What it is and what it looks like, 3-10 common words",
+          "description": "What it is, 1-6 common words",
           "minLength": 2,
-          "maxLength": 90
+          "maxLength": 64
+        },
+        "look": {
+          "type": "string",
+          "description": "What one sees of it, 10 to 20 words: body, head, limbs, surface and colours. Name no place and nothing it does",
+          "minLength": 12,
+          "maxLength": 150
         },
         "goal": {
           "type": "string",
@@ -134,7 +148,7 @@
           },
           "description": {
             "type": "string",
-            "description": "First sentence: what it looks like (shape, material, colour). Second sentence: why it matters here",
+            "description": "First sentence, 10 to 20 words: only the shape, material and colours of the thing itself, as in a picture of it alone. Name no other things and no place. Second sentence: why it matters here",
             "minLength": 6,
             "maxLength": 260
           },
@@ -177,9 +191,9 @@
           },
           "description": {
             "type": "string",
-            "description": "First sentence: only the shape, material and colour of the item itself, as in a picture of it alone, for example: A wide flat metal blade on a short wooden handle. Name no other things and no place. Second sentence: what one uses it for",
+            "description": "First sentence, 10 to 20 words: only the shape, material and colours of the item itself, as in a picture of it alone, for example: A short shovel with a round wooden handle and one wide flat blade of dark grey metal. Name no other things and no place. Second sentence: what one uses it for",
             "minLength": 6,
-            "maxLength": 220
+            "maxLength": 260
           },
           "consumable_heal": {
             "type": "boolean",

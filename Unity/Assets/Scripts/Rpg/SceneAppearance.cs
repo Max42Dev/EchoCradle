@@ -47,7 +47,7 @@ namespace EchoCradle.Rpg
     public static class SceneAppearance
     {
         /// <summary>Bump when the way keys or values are computed changes; old assets then stop matching.</summary>
-        public const string RecipeVersion = "scene-appearance/v2";
+        public const string RecipeVersion = "scene-appearance/v3";
 
         private const int MaxNameChars = 60;
         private const int MaxDetailChars = 140;
@@ -55,24 +55,23 @@ namespace EchoCradle.Rpg
         public static AppearanceRequest ForProp(PropRecord prop, CampaignData campaign)
         {
             if (prop == null) throw new ArgumentNullException(nameof(prop));
-            return BuildObject(prop.Label, prop.Description, campaign);
+            return ForThing(prop.Label, FirstClause(prop.Description), campaign);
         }
 
-        /// <summary>A small thing to carry. Without the world's style: "lush green hills" turned a shovel into a village.</summary>
         public static AppearanceRequest ForItem(ItemRecord item, CampaignData campaign)
         {
             if (item == null) throw new ArgumentNullException(nameof(item));
             return ForThing(item.Name, FirstClause(item.Description), campaign);
         }
 
-        /// <summary>
-        /// Something the map of a place names: a plant, a rock, a well.
-        /// Its picture is made without the world's style: a strong style turns every sack into its emblem.
-        /// </summary>
+        /// <summary>Any single thing: an item, a well, a plant, a rock.</summary>
         public static AppearanceRequest ForThing(string name, string look, CampaignData campaign)
         {
-            string label = Clip((name ?? "").Trim().ToLowerInvariant(), MaxNameChars);
-            return Create("image/thing", string.IsNullOrWhiteSpace(label) ? "object" : label, Clip((look ?? "").Trim().ToLowerInvariant(), MaxDetailChars), AppearanceKind.Object, campaign, name);
+            if (campaign == null) throw new ArgumentNullException(nameof(campaign));
+            string label = NormalizePrompt(Clip(name, MaxNameChars)), detail = NormalizePrompt(Clip(look, MaxDetailChars));
+            if (label.Length == 0) label = "object";
+            if (detail == label) detail = ""; // Descriptions sometimes just repeat the label.
+            return Create("image/object", label, detail, AppearanceKind.Object, campaign, name);
         }
 
         public static AppearanceRequest ForCharacter(CharacterRecord character, CampaignData campaign)
@@ -85,21 +84,11 @@ namespace EchoCradle.Rpg
                 : Clip(character.Role, MaxNameChars);
             if (string.IsNullOrWhiteSpace(subject)) subject = Clip(character.Name, MaxNameChars);
             if (string.IsNullOrWhiteSpace(subject)) subject = "adventurer";
+            subject = Join(subject, Clip(character.Look, MaxDetailChars));
             // The player is always humanoid; a creature body never gets the standing-figure prompt.
             bool creature = character.Kind != EntityKind.Player && character.Body == BodyShape.Creature;
             return Create(creature ? "image/creature" : "image/character", character.Name, subject,
                 creature ? AppearanceKind.Creature : AppearanceKind.Character, campaign, character.Name);
-        }
-
-        private static AppearanceRequest BuildObject(string name, string description, CampaignData campaign)
-        {
-            if (campaign == null) throw new ArgumentNullException(nameof(campaign));
-            string label = Clip(name, MaxNameChars);
-            if (string.IsNullOrWhiteSpace(label)) label = "object";
-            string detail = FirstClause(description);
-            // Descriptions often just repeat the label; skip the duplicate.
-            if (string.Equals(NormalizePrompt(detail), NormalizePrompt(label), StringComparison.Ordinal)) detail = "";
-            return Create("image/object", label, Clip(detail, MaxDetailChars), AppearanceKind.Object, campaign, name);
         }
 
         /// <param name="appearance">What the picture shows besides the name; may be empty.</param>
@@ -108,7 +97,7 @@ namespace EchoCradle.Rpg
         {
             PromptTemplate template = PromptLibrary.Game.Load(promptId);
             PromptValues values = new PromptValues().Set("self.name", name).Set("self.appearance", appearance)
-                .Set("world.style.short", GameStore.ShortStyle(campaign));
+                .Set("world.art_style", ArtDirector.StyleOf(campaign));
             string prompt = NormalizePrompt(template.RenderText("text", values));
             string key = ComputeKey(prompt, kind, campaign.Seed);
             return new AppearanceRequest(key, kind, prompt, template.RenderText("negative", values),

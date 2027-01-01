@@ -49,7 +49,7 @@ namespace EchoCradle.Rpg
             Add("date", () => WorldRepository.FormatWorldTime(campaign.WorldMinutes));
 
             Add("world.style", () => campaign.WorldTheme);
-            Add("world.style.short", () => ShortStyle(campaign));
+            Add("world.art_style", () => ArtDirector.StyleOf(campaign));
             Add("world.style.long", () => First(campaign.WorldStyleLong, campaign.WorldTheme));
             Add("world.tone", () => campaign.Tone);
             Add("world.skills", () => PromptValues.List(_repo.Manifest.Skills.Select(s => $"{s.Id}: {s.Name}")));
@@ -135,10 +135,6 @@ namespace EchoCradle.Rpg
             }
             return history;
         }
-
-        /// <summary>World style in a few words, at most 60 characters.</summary>
-        public static string ShortStyle(CampaignData campaign) =>
-            SceneAppearance.Clip(First(campaign.WorldStyleShort, campaign.WorldTheme), 60);
 
         // ---------------- complete lists the short versions are made from ----------------
 

@@ -230,6 +230,7 @@ namespace EchoCradle.Rpg
                             Body = WorldGenerationCoordinator.ParseBody(args["humanoid"]),
                             Name = name,
                             Role = role,
+                            Look = ((string)args["look"] ?? "").Trim(),
                             Description = $"{name} ({role})",
                             Personality = new List<string> { "vivid", "decisive" },
                             Goals = new List<string> { goal },
@@ -434,9 +435,9 @@ namespace EchoCradle.Rpg
                         if (!string.IsNullOrWhiteSpace(newTheme))
                         {
                             repo.RecordEvent("god.old_theme", $"Until now the world was: {repo.Campaign.WorldTheme}", "god", revealableToPlayer: false,
-                                detail: $"Until now the world was: {repo.Campaign.WorldTheme}. {repo.Campaign.WorldStyleShort}. {repo.Campaign.WorldStyleLong}");
+                                detail: $"Until now the world was: {repo.Campaign.WorldTheme}. {repo.Campaign.WorldStyleLong}");
                             repo.Campaign.WorldTheme = newTheme.Trim();
-                            repo.Campaign.WorldStyleShort = repo.Campaign.WorldStyleLong = ""; // They described the old theme.
+                            repo.Campaign.WorldStyleLong = ""; // It described the old theme. ArtDirector writes a new art style.
                         }
                         if (mins > 0) repo.AdvanceTime(mins);
                         string msg = $"[GOD] World theme='{repo.Campaign.WorldTheme}', time={WorldRepository.FormatWorldTime(repo.Campaign.WorldMinutes)}.";

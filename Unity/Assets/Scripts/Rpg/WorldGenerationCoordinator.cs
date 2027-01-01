@@ -68,7 +68,6 @@ namespace EchoCradle.Rpg
                 Tone = cleanTone,
                 Premise = foundation.Premise,
                 PlayerStory = foundation.PlayerStory,
-                WorldStyleShort = foundation.StyleShort,
                 WorldStyleLong = foundation.StyleLong
             };
 
@@ -399,7 +398,6 @@ namespace EchoCradle.Rpg
                 Premise = premise,
                 PlayerStory = CleanLine((string)data["player_story"], ""),
                 OpeningBrief = openingBrief,
-                StyleShort = CleanLine((string)data["style_short"], ""),
                 StyleLong = CleanLine((string)data["style_long"], ""),
                 HiddenStory = CleanLine((string)data["hidden_story"], "")
             };
@@ -575,6 +573,7 @@ namespace EchoCradle.Rpg
                         Body = ParseBody(n["humanoid"]),
                         Name = name,
                         Role = role,
+                        Look = CleanLine((string)n["look"], ""),
                         Description = $"{name} ({role})",
                         Personality = traits,
                         Goals = new List<string> { goal },
@@ -607,6 +606,7 @@ namespace EchoCradle.Rpg
                         Body = ParseBody(threatObj["humanoid"]),
                         Name = tName,
                         Role = tRole,
+                        Look = CleanLine((string)threatObj["look"], ""),
                         Description = $"{tName} ({tRole})",
                         Personality = new List<string> { "dangerous", "territorial" },
                         Goals = new List<string> { tGoal },
