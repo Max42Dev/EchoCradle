@@ -10,6 +10,13 @@ namespace EchoCradle.Rpg
         private const string JoinName = "multiplayer.name", JoinConcept = "multiplayer.concept", JoinInvitation = "multiplayer.invitation", HostPort = "multiplayer.port";
 
         private bool _joinOpen;
+
+        /// <summary>Automated play-tests: opens or closes what the player opens with F6 or in the main menu.</summary>
+        public void ShowFriendsForTest()
+        {
+            if (_phase == GamePhase.MainMenu) _joinOpen = !_joinOpen;
+            else ToggleTab(HudTab.Friends);
+        }
         private string _joinInvitation, _joinName, _joinConcept, _hostPort, _friendsMessage = "";
 
         private void LoadFriendsFields()

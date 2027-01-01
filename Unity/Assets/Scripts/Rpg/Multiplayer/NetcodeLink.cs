@@ -117,8 +117,16 @@ namespace EchoCradle.Rpg
             _manager.OnClientConnectedCallback -= OnConnected;
             _manager.OnClientDisconnectCallback -= OnDisconnected;
             _manager.OnTransportFailure -= OnFailure;
-            if (_manager.IsListening) _manager.Shutdown();
-            UnityEngine.Object.Destroy(_manager.gameObject);
+            GameObject holder = _manager.gameObject;
+            if (!_manager.IsListening)
+            {
+                UnityEngine.Object.Destroy(holder);
+                return;
+            }
+            // It shuts down at the end of the frame. Destroyed before that, it would use its closed transport and crash.
+            _manager.OnClientStopped += _ => UnityEngine.Object.Destroy(holder);
+            _manager.OnServerStopped += _ => UnityEngine.Object.Destroy(holder);
+            _manager.Shutdown();
         }
     }
 }

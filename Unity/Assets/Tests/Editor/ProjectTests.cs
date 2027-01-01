@@ -46,7 +46,9 @@ namespace EchoCradle.Editor
                         throw new NotSupportedException("Use UTF for coroutine tests: " + type.FullName + "." + method.Name);
                 }
 
-                bool realModels = Environment.GetCommandLineArgs().Contains("-realModels");
+                string[] args = Environment.GetCommandLineArgs();
+                bool realModels = args.Contains("-realModels");
+                int only = Array.IndexOf(args, "-onlyTests") + 1;
                 string output = Path.GetFullPath(Path.Combine(Application.dataPath,
                     realModels ? "../Logs/real-model-nunit-tests.xml" : "../Logs/project-nunit-tests.xml"));
                 Directory.CreateDirectory(Path.GetDirectoryName(output));
@@ -75,7 +77,9 @@ namespace EchoCradle.Editor
                 // a thread, even with zero workers. Execute its real work-item
                 // tree inline instead; no test bodies or results are substituted.
                 WorkItem work = WorkItem.CreateWorkItem(runner.LoadedTest,
-                    realModels ? ExplicitTests(runner.LoadedTest) : TestFilter.Empty);
+                    realModels ? Tests(runner.LoadedTest, test => test.RunState == RunState.Explicit) :
+                    only > 0 ? Tests(runner.LoadedTest, test => test.RunState == RunState.Runnable && test.FullName.Contains(args[only])) :
+                    TestFilter.Empty);
                 work.InitializeContext(context);
                 work.Execute();
                 ITestResult result = work.Result;
@@ -95,12 +99,12 @@ namespace EchoCradle.Editor
         }
 
         /// <summary>NUnit runs an explicit test only when a filter names it.</summary>
-        private static TestFilter ExplicitTests(ITest root)
+        private static TestFilter Tests(ITest root, Func<ITest, bool> wanted)
         {
             var names = new List<string>();
             void Collect(ITest test)
             {
-                if (!test.IsSuite && test.RunState == RunState.Explicit)
+                if (!test.IsSuite && wanted(test))
                     names.Add("<test>" + System.Security.SecurityElement.Escape(test.FullName) + "</test>");
                 foreach (ITest child in test.Tests) Collect(child);
             }

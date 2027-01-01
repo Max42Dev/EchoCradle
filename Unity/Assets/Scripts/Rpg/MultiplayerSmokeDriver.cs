@@ -62,6 +62,9 @@ namespace EchoCradle.Rpg
             string friend = World.PlayersHere().First(p => p.Id != World.PlayerId).Id;
             yield return Until("friend_shown", () => Seen(friend) != null, 900f);
             yield return Shot("friend");
+            _game.ShowFriendsForTest();
+            yield return Shot("panel");
+            _game.ShowFriendsForTest();
             _game.NpcsAreActive = true;
             yield return WalkAndWatch(friend);
             if (!_ok) yield break;
@@ -75,6 +78,8 @@ namespace EchoCradle.Rpg
 
         private IEnumerator Friend(string[] args)
         {
+            _game.ShowFriendsForTest();
+            yield return Shot("menu");
             yield return Until("invited", () => Told("invitation"), 900f);
             if (!_ok) yield break;
             string invitation = Heard("invitation");

@@ -586,6 +586,37 @@ public sealed class OrchestrationTransportTests
         }
     }
 
+    /// <summary>A friend leaves while the storyteller thinks: the host's game cancels and closes in its main thread.</summary>
+    [Test]
+    public async Task Close_WhileAnAnswerIsAwaited_NeverBlocksTheCaller()
+    {
+        for (int round = 0; round < 60; round++)
+            using (var service = new FakeService { StallText = true })
+            using (var gone = new CancellationTokenSource())
+            {
+                OrchestratorClient client = await OrchestratorClient.ConnectAsync(service.Url, "test-token");
+                await client.OpenSessionAsync(new JArray(), (name, arguments) => new JObject());
+                Task<OrchestratorJob> answer = client.TextAsync(new JArray { new JObject { ["role"] = "user", ["content"] = "hi" } },
+                    32, 0.2f, 60000, null, gone.Token);
+                Assert.That(await Task.WhenAny(service.JobPolled.Task, answer, Task.Delay(5000)), Is.SameAs(service.JobPolled.Task));
+                await Task.Delay(round);
+                var closed = new TaskCompletionSource<bool>();
+                var caller = new Thread(() =>
+                {
+                    SynchronizationContext.SetSynchronizationContext(new EchoCradle.Tests.OneThread()); // Like the game's main thread.
+                    gone.Cancel();
+                    if (round % 2 == 0) Thread.Sleep(round / 4);
+                    client.Dispose();
+                    closed.SetResult(true);
+                }) { IsBackground = true };
+                caller.Start();
+                Assert.That(await Task.WhenAny(closed.Task, Task.Delay(4000)), Is.SameAs(closed.Task), "Blocked in round " + round);
+                Assert.That(await Task.WhenAny(answer, Task.Delay(4000)), Is.SameAs(answer), "No end in round " + round);
+                try { Assert.That((await answer).State, Is.EqualTo("cancelled")); }
+                catch (Exception error) when (!(error is AssertionException)) { }
+            }
+    }
+
     [Test]
     public async Task Cancellation_AdmittedJob_IsCancelled()
     {

@@ -35,6 +35,34 @@ namespace EchoCradle.Tests
         internal static CampaignData Campaign(uint seed = 77u) =>
             new CampaignData { Seed = seed, WorldTheme = "Clockwork Marsh Kingdom", WorldStyleLong = "Green hills.", ArtStyle = "Cartoon, soft shapes, bright colours" };
 
+        /// <summary>The waiting once went round forever in the main thread, and the host's game stood still.</summary>
+        [Test]
+        public void AFriendLeaves_WhileTheHostMakesAModel_TheMakingEnds()
+        {
+            var holder = new GameObject("library");
+            try
+            {
+                var library = holder.AddComponent<SceneAssetLibrary>();
+                var generator = new FakeGenerator { Block = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) };
+                library.UseHost(generator, animated: false);
+                library.BindWorld(WorldRepository.NewCopy("npc.1", _tempDir));
+                AppearanceRequest look = SceneAppearance.ForCharacter(
+                    new CharacterRecord { Id = "npc.1", Kind = EntityKind.Npc, Name = "Mira", Role = "Lantern Smith" }, Campaign());
+                OneThread.Run(async () =>
+                {
+                    using (var gone = new CancellationTokenSource())
+                    {
+                        Task making = library.MakeForOthersAsync(new[] { look }, urgent: false, found: entry => { }, token: gone.Token);
+                        await OneThread.Until(() => generator.Seeds.Count == 1, "the model is being made");
+                        gone.Cancel();
+                        await OneThread.Until(() => making.IsCompleted, "the making ended");
+                        Assert.That(making.IsCanceled, Is.True, making.Exception?.ToString());
+                    }
+                });
+            }
+            finally { UnityEngine.Object.DestroyImmediate(holder); }
+        }
+
         // ---------------- keys, seeds, prompts ----------------
 
         [Test]

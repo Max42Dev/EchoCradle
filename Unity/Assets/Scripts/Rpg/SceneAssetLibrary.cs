@@ -169,7 +169,7 @@ namespace EchoCradle.Rpg
                     found(entry);
                 }
                 if (done) break;
-                await Task.WhenAny(making, Task.Delay(250, token));
+                await Task.WhenAny(making, Task.Delay(250)); // Without the token: cancelled, it would go round without a pause and the making could not end.
             }
             GenerationsStarted += preparer.GenerationsStarted;
             BackgroundGenerationsStarted += preparer.GenerationsStarted;

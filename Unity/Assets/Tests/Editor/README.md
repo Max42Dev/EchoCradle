@@ -21,6 +21,8 @@ Tests with real models: add `-realModels` to run only the explicit tests (about 
 results in `Unity/Logs/real-model-nunit-tests.xml`). They start their own orchestrator with
 the game's configuration, so stop a running one first.
 
+Only some tests, while working on them: add `-onlyTests <part of the full name>`.
+
 Results: `Unity/Logs/project-nunit-tests.xml` contains the complete NUnit assembly
 result tree, including failure stacks and explicit skip reasons. The editor exits
 0 only with passing tests, no failures and no inconclusive results; otherwise 1

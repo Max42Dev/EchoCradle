@@ -141,18 +141,30 @@ namespace EchoCradle.Orchestration
             using (var request = new HttpRequestMessage(method, path) { Content = content })
             {
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                Task<HttpResponseMessage> sending = null;
                 try
                 {
-                    return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead,
-                        timeout.Token).ConfigureAwait(false);
+                    sending = _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                    // Unity/Mono can lose a cancellation that comes right after the start and then never returns.
+                    await OrchestratorSession.WaitAsync(sending, timeout.Token).ConfigureAwait(false);
+                    return await sending.ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
+                    _ = DropAsync(sending);
                     token.ThrowIfCancellationRequested();
                     throw new OrchestratorException("TRANSPORT_ERROR");
                 }
                 catch (Exception) { throw new OrchestratorException("TRANSPORT_ERROR"); }
             }
+        }
+
+        /// <summary>Nobody waits for this answer any more; should it still come, its connection is freed.</summary>
+        private static async Task DropAsync(Task<HttpResponseMessage> late)
+        {
+            if (late == null) return;
+            try { (await late.ConfigureAwait(false)).Dispose(); }
+            catch (Exception) { }
         }
 
         internal async Task<JObject> JsonAsync(HttpMethod method, string path, JObject payload,
@@ -759,34 +771,35 @@ namespace EchoCradle.Orchestration
 
         public Task CloseAsync()
         {
+            var closed = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_sync)
             {
-                if (_close == null)
-                {
-                    _lifetime.Cancel();
-                    _session?.Abort();
-                    _close = Task.Run(async () =>
-                    {
-                        using (var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-                        {
-                            string[] jobs;
-                            lock (_sync) { jobs = new string[_jobs.Count]; _jobs.CopyTo(jobs); }
-                            foreach (string id in jobs) await CancelQuietlyAsync(id, cleanup.Token).ConfigureAwait(false);
-                            await CancelBatchesQuietlyAsync(cleanup.Token).ConfigureAwait(false);
-                            // Wait for an in-flight session creation to finish its own cleanup.
-                            try { await _sessionGate.WaitAsync(cleanup.Token).ConfigureAwait(false); }
-                            catch (OperationCanceledException) { _http.Dispose(); return; }
-                            try
-                            {
-                                if (_session != null) await _session.CloseAsync(cleanup.Token).ConfigureAwait(false);
-                            }
-                            finally { _sessionGate.Release(); }
-                        }
-                        _http.Dispose();
-                    });
-                }
-                return _close;
+                if (_close != null) return _close;
+                _close = closed.Task.Unwrap();
             }
+            // Not inside the lock: cancelling runs whatever waits for it, and that needs the lock on other threads.
+            _lifetime.Cancel();
+            _session?.Abort();
+            closed.SetResult(Task.Run(async () =>
+            {
+                using (var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                {
+                    string[] jobs;
+                    lock (_sync) { jobs = new string[_jobs.Count]; _jobs.CopyTo(jobs); }
+                    foreach (string id in jobs) await CancelQuietlyAsync(id, cleanup.Token).ConfigureAwait(false);
+                    await CancelBatchesQuietlyAsync(cleanup.Token).ConfigureAwait(false);
+                    // Wait for an in-flight session creation to finish its own cleanup.
+                    try { await _sessionGate.WaitAsync(cleanup.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { _http.Dispose(); return; }
+                    try
+                    {
+                        if (_session != null) await _session.CloseAsync(cleanup.Token).ConfigureAwait(false);
+                    }
+                    finally { _sessionGate.Release(); }
+                }
+                _http.Dispose();
+            }));
+            return _close;
         }
 
         /// <summary>Nonblocking: revokes callbacks now and schedules bounded remote cleanup.</summary>

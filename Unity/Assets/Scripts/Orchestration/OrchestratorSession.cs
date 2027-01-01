@@ -120,7 +120,8 @@ namespace EchoCradle.Orchestration
             }
         }
 
-        private static async Task WaitAsync(Task task, CancellationToken token)
+        /// <summary>Ends with the token, also when the task itself never notices it.</summary>
+        internal static async Task WaitAsync(Task task, CancellationToken token)
         {
             var cancelled = NewSignal();
             using (token.Register(() => cancelled.TrySetResult(true)))
@@ -133,13 +134,15 @@ namespace EchoCradle.Orchestration
 
         private void Fail(string code, OrchestratorException error = null)
         {
+            CancellationTokenSource turn;
             lock (_sync)
             {
                 if (_error == null) _error = error ?? new OrchestratorException(code);
-                _turnStop?.Cancel();
+                turn = _turnStop;
                 _hello.TrySetResult(true);
                 _end?.TrySetResult(true);
             }
+            turn?.Cancel(); // Never inside a lock: it runs whatever waits for it, and that may need the lock.
             Abort();
         }
 
@@ -439,11 +442,13 @@ namespace EchoCradle.Orchestration
                 catch (Exception) { throw new OrchestratorException("TEXT_FAILED"); }
                 finally
                 {
+                    CancellationTokenSource turn;
                     lock (_sync)
                     {
-                        _turnStop?.Cancel();
+                        turn = _turnStop;
                         _delta = null;
                     }
+                    turn?.Cancel();
                     // A cancelled turn leaves uncertain queued events; invalidate this session rather
                     // than accidentally applying them to a subsequent turn. Create a fresh client/session.
                     if (!succeeded) Abort();

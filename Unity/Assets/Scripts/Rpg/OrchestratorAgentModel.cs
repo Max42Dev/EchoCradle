@@ -48,6 +48,8 @@ namespace EchoCradle.Rpg
                 await line.ResetSessionAsync(tools, tool, token).ConfigureAwait(false);
                 OrchestratorJob job = await line.TextAsync(messages, maxTokens, temperature, GameplayAgentService.LlmDeadlineMs,
                     onDelta, token, _inBackground ? OrchestratorPriority.Background : OrchestratorPriority.Interactive, conversationId: conversationId).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (job.State != "succeeded") throw job.Error ?? new OrchestratorException("TEXT_FAILED");
                 return WorldRepository.SanitizeAssistantProse(job.Text) ?? "";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
