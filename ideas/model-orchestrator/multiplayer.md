@@ -244,7 +244,20 @@ Then start the game twice, with `--orchestrator 127.0.0.1:5010` and `--orchestra
 
 ## What was tested
 
-@@TESTED@@
+On 2027-01-01, everything on one PC:
+
+- **Automatic tests** of the game and of the orchestrator, among them two orchestrators that share work through the
+  encrypted port (wrong code, lost connection, a PC that leaves in the middle, tools that never run twice).
+- **Two real games in one world**, through the encrypted port: both players see each other walk, text arrives, the friend
+  picks up an item and owns it, an NPC answers the friend by name, the friend leaves while the host still makes
+  models for them, and the character stays in the world. The host had the real models.
+- **Two real orchestrators**, the second without a language model: pictures and 3D models of the friend's place were
+  given to it, text was not.
+
+Not tested, because it needs more PCs: the internet, a slow line, more than two real games at once, and how much time
+sharing saves. On one graphics card an NPC's answer took about a minute while 3D models were being made; that says nothing about
+two PCs. Shortly after loading, a game can pause for some seconds while it builds the neighbouring place; the host's game
+does it at the same spot, so it does not come from playing together.
 
 ## Next steps
 
