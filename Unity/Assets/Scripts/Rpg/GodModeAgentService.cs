@@ -160,6 +160,7 @@ namespace EchoCradle.Rpg
                         {
                             if (!string.IsNullOrWhiteSpace(label)) item.Name = label;
                             item.Color = col;
+                            RpgSimulation.PackBag(repo); // With a new name it leaves its pile.
                             string msg = $"[GOD] Updated item '{item.Name}'.";
                             auditLog.Add(msg);
                             repo.BumpSceneVersion();
@@ -193,19 +194,19 @@ namespace EchoCradle.Rpg
                             RestoreAmount = isHeal ? Math.Max(4, power) : 0,
                             RestoreResourceId = isHeal ? ProgressionKernel.GetIntegrityResourceId(repo.Manifest) : "",
                             CheckModifier = isHeal ? 0 : Math.Min(2, Math.Max(1, power)),
-                            OwnerEntityId = toPlayer && player != null ? player.Id : "",
-                            RegionId = toPlayer ? "" : (reg?.Id ?? ""),
+                            Size = ItemMeasures.ParseSize((string)args["size"]),
+                            Weight = ItemMeasures.ParseWeight((string)args["weight"]),
+                            RegionId = reg?.Id ?? "",
                             Position = player != null
                                 ? new Vec3Data(player.Position.X + 1.5f, 0f, player.Position.Z + 1.5f)
                                 : new Vec3Data(0f, 0f, 0f),
                             Color = new ColorRgbData(0.95f, 0.82f, 0.22f)
                         };
                         repo.Items[item.Id] = item;
-                        if (toPlayer && player != null)
-                            player.InventoryItemIds.Add(item.Id);
+                        string where = toPlayer && player != null ? RpgSimulation.Receive(repo, player, item) : "";
 
                         string msg = toPlayer
-                            ? $"[GOD] Granted item '{item.Name}' ({item.Id}) directly to {player?.Name}."
+                            ? $"[GOD] Granted item '{item.Name}' ({item.Id}) directly to {player?.Name}.{where}"
                             : $"[GOD] Spawned item '{item.Name}' ({item.Id}) in {reg?.Name}.";
                         auditLog.Add(msg);
                         repo.RecordEvent("god.spawn_item", msg, "god", item.Id);
@@ -297,6 +298,7 @@ namespace EchoCradle.Rpg
                         CharacterRecord ch = FindCharacterFuzzy(repo, target);
                         if (ch != null && ch.Kind != EntityKind.Player)
                         {
+                            RpgSimulation.LeaveBelongings(repo, ch);
                             repo.KeepRemoved("character", ch);
                             repo.Characters.Remove(ch.Id);
                             string msg = $"[GOD] Removed character '{ch.Name}' ({ch.Id}).";
@@ -537,7 +539,9 @@ namespace EchoCradle.Rpg
                     ["description"] = "Manifested directly by God Mode to resolve progression.",
                     ["give_to_player"] = true,
                     ["tag"] = "key",
-                    ["bonus_or_heal"] = 2
+                    ["bonus_or_heal"] = 2,
+                    ["size"] = "tiny",
+                    ["weight"] = "very_light"
                 }, auditLog);
             }
             if (lower.Contains("resolve") || lower.Contains("complete") || lower.Contains("quest") || lower.Contains("situation"))

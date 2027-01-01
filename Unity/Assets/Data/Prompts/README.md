@@ -22,6 +22,10 @@ change or restart is needed.
 | `image/menu_look` | Qwen4 says what a menu frame of this world is made of (`self.appearance` of the next two) |
 | `image/menu_panel`, `image/menu_button` | The frames of the menus, once per world. The drawn shape they start from is in `orchestrator/visual_workers/menu_frames.py` |
 
+The words for the `size` and `weight` of a new item in `world/region.schema` and `god/command.tools` must be the
+ones in `Scripts/Rpg/RpgModels.cs` (`ItemSize`, `ItemWeight`); a test checks it. `Scripts/Rpg/ItemMeasures.cs`
+turns them into bag squares and kilos.
+
 The service's own texts are in `orchestrator/orchestrator/prompts/`.
 
 ## How a file works

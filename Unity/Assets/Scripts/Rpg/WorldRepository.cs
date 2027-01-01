@@ -571,6 +571,12 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <summary>
+        /// How far the floor or bridge the player stands on is above the land; 0 on the land. The game keeps it
+        /// up to date, so that rules on any thread know where to put something down. Not saved.
+        /// </summary>
+        public float PlayerFloor { get; set; }
+
         /// <summary>The computed ground of a place. The first call takes about 0.2 s: make it on a worker thread.</summary>
         public PlaceGround GroundOf(RegionRecord region)
         {

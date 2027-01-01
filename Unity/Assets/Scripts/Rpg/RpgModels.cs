@@ -277,6 +277,43 @@ namespace EchoCradle.Rpg
         public Newtonsoft.Json.Linq.JObject Record { get; set; }
     }
 
+    /// <summary>How big an item is and its form; <see cref="ItemMeasures"/> says what that means in the bag.</summary>
+    [JsonConverter(typeof(StringEnumConverter))]
+    public enum ItemSize
+    {
+        /// <summary>Nobody said it (older save, bad answer): a sensible size is used.</summary>
+        Unknown,
+        Tiny,
+        Small,
+        Medium,
+        Large,
+        Huge,
+        /// <summary>Thin, about as long as a forearm.</summary>
+        Rod,
+        /// <summary>Thin, as long as a leg or longer.</summary>
+        Pole
+    }
+
+    [JsonConverter(typeof(StringEnumConverter))]
+    public enum ItemWeight
+    {
+        /// <summary>Nobody said it (older save, bad answer): a sensible weight is used.</summary>
+        Unknown,
+        VeryLight,
+        Light,
+        Normal,
+        Heavy,
+        VeryHeavy
+    }
+
+    /// <summary>Where an item lies in the player's bag: its upper left square, and whether it is turned on its side.</summary>
+    public sealed class BagSpot
+    {
+        public int X { get; set; }
+        public int Y { get; set; }
+        public bool Turned { get; set; }
+    }
+
     public sealed class ItemRecord
     {
         public int SchemaVersion { get; set; } = 1;
@@ -292,6 +329,10 @@ namespace EchoCradle.Rpg
         public string RegionId { get; set; } = "";
         public Vec3Data Position { get; set; } = new Vec3Data();
         public ColorRgbData Color { get; set; } = new ColorRgbData(0.85f, 0.72f, 0.25f);
+        public ItemSize Size { get; set; }
+        public ItemWeight Weight { get; set; }
+        /// <summary>Set while the player carries it. Items on the same spot are one pile.</summary>
+        public BagSpot Bag { get; set; }
     }
 
     public sealed class PropRecord

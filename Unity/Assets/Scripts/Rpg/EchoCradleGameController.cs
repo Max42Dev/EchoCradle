@@ -11,6 +11,7 @@ using EchoCradle.Orchestration;
 using EchoCradle.Prompts;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
+using Screen = UnityEngine.Device.Screen; // The same, and BagPreview can set its size.
 
 namespace EchoCradle.Rpg
 {
@@ -447,6 +448,7 @@ namespace EchoCradle.Rpg
             _clock.Tick(_repo, Time.deltaTime);
             UpdatePlacesStatus();
             UpdateSky();
+            UpdateBag();
 
             if (_repo.SceneVersion != _renderedSceneVersion || _repo.Campaign.CurrentRegionId != _renderedRegionId)
                 RequestSceneRefresh();
@@ -575,7 +577,7 @@ namespace EchoCradle.Rpg
             // Alt+Tab and Alt+Esc switch windows; they must not change mouse look as well.
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
             bool panelOpen = _activeTab != HudTab.None;
-            if (Input.GetKeyDown(KeyCode.Escape) && !altHeld && !_keyLeftField)
+            if (Input.GetKeyDown(KeyCode.Escape) && !altHeld && !_keyLeftField && !CancelBagDrag())
             {
                 MouseLookMode.EscapeAction action = _mouseLook.Escape(typing, panelOpen);
                 if (action == MouseLookMode.EscapeAction.LeaveTextField) _clearFocusRequested = true;
@@ -635,7 +637,7 @@ namespace EchoCradle.Rpg
             }
 
             if (WalkOverride != null) running = true;
-            if (WalkOverride != null || Mathf.Abs(h) > 0.01f || Mathf.Abs(v) > 0.01f)
+            if ((WalkOverride != null || Mathf.Abs(h) > 0.01f || Mathf.Abs(v) > 0.01f) && MayWalk(ref running))
             {
                 moveDir = WalkOverride != null ? new Vector3(WalkOverride.Value.x, 0f, WalkOverride.Value.y)
                     : (_camera.FlatRotation * new Vector3(h, 0f, v)).normalized;
@@ -714,6 +716,16 @@ namespace EchoCradle.Rpg
         /// <summary>Mouse-click selection path; also used by automated play-tests.</summary>
         public WorldObjectView TrySelectAtScreenPoint(Vector3 screenPoint)
         {
+            WorldObjectView view = ViewAt(screenPoint);
+            if (view == null) return null;
+            _selectedTarget = view;
+            PlaySfx(_sfxInteract);
+            return view;
+        }
+
+        /// <summary>Who or what is under a point of the screen, if nothing solid is in front of it.</summary>
+        private WorldObjectView ViewAt(Vector3 screenPoint)
+        {
             if (_mainCamera == null || _phase != GamePhase.Exploring) return null;
             Ray ray = _mainCamera.ScreenPointToRay(screenPoint);
             // The player stands under the crosshair in mouse look: look past it. The nearest entity
@@ -735,10 +747,7 @@ namespace EchoCradle.Rpg
                 nearest = hit.distance;
                 view = candidate;
             }
-            if (view == null || nearest > blocked) return null;
-            _selectedTarget = view;
-            PlaySfx(_sfxInteract);
-            return view;
+            return nearest > blocked ? null : view;
         }
 
         private static bool WouldCollideWithSolidProp(RegionRecord reg, Vector3 pos, float radius)
@@ -939,6 +948,7 @@ namespace EchoCradle.Rpg
             _camera.SetYaw(_playerYaw);
             _jumpOffset = 0f;
             _jumpVelocity = 0f;
+            await PackBagAsync(repo);
             if (!await PrepareAndShowCurrentRegionAsync(title + (current != null ? ": " + current.Name : "")))
             {
                 if (_repo == repo) ReturnToMainMenu("[3D] World not shown: its 3D models are not ready. Load the save to try again.");
@@ -1766,7 +1776,7 @@ namespace EchoCradle.Rpg
                 reg.Unvisited = false; // Shown: discovered.
                 // The models of the places around stay loaded: the player sees them and may walk there.
                 _sceneAssets.RetainOnly(_repo.Regions.Values.Where(r => r != reg && Math.Abs(r.PlaceX - reg.PlaceX) <= 1 &&
-                    Math.Abs(r.PlaceY - reg.PlaceY) <= 1).Select(r => RegionAppearancePlan.Build(_repo, r.Id)).Append(plan).ToArray());
+                    Math.Abs(r.PlaceY - reg.PlaceY) <= 1).Select(r => RegionAppearancePlan.Build(_repo, r.Id)).Append(plan).Append(RegionAppearancePlan.Carried(_repo)).ToArray());
 
                 published = true;
                 return true;
@@ -1793,7 +1803,7 @@ namespace EchoCradle.Rpg
 
             foreach (ItemRecord item in _repo.Items.Values)
                 if (string.IsNullOrEmpty(item.OwnerEntityId) && string.Equals(item.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase))
-                    visit(item.Id, WorldObjectKind.Item, item.Name, item.Description, item.Position, Vector3.one * 0.75f, FaceCamera, false, null);
+                    visit(item.Id, WorldObjectKind.Item, item.Name, item.Description, item.Position, Vector3.one * ItemMeasures.Metres(item), FaceCamera, false, null);
 
             foreach (CharacterRecord ch in _repo.Characters.Values)
             {
@@ -2378,12 +2388,16 @@ namespace EchoCradle.Rpg
                 float freeW = Screen.width - 352f - (_activeTab == HudTab.None ? 0f : 436f);
                 float busyW = Mathf.Clamp(freeW, 80f, 380f);
                 float busyH = TextHeight(busyText, _bannerStyle, busyW, 34f);
-                DrawBox(new Rect(344f + (freeW - busyW) * 0.5f, bottom - busyH, busyW, busyH), busyText, _bannerStyle);
+                _busyArea = new Rect(344f + (freeW - busyW) * 0.5f, bottom - busyH, busyW, busyH);
+                DrawBox(_busyArea, busyText, _bannerStyle);
             }
             DrawBorderMessage();
+            DrawBurdenNote();
 
-            // Right-side drawer for Character Sheet, Inventory, Journal, or God Mode
-            if (_activeTab != HudTab.None)
+            // Right-side drawer for Character Sheet, Journal, or God Mode; the bag draws itself.
+            if (_activeTab == HudTab.Inventory)
+                DrawBag(new Rect(Screen.width - 438f, _hudTop, 430f, bottom - _hudTop));
+            else if (_activeTab != HudTab.None)
                 DrawSideDrawer(new Rect(Screen.width - 438f, _hudTop, 430f, bottom - _hudTop));
         }
 
@@ -2510,37 +2524,6 @@ namespace EchoCradle.Rpg
                         }
                     }
                     y += rowH + 2f;
-                }
-                return y + 8f;
-            }
-            if (_activeTab == HudTab.Inventory)
-            {
-                GUI.Label(new Rect(rect.x + 12f, rect.y + 8f, rect.width - 24f, 28f), "Inventory & Gear", _buttonStyle);
-                float y = rect.y + 42f;
-                if (player.InventoryItemIds.Count == 0)
-                {
-                    GUI.Label(new Rect(rect.x + 16f, y, rect.width - 32f, 40f), "Inventory is empty. Pick up yellow ITEM boxes in the world!", _feedStyle);
-                    return y + 48f;
-                }
-                for (int i = 0; i < player.InventoryItemIds.Count; i++)
-                {
-                    string itemId = player.InventoryItemIds[i];
-                    if (!_repo.Items.TryGetValue(itemId, out ItemRecord item)) continue;
-                    float textW = rect.width - 125f;
-                    float nameH = TextHeight(item.Name, _titleStyle, textW, 22f);
-                    float boxH = Mathf.Max(58f, nameH + TextHeight(item.Description, _feedStyle, textW) + 12f);
-                    DrawCard(new Rect(rect.x + 10f, y, rect.width - 20f, boxH));
-                    float textY = DrawText(rect.x + 16f, y + 4f, textW, item.Name, _titleStyle, 22f);
-                    DrawText(rect.x + 16f, textY + 2f, textW, item.Description, _feedStyle);
-                    if (DrawButton(new Rect(rect.x + rect.width - 100f, y + 12f, 84f, 32f), "Use"))
-                    {
-                        SimulationResult res = RpgSimulation.UseConsumableOrItem(_repo, player.Id, item.Id);
-                        AppendFeed(res.Message);
-                        _narratorBanner = res.Message;
-                        _repo.SaveToDisk();
-                        break;
-                    }
-                    y += boxH + 6f;
                 }
                 return y + 8f;
             }

@@ -134,7 +134,9 @@
           "description",
           "give_to_player",
           "tag",
-          "bonus_or_heal"
+          "bonus_or_heal",
+          "size",
+          "weight"
         ],
         "properties": {
           "name": {
@@ -164,6 +166,30 @@
             "description": "Check bonus (1..2) or heal amount (1..20)",
             "minimum": 0,
             "maximum": 20
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "tiny",
+              "small",
+              "medium",
+              "large",
+              "huge",
+              "rod",
+              "pole"
+            ],
+            "description": "How big it is. tiny: fits in a closed fist. small: about as big as a hand. medium: about as big as a head. large: about as big as a chest. huge: one needs both arms to hold it. rod: thin and about as long as a forearm. pole: thin and as long as a leg or longer"
+          },
+          "weight": {
+            "type": "string",
+            "enum": [
+              "very_light",
+              "light",
+              "normal",
+              "heavy",
+              "very_heavy"
+            ],
+            "description": "How heavy it is. very_light: one hardly feels it. light: like a full cup. normal: one hand holds it easily. heavy: the arm gets tired soon. very_heavy: one can only just lift it with both hands"
           }
         }
       }

@@ -18,9 +18,14 @@ namespace EchoCradle.Rpg
         private bool _stopped;
 
         /// <summary>Stands on the ground, or walked over an edge a moment ago.</summary>
-        private bool CanJump => !PlayerAirborne || !_jumped && Time.time - _leftGroundAt < JumpGraceSeconds;
+        private bool CanJump => _burden != Burden.NoMoving &&
+            (!PlayerAirborne || !_jumped && Time.time - _leftGroundAt < JumpGraceSeconds);
 
-        private void AskForJump() => _jumpWantedAt = Time.time;
+        private void AskForJump()
+        {
+            if (_burden == Burden.NoMoving) SayTooHeavy();
+            else _jumpWantedAt = Time.time;
+        }
 
         private void TryWantedJump()
         {

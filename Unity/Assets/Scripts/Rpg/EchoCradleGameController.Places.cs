@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EchoCradle.Orchestration;
 using UnityEngine;
+using Screen = UnityEngine.Device.Screen; // The same, and BagPreview can set its size.
 
 namespace EchoCradle.Rpg
 {
@@ -254,6 +255,7 @@ namespace EchoCradle.Rpg
         /// <summary>Leaving the world: no work, no land.</summary>
         private void ClosePlaces()
         {
+            CloseBag();
             _placesCts?.Cancel();
             _placesCts = null;
             foreach ((int, int) key in _places.Keys.ToList()) Forget(key);
@@ -307,6 +309,7 @@ namespace EchoCradle.Rpg
             if (here == null || here.Map == null || _playerObject == null) return false;
             var order = PlaceOrder.Around(here.PlaceX, here.PlaceY, _playerObject.transform.position);
 
+            if (await BagModelStepAsync(true, token)) return true; // Stored models only have to be loaded.
             // 1. Land that is already written appears at once.
             foreach ((int x, int y) in order)
             {
@@ -354,6 +357,7 @@ namespace EchoCradle.Rpg
                 RequestSceneRefresh();
                 return true;
             }
+            if (wantedOpen && await BagModelStepAsync(false, token)) return true;
             RegionRecord next = null;
             foreach ((int x, int y) in squares)
             {
@@ -566,9 +570,14 @@ namespace EchoCradle.Rpg
             float height = ground.HeightAt(at.x, at.z);
             float water = ground.WaterAt(at.x, at.z);
             if (water > height + 1.2f) height = water - 1.2f; // Swimming.
+            float floor = 0f;
             if (Physics.Raycast(new Vector3(at.x, _groundY + _jumpOffset + 0.75f, at.z), Vector3.down, out RaycastHit hit, 60f,
                     1 << StructureLayer, QueryTriggerInteraction.Ignore) && hit.point.y > height)
+            {
                 height = hit.point.y;
+                floor = height - ground.HeightAt(at.x, at.z);
+            }
+            _repo.PlayerFloor = floor;
             float drop = _groundY - height;
             if (_jumpOffset > 0f || drop > 0.6f) _jumpOffset = Mathf.Max(0f, _jumpOffset + drop);
             _groundY = height;

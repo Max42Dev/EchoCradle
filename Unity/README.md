@@ -46,6 +46,14 @@ Alt frees it for as long as it is held, and a click then selects what is under
 the cursor. Esc in a text field only leaves the field; with a panel open it
 closes the panel and returns to mouse look.
 
+The bag (F2) has 10 x 6 squares and a weight limit of 30 kg (`ItemBag`; sizes and
+weights in `ItemMeasures`). Drag an item to move it, onto a person near by to give
+it, or out into the world to put it down; R turns it while dragging, Shift takes one
+of a pile, a right click uses it. Above 30 kg the player cannot run, above 33 kg not
+walk or jump. The pictures are photos the game takes of the items' own 3D models
+(`ItemPictures`). `EchoCradle.Editor.BagPreview.Run` draws the bag over a saved world
+without AI models.
+
 ## Local prerequisites
 
 - Activate a Unity Editor license in Unity Hub.

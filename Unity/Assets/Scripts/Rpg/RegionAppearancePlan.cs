@@ -64,6 +64,24 @@ namespace EchoCradle.Rpg
             return plan;
         }
 
+        /// <summary>What the player carries. The place does not wait for these models; the bag shows a placeholder.</summary>
+        public static RegionAppearancePlan Carried(WorldRepository repo)
+        {
+            var plan = new RegionAppearancePlan("");
+            lock (repo.SyncRoot)
+                if (repo.Player != null)
+                    foreach (ItemRecord item in RpgSimulation.Carried(repo, repo.Player)) plan.Add(item.Id, SceneAppearance.ForItem(item, repo.Campaign));
+            return plan;
+        }
+
+        /// <summary>One thing alone.</summary>
+        public static RegionAppearancePlan Of(string entityId, AppearanceRequest request)
+        {
+            var plan = new RegionAppearancePlan("");
+            plan.Add(entityId, request);
+            return plan;
+        }
+
         /// <summary>A thing of the map (plant, rock, well): the same name is the same model, in every place.</summary>
         public static string ThingId(string name) => "thing:" + (name ?? "").Trim().ToLowerInvariant();
 

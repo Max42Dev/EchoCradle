@@ -324,6 +324,9 @@ namespace EchoCradle.Tests
                 Assert.That(world.CurrentRegion.Name, Is.EqualTo("Cindervault Bastion"));
                 Assert.That(world.CurrentRegion.Props.Select(p => p.Label), Is.EquivalentTo(new[] { "Runed Dragon Brazier", "Brass Pressure Loom" }));
                 Assert.That(world.Items.Values.Select(i => i.Name), Is.EquivalentTo(new[] { "Drakebone Hook", "Emberleaf Draught" }));
+                ItemRecord hook = world.Items.Values.Single(i => i.Name == "Drakebone Hook"), draught = world.Items.Values.Single(i => i.Name == "Emberleaf Draught");
+                Assert.That((hook.Size, hook.Weight), Is.EqualTo((ItemSize.Rod, ItemWeight.Heavy)));
+                Assert.That((draught.Size, draught.Weight), Is.EqualTo((ItemSize.Unknown, ItemWeight.Light)), "an unknown size word is not taken");
                 Assert.That(world.Characters.Values.Where(c => c.Kind == EntityKind.Npc).Select(c => c.Name),
                     Is.EquivalentTo(new[] { "Bram Ironbellow", "Sylva Ashweaver" }));
                 Assert.That(world.Characters.Values.Single(c => c.Kind == EntityKind.Monster).Name, Is.EqualTo("Ashen Wyvern"));
@@ -669,13 +672,17 @@ namespace EchoCradle.Tests
                         {
                             ["name"] = "Drakebone Hook",
                             ["description"] = "Heat-proofed drakebone tool granting leverage on forge and cliff work.",
-                            ["consumable_heal"] = false
+                            ["consumable_heal"] = false,
+                            ["size"] = "rod",
+                            ["weight"] = "heavy"
                         },
                         new JObject
                         {
                             ["name"] = "Emberleaf Draught",
                             ["description"] = "Warm herbal infusion brewed over furnace coals to restore strength.",
-                            ["consumable_heal"] = true
+                            ["consumable_heal"] = true,
+                            ["size"] = "enormous",
+                            ["weight"] = "light"
                         }
                     },
                     ["situation"] = new JObject

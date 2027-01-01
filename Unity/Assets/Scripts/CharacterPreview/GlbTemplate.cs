@@ -105,6 +105,18 @@ namespace EchoCradle.CharacterPreview
             }
         }
 
+        /// <summary>The meshes of a static model with their materials and their place in the model.</summary>
+        public System.Collections.Generic.List<(Mesh Mesh, Material[] Materials, Matrix4x4 Place)> Parts()
+        {
+            if (_root == null) throw new ObjectDisposedException(nameof(GlbTemplate));
+            var parts = new System.Collections.Generic.List<(Mesh, Material[], Matrix4x4)>();
+            Matrix4x4 toRoot = _root.transform.worldToLocalMatrix;
+            foreach (MeshFilter filter in _root.GetComponentsInChildren<MeshFilter>(true))
+                if (filter.sharedMesh != null && filter.TryGetComponent(out MeshRenderer renderer))
+                    parts.Add((filter.sharedMesh, renderer.sharedMaterials, toRoot * filter.transform.localToWorldMatrix));
+            return parts;
+        }
+
         public GameObject Spawn(Transform parent)
         {
             if (_root == null) throw new ObjectDisposedException(nameof(GlbTemplate));
