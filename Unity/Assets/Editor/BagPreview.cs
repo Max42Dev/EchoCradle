@@ -82,8 +82,8 @@ namespace EchoCradle.Editor
                 }
             }
             RpgSimulation.PackBag(repo);
-            foreach (ItemRecord item in RpgSimulation.Carried(repo, repo.Player))
-                await library.PrepareRegionAsync(RegionAppearancePlan.Of(item.Id, SceneAppearance.ForItem(item, repo.Campaign)), default);
+            foreach (ItemRecord item in RpgSimulation.Carried(repo, repo.Player)) // One by one: some may have no stored model.
+                await library.PrepareRegionAsync(RegionAppearancePlan.Of(new[] { (item.Id, SceneAppearance.ForItem(item, repo.Campaign)) }), default);
 
             CharacterRecord friend = repo.Characters.Values.First(c => c.Kind == EntityKind.Npc && c.RegionId == repo.CurrentRegion.Id);
             PlaceGround ground = repo.GroundOf(repo.CurrentRegion);
@@ -136,12 +136,70 @@ namespace EchoCradle.Editor
                 Shoot(camera, name);
             }
             Call(_game, "CancelBagDrag");
+            _game.BagPointer = null;
+            TryTheMouse(repo);
             _game.OpenTab(HudTab.None);
             Call(_game, "UpdateBag");
             Shoot(camera, "3-closed");
             camera.targetTexture = null;
             Call(_game, "CloseBag");
             sky.Dispose();
+        }
+
+        /// <summary>Real mouse and key events, without a mouse: move and turn, take one of a pile, a click, the other button.</summary>
+        private static void TryTheMouse(WorldRepository repo)
+        {
+            var bag = repo.Player.InventoryItemIds.Select(id => repo.Items[id]).ToList();
+            foreach (ItemRecord old in bag.ToList()) RpgSimulation.DropItems(repo, repo.Player.Id, new[] { old.Id }, new Vec3Data(0f, 0f, 0f));
+            ItemRecord New(string id, ItemSize size, int heal)
+            {
+                var item = new ItemRecord { Id = id, Name = id.Split('.')[0], Description = "For the mouse.", Size = size, Consumable = heal > 0, RestoreAmount = heal };
+                repo.Items[id] = item;
+                RpgSimulation.Receive(repo, repo.Player, item);
+                return item;
+            }
+            ItemRecord rod = New("rod.1", ItemSize.Rod, 0), one = New("berry.1", ItemSize.Tiny, 1), two = New("berry.2", ItemSize.Tiny, 1);
+            repo.BumpSceneVersion();
+            Call(_game, "UpdateBag");
+            void At(EventType type, float x, float y, int button = 0, bool shift = false, KeyCode key = KeyCode.None)
+            {
+                Vector3 point = _game.BagSquare(x, y);
+                Gui(EventType.Layout, null);
+                var happens = new Event { type = type, button = button, shift = shift, keyCode = key, mousePosition = new Vector2(point.x, _target.height - point.y) };
+                Gui(type, null, happens);
+                Call(_game, "RefreshBag");
+            }
+            string Spot(ItemRecord item) => item.Bag == null ? "gone" : item.Bag.X + "," + item.Bag.Y + (item.Bag.Turned ? " turned" : "");
+            void Expect(string what, string got, string wanted) => Debug.Log($"[bag] mouse, {what}: {got} " + (got == wanted ? "ok" : "WRONG, wanted " + wanted));
+
+            Expect("at first", Spot(rod) + " / " + Spot(one) + " / " + Spot(two), "0,0 / 3,0 / 3,0");
+            At(EventType.MouseDown, 1.5f, 0.5f);
+            At(EventType.MouseUp, 1.5f, 0.5f);
+            Expect("a click moves nothing", Spot(rod), "0,0");
+            At(EventType.MouseDown, 1.5f, 0.5f);
+            At(EventType.MouseDrag, 4f, 3f);
+            At(EventType.KeyDown, 4f, 3f, key: KeyCode.R);
+            At(EventType.MouseUp, 6.5f, 3.5f);
+            Expect("drag and R", Spot(rod), "6,2 turned");
+            At(EventType.MouseDown, 3.5f, 0.5f, shift: true);
+            At(EventType.MouseDrag, 2f, 2f);
+            At(EventType.MouseUp, 0.5f, 5.5f);
+            Expect("Shift takes one", Spot(one) + " / " + Spot(two), "3,0 / 0,5");
+            At(EventType.MouseDown, 0.5f, 5.5f);
+            At(EventType.MouseDrag, 4f, 4f);
+            At(EventType.MouseUp, 6.5f, 3.5f);
+            Expect("onto something else", Spot(two), "0,5");
+            At(EventType.MouseDown, 0.5f, 5.5f);
+            At(EventType.MouseDrag, 4f, 4f);
+            At(EventType.MouseUp, 5f, 7f); // The panel below the squares.
+            Expect("onto the panel", Spot(two) + " " + (two.OwnerEntityId == repo.Player.Id), "0,5 True");
+            At(EventType.MouseDown, 0.5f, 5.5f);
+            At(EventType.MouseDrag, 2f, 2f);
+            At(EventType.MouseUp, 3.5f, 0.5f);
+            Expect("back onto its pile", Spot(two), "3,0");
+            At(EventType.MouseDown, 3.5f, 0.5f, 1);
+            At(EventType.MouseUp, 3.5f, 0.5f, 1);
+            Expect("right click uses one", repo.Player.InventoryItemIds.Count.ToString(), "2");
         }
 
         /// <summary>Sets the size of UnityEngine.Device.Screen, which the HUD uses; without a window they are always 640 x 480.</summary>
@@ -182,13 +240,14 @@ namespace EchoCradle.Editor
         }
 
         /// <summary>Runs the HUD once outside a window. Unity offers this only to itself, hence the reflection.</summary>
-        private static void Gui(EventType type, RenderTexture target)
+        private static void Gui(EventType type, RenderTexture target, Event happens = null)
         {
             Event before = Event.current;
+            Vector2 pointer = happens?.mousePosition ?? new Vector2(-100f, -100f);
             RenderTexture.active = target;
             GL.PushMatrix();
             GL.LoadPixelMatrix(0, _target.width, _target.height, 0);
-            Event.current = new Event { type = type, mousePosition = new Vector2(-100f, -100f) };
+            Event.current = happens ?? new Event { type = type, mousePosition = new Vector2(-100f, -100f) };
             Type clip = typeof(GUIUtility).Assembly.GetType("UnityEngine.GUIClip");
             Assembly imgui = typeof(GUIUtility).Assembly;
             _state ??= Activator.CreateInstance(imgui.GetType("UnityEngine.ObjectGUIState"), true);
@@ -198,7 +257,16 @@ namespace EchoCradle.Editor
             {
                 clip.GetMethods(Hidden).First(m => m.Name == "Internal_Push" || m.Name == "Push").Invoke(null,
                     new object[] { new Rect(0f, 0f, _target.width, _target.height), Vector2.zero, Vector2.zero, true });
-                try { Call(_game, "OnGUI"); }
+                try
+                {
+                    if (happens == null) Call(_game, "OnGUI");
+                    else
+                    {
+                        // Without a window Unity ignores the mouse, so the bag is told directly.
+                        Event.current.mousePosition = pointer;
+                        Call(_game, "HandleBagMouse", Get("_bagGrid"), 77, type);
+                    }
+                }
                 finally { clip.GetMethods(Hidden).First(m => m.Name == "Internal_Pop" || m.Name == "Pop").Invoke(null, null); }
             }
             finally

@@ -67,14 +67,24 @@ Shader "Hidden/EchoCradle/ItemPhoto"
         Pass
         {
             // Smoothed edges are mixed with the empty ground; the menu wants the pure colour and how much of it.
+            // A soft light line around the thing keeps thin and dark things visible in the dark bag.
             Cull Off ZWrite Off ZTest Always
             HLSLPROGRAM
             #pragma vertex vert_img
             #pragma fragment Frag
+            float4 _MainTex_TexelSize;
             float4 Frag(v2f_img i) : SV_Target
             {
                 float4 c = tex2D(_MainTex, i.uv);
-                return float4(c.rgb / max(c.a, 0.004), c.a);
+                float near = 0;
+                for (int k = 0; k < 12; k++)
+                {
+                    float2 way;
+                    sincos(k * 0.5236, way.x, way.y);
+                    near = max(near, max(tex2D(_MainTex, i.uv + way * _MainTex_TexelSize.xy * 1.5).a, 0.6 * tex2D(_MainTex, i.uv + way * _MainTex_TexelSize.xy * 3).a));
+                }
+                float halo = near * 0.6 * (1 - c.a), a = c.a + halo;
+                return float4((c.rgb + float3(0.60, 0.56, 0.46) * halo) / max(a, 0.004), a);
             }
             ENDHLSL
         }

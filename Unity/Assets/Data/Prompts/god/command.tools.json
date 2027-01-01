@@ -147,9 +147,9 @@
           },
           "description": {
             "type": "string",
-            "description": "Item description",
+            "description": "First sentence: only the shape, material and colour of the item itself, as in a picture of it alone, for example: A wide flat metal blade on a short wooden handle. Name no other things and no place. Second sentence: what one uses it for",
             "minLength": 3,
-            "maxLength": 140
+            "maxLength": 220
           },
           "give_to_player": {
             "type": "boolean",
@@ -178,7 +178,7 @@
               "rod",
               "pole"
             ],
-            "description": "How big it is. tiny: fits in a closed fist. small: about as big as a hand. medium: about as big as a head. large: about as big as a chest. huge: one needs both arms to hold it. rod: thin and about as long as a forearm. pole: thin and as long as a leg or longer"
+            "description": "How big it is. tiny: fits in one hand, like a ring or an apple. small: about as long as a hand, like a bottle or a dagger. medium: about as big as a head. large: about as big as a chest. huge: one needs both arms to hold it. rod: thin and about as long as a forearm. pole: thin and as long as a leg or longer"
           },
           "weight": {
             "type": "string",

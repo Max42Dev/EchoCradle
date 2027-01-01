@@ -101,8 +101,8 @@ namespace EchoCradle.Rpg
         {
             // First the longest side upright and the thinnest towards the camera...
             Quaternion stand = Quaternion.identity;
-            if (size.x > size.y * 1.15f && size.x >= size.z) stand = Quaternion.Euler(0f, 0f, 90f);
-            else if (size.z > size.y * 1.15f && size.z > size.x) stand = Quaternion.Euler(-90f, 0f, 0f);
+            if (size.x > size.y * 1.15f && size.x >= size.z) stand = Quaternion.Euler(0f, 0f, -90f); // Its upper side looks at us, not its bottom.
+            else if (size.z > size.y * 1.15f && size.z > size.x) stand = Quaternion.Euler(90f, 0f, 0f);
             float longest = Mathf.Max(size.x, Mathf.Max(size.y, size.z));
             float second = size.x + size.y + size.z - longest - Mathf.Min(size.x, Mathf.Min(size.y, size.z));
             bool thin = longest > second * 2f;

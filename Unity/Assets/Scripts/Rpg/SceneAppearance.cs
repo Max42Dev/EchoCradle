@@ -58,10 +58,11 @@ namespace EchoCradle.Rpg
             return BuildObject(prop.Label, prop.Description, campaign);
         }
 
+        /// <summary>A small thing to carry. Without the world's style: "lush green hills" turned a shovel into a village.</summary>
         public static AppearanceRequest ForItem(ItemRecord item, CampaignData campaign)
         {
             if (item == null) throw new ArgumentNullException(nameof(item));
-            return BuildObject(item.Name, item.Description, campaign);
+            return ForThing(item.Name, FirstClause(item.Description), campaign);
         }
 
         /// <summary>

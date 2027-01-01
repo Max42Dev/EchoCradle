@@ -276,6 +276,7 @@ namespace EchoCradle.Rpg
             if (_placesCts != null || _placesSuspended) return;
             _placesCts = CancellationTokenSource.CreateLinkedTokenSource(_appCts.Token);
             _placesTask = PlacesWorkAsync(_repo, _placesCts.Token);
+            _ = BagWorkAsync(_placesCts.Token);
         }
 
         /// <summary>Automated play-tests: nothing happens in the background.</summary>
@@ -309,7 +310,6 @@ namespace EchoCradle.Rpg
             if (here == null || here.Map == null || _playerObject == null) return false;
             var order = PlaceOrder.Around(here.PlaceX, here.PlaceY, _playerObject.transform.position);
 
-            if (await BagModelStepAsync(true, token)) return true; // Stored models only have to be loaded.
             // 1. Land that is already written appears at once.
             foreach ((int x, int y) in order)
             {
@@ -357,7 +357,6 @@ namespace EchoCradle.Rpg
                 RequestSceneRefresh();
                 return true;
             }
-            if (wantedOpen && await BagModelStepAsync(false, token)) return true;
             RegionRecord next = null;
             foreach ((int x, int y) in squares)
             {
@@ -389,7 +388,7 @@ namespace EchoCradle.Rpg
 
         private async Task<PreparationResult> PrepareModelsAsync(RegionRecord region, CancellationToken token)
         {
-            while (_sceneAssets.IsPreparingBackground) await Awaitable.NextFrameAsync(token);
+            while (_sceneAssets.IsPreparingBackground || _bagIsWaiting) await Awaitable.NextFrameAsync(token);
             using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 _modelsCts = stop;
@@ -431,6 +430,7 @@ namespace EchoCradle.Rpg
             _lastPush = now;
             if (_wantedPlace == (x, y) || now - _pushedSince < 1f) return;
             _wantedPlace = (x, y);
+            _bagCts?.Cancel();
             if (_modelsCts == null) return;
             if (_placesWorkAt == (x, y)) _ = RaiseModelsAsync(_placesCts.Token);
             else _modelsCts.Cancel(); // What is finished stays stored.

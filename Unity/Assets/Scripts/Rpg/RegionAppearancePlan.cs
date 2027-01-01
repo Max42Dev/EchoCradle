@@ -74,11 +74,11 @@ namespace EchoCradle.Rpg
             return plan;
         }
 
-        /// <summary>One thing alone.</summary>
-        public static RegionAppearancePlan Of(string entityId, AppearanceRequest request)
+        /// <summary>Just these things.</summary>
+        public static RegionAppearancePlan Of(IEnumerable<(string entityId, AppearanceRequest request)> things)
         {
             var plan = new RegionAppearancePlan("");
-            plan.Add(entityId, request);
+            foreach ((string entityId, AppearanceRequest request) in things) plan.Add(entityId, request);
             return plan;
         }
 
