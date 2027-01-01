@@ -78,6 +78,7 @@ class Modality(str, Enum):
     TEXT = "text"
     TTS = "tts"
     STT = "stt"
+    DECISION = "decision"
 
 
 class FileRole(str, Enum):

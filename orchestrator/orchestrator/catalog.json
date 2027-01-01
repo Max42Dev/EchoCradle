@@ -300,6 +300,32 @@
                 }
             },
             "notes": "Qwen4 MoE (35B total / ~3B active) with a 20.5B per-layer n-gram table (split 2, rows read from disk on demand). Unsloth UD-Q4_K_XL split GGUF, run by Strata with every expert locked in RAM and spare VRAM as their cache; the engine's own files (3.5 GB, strata-dense.gguf and strata-pack) are made beside split 1 at the first load. Measured on an L4 (exp. 0124): about 50 tok/s writing at a 9.5 GiB budget, 480-700 tok/s reading. PNG and JPEG images only; the picture reader runs on the CPU (9 s per picture)."
+        },
+        {
+            "id": "h2o-lightning-4b-q4km",
+            "modality": "decision",
+            "family": "H2O Lightning",
+            "tier": 2,
+            "quality": 1.0,
+            "license": "Apache-2.0",
+            "shippable": true,
+            "revision": "7b02f9d44f34355cdcc7388704154f546aa5dedd",
+            "downloads": [
+                {
+                    "role": "model",
+                    "path": "h2o-lightning-4b-Q4_K_M.gguf",
+                    "url": "https://huggingface.co/h2oai/h2o-lightning-4b-gguf/resolve/7b02f9d44f34355cdcc7388704154f546aa5dedd/h2o-lightning-4b-Q4_K_M.gguf",
+                    "sha256": "5a2c555d7222bc1465fd3282abbcda7540f39f90facabe80dcc44c6e22bd48e4",
+                    "size_bytes": 2708809024
+                }
+            ],
+            "size_gb": 2.53,
+            "vram_gb": 2.9,
+            "ram_gb": 1.35,
+            "params": {
+                "context": 2048
+            },
+            "notes": "System 1: typed decisions with probabilities (a fine-tune of Qwen3.5-4B), answered by llama-server's /v1/systemone without writing text. Measured on an L4 (2027-01-01): 2.86 GiB VRAM, 1.0 GiB working set (1.35 GiB of private memory besides the VRAM), about 40 ms per short question; 1.5 s on 8 CPU cores, so it runs on the GPU only."
         }
     ]
 }

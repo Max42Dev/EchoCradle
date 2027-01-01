@@ -205,7 +205,8 @@ image_to_3d, animation`). Loading runs no inference and never evicts; a model th
 free memory is skipped (`preloads.<kind>.state = "skipped"`) and loads on demand.
 Models other than the interactive ones (LLM, TTS, STT) wait until no job has been
 queued or running for 5 s, so they never compete for the disk with a model a job
-waits for. Strata reads the whole text model from disk at every start (~200 s for Qwen4
+waits for. The decision model (System 1) is not in this order: it loads at once, beside the
+others, and is never evicted. Strata reads the whole text model from disk at every start (~200 s for Qwen4
 on the 125 MB/s disk of the test machine); a start fails after 600 s.
 `GET /v1/capabilities` returns `startup.timeline` (milestones, seconds since the
 service started) and `startup.preload` (per-model state and stage times); Unity logs
@@ -235,6 +236,7 @@ validation/admission, with no download/inference in the request handler.
 | `PUT /v1/sessions/{id}/telemetry` | Bounded timestamped game resource observations; acknowledgements include freshness/unknowns. |
 | `PUT /v1/sessions/{id}/history` | Reconcile bounded plain-data history/delivery/action snapshot using expected revision; idle/reconciling only; 409 on conflict. |
 | `DELETE /v1/sessions/{id}` | Cancel work, close streams, expire runtime context; does not delete Unity's save. |
+| `POST /v1/decide` | System 1: typed questions (choice, yes/no, score) about a short situation, answered at once with probabilities. No job, no queue; the model is always loaded. |
 | `POST /v1/jobs` | Submit bounded typed spec, optional session/turn IDs, seed, deadline and idempotency key; returns job ID/state. |
 | `GET /v1/jobs/{id}` | State, result/artifact IDs, error, revision and selected-model diagnostics. |
 | `POST /v1/jobs/{id}/cancel` | Idempotent cancel request; returns logical/host cancellation state. Dependents are cancelled too. |

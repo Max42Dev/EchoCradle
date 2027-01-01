@@ -38,7 +38,8 @@ from orchestrator.service_protocol import (
     BatchSpec, JobSpec, ServiceError, decode, encode, envelope, uuid_string,
 )
 from orchestrator.client_types import (
-    BatchJob, BatchOutcome, BatchProgress, Capabilities, JobProgress, Message, Reasoning,
+    BatchJob, BatchOutcome, BatchProgress, Capabilities, Decision, JobProgress, Message,
+    Reasoning,
     TextResult, TextRound, ToolCallRequest, ToolOutcome, ToolRegistry, VisualResult,
     freeze_json,
 )
@@ -556,6 +557,27 @@ class ServiceClient:
         self.tts.sample_rate = int(kinds.get("tts", {}).get("sample_rate", 0))
         self.tts.speaker_id = int(kinds.get("tts", {}).get("speaker_id", 0))
         return cast(Capabilities, data)
+
+    def decide(self, situation: str, questions: dict[str, dict[str, Any]], *,
+               timeout: float = 5) -> dict[str, Decision]:
+        """Ask System 1 typed questions about a short situation; it answers at once.
+
+        ``questions`` maps an id to ``{"type": "choice", "question": str, "options":
+        {name: description or None}}``, ``{"type": "yes_no", "question": str}`` or
+        ``{"type": "score", "question": str, "levels": [lowest, ..., highest]}``.
+        The call passes every queue. It raises a retryable ``DECISION_NOT_READY`` at once
+        while the model is not loaded: keep a scripted reaction for that case.
+        """
+        data = self._request("POST", "/v1/decide", identity=True,
+                             payload={"situation": situation, "questions": questions},
+                             deadline=_deadline(timeout))
+        answers = data.get("answers")
+        if not isinstance(answers, dict) or set(answers) != set(questions):
+            raise _failure("PROTOCOL_ERROR", "Incomplete decision.")
+        try:
+            return {name: Decision(**answer) for name, answer in answers.items()}
+        except TypeError:
+            raise _failure("PROTOCOL_ERROR", "Invalid decision.") from None
 
     def upload_image(self, data: bytes, *, timeout: float = 30) -> str:
         """Upload a PNG/JPEG for an image part ``{"type": "image", "artifact_id": ...}``.

@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
@@ -13,10 +14,11 @@ from typing import Any, Callable, Iterator
 
 from orchestrator.catalog import Catalog, Modality
 from orchestrator.admission import AdmissionError, RuntimeAdmission, Ticket
-from orchestrator.config import (ConfigurationError, OrchestratorConfig,
+from orchestrator.config import (ALWAYS_LOADED, ConfigurationError, OrchestratorConfig,
                                  config_path as configuration_path, load_configuration)
 from orchestrator.deployment import RuntimeAssets
 from orchestrator.hosts.base import HostError
+from orchestrator.hosts.decision import DecisionHost
 from orchestrator.hosts.speech import SpeechResult, SttHost, TtsHost
 from orchestrator.hosts.text import TextHost
 from orchestrator.pipelines import PipelineCatalog
@@ -97,7 +99,7 @@ class ModelOrchestrator:
                      else PipelineCatalog.default(self.catalog))
         self.resolved = resolve_configuration(self.config, self.report, inventory)
         selections = self.resolved.selections
-        if set(selections) - {"agentic", "tts", "stt", *VISUAL_STAGES}:
+        if set(selections) - {"agentic", "tts", "stt", "decision", *VISUAL_STAGES}:
             raise ConfigurationError("Selected capability has no product inference adapter")
         for role, pipeline in selections.items():
             if role in VISUAL_STAGES:
@@ -146,6 +148,10 @@ class ModelOrchestrator:
                 hosts["tts"] = TtsHost()
             if "stt" in selections:
                 hosts["stt"] = SttHost()
+            if "decision" in selections:
+                hosts["decision"] = DecisionHost(
+                    binary_dir=self._deployment.path(self.runtimes.get("llama.cpp")),
+                    main_gpu=int(self.resolved.budget.device_id.split(":")[1]))
         hosts = dict(hosts)
         self.visual = None
         self._visual_hosts: dict[str, VisualHost] = {}
@@ -176,7 +182,8 @@ class ModelOrchestrator:
             self._visual_hosts[role] = visual_host
             hosts.setdefault(role, visual_host)
         self._hosts = dict(hosts)
-        self.text, self.tts, self.stt = (hosts.get(k) for k in ("agentic", "tts", "stt"))
+        self.text, self.tts, self.stt, self.decision = (
+            hosts.get(k) for k in ("agentic", "tts", "stt", "decision"))
         visual_assets = {
             asset_id: self._visual_hosts[role].asset_adapter(asset_id)
             for role, pipeline in selections.items() if role in VISUAL_STAGES
@@ -204,7 +211,8 @@ class ModelOrchestrator:
         # Interactive models are evicted after idle visual workers: a player waits
         # on their reload, nobody waits on a background worker's.
         self._admission = RuntimeAdmission(self.resolved, self.storage, self._hosts,
-                                           snapshot, self._load, retain=INTERACTIVE_ROLES)
+                                           snapshot, self._load, retain=INTERACTIVE_ROLES,
+                                           pinned=ALWAYS_LOADED)
         self._lifecycle = threading.RLock()
         self._stopped = False
     # -- lifecycle ---------------------------------------------------------
@@ -368,6 +376,9 @@ class ModelOrchestrator:
         if installed is None:
             raise AdmissionError(role, code="ASSET_NOT_READY")
         host = self._hosts[role]
+        if role == "decision":
+            host.load(installed, should_stop)
+            return
         host.load(installed)
         if role == "tts":
             speaker = model.params.get("speaker_id", 0)
@@ -439,6 +450,22 @@ class ModelOrchestrator:
         return {**self._admission.status(),
                 "visual": {role: host.resident_status()
                            for role, host in self._visual_hosts.items()}}
+
+    # -- quick decisions (System 1) ----------------------------------------
+
+    def decide(self, situation: str, questions: dict[str, dict[str, Any]],
+               deadline: float) -> dict[str, dict[str, Any]]:
+        """Answer typed questions about a situation until ``deadline`` (monotonic), or raise.
+
+        Takes no admission lane or lock: the model is always loaded and its memory is never
+        given away, so a decision does not wait for loads, evictions or other jobs.
+        """
+        if self.decision is None:
+            raise AdmissionError("decision", code="UNSUPPORTED_CAPABILITY")
+        if self.decision.loaded_model_id is None:
+            raise AdmissionError("decision", code="DECISION_NOT_READY", resource="model")
+        return self.decision.decide(situation, questions,
+                                    seconds=deadline - time.monotonic())
 
     # -- text --------------------------------------------------------------
     #

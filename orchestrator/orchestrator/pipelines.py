@@ -328,19 +328,20 @@ class PipelineCatalog:
         entries = []
         for model in catalog if catalog is not None else Catalog.default():
             modality = model.modality.value
-            if modality not in ("text", "tts", "stt") or model.id == "silero-vad":
+            if modality not in ("text", "tts", "stt", "decision") or model.id == "silero-vad":
                 continue
             capability = "agentic" if modality == "text" else modality
-            text = modality == "text"
-            runtime = runtimes.get("strata") if text else None
+            text, decision = modality == "text", modality == "decision"
+            native = {"text": "strata", "decision": "llama.cpp"}.get(modality)
+            runtime = runtimes.get(native) if native else None
             runtime_id = (f"runtime:{runtime.id}:{runtime.version}:{runtime.variant}"
-                          if text else "runtime:sherpa-onnx")
+                          if runtime else "runtime:sherpa-onnx")
             assets = (model.id, runtime_id)
             if modality == "stt":
                 assets += ("silero-vad",)
             record = audit.get("models", {}).get(model.id)
             evidence = ()
-            warnings = [
+            warnings = [] if decision else [
                 "Resource profiles are provisional; full-pipeline resident/peak costs unmeasured",
             ]
             if (not isinstance(record, dict)
@@ -365,6 +366,11 @@ class PipelineCatalog:
                     "Native binary closure/notice delivery not fully audited: Strata, "
                     "its bundled Python packages and CUDA cuBLAS"
                 )
+            elif decision:
+                warnings.append(
+                    "Native binary closure/notice delivery not fully audited: llama.cpp and "
+                    "CUDA cuBLAS"
+                )
             else:
                 warnings.extend((
                     "Speech extra is unpinned and not automatically provisioned: "
@@ -375,11 +381,11 @@ class PipelineCatalog:
                 ))
             if model.removal_flag:
                 warnings.insert(0, f"Flagged for removal (not open source): {model.removal_flag}")
-            for device in (("cuda",) if text else ("cpu",)):
+            for device in (("cuda",) if native else ("cpu",)):
                 cuda_ram = min(model.ram_gb, 2.0) if text and device == "cuda" else model.ram_gb
                 # The engine allocates everything when it starts: resident equals the peak.
-                cuda_resident = model.vram_gb if text and device == "cuda" else None
-                resident_ram = model.resident_ram_gb
+                cuda_resident = model.vram_gb if native else None
+                resident_ram = model.ram_gb if decision else model.resident_ram_gb
                 limits: dict[str, Any] = {}
                 if model.placement is not None:
                     # Costs with every expert cached in VRAM; resolution re-costs the
@@ -399,11 +405,12 @@ class PipelineCatalog:
                     resident_vram_gib=cuda_resident, peak_ram_gib=cuda_ram,
                     resident_ram_gib=resident_ram, placement=model.placement,
                     quality=model.quality, devices=(device,),
-                    adapter="strata" if text else "sherpa-onnx",
+                    adapter=native or "sherpa-onnx",
                     stack_complete=False, audit_warnings=tuple(dict.fromkeys(warnings)),
                     eligibility_evidence=evidence,
                     workload_limits={
-                        "resource_profile": "provisional, unmeasured",
+                        "resource_profile": ("measured at load (2027-01-01)" if decision
+                                             else "provisional, unmeasured"),
                         # context = default per-call window and n_ctx at load;
                         # max_context = largest window a call may grow n_ctx to (a
                         # placement step may lower it to what memory allows).

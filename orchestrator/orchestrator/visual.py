@@ -1042,7 +1042,7 @@ class VisualBackend:
                         # Weights are copied to VRAM: no mmap pages, no prompt cache (each
                         # picture is new), so RAM stays at the measured 0.85 GB.
                         "--load-mode", "none", "--cache-ram", "0",
-                        "--jinja", "--no-webui", "--host", "127.0.0.1"],
+                        "--jinja", "--no-webui"],
                 builder=[str(self._path("blender")), "--background", "--factory-startup",
                          "--python-exit-code", "1", "--python", str(WORKERS / "dust_build.py"),
                          "--", "--workers", str(WORKERS),

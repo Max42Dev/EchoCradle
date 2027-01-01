@@ -22,11 +22,10 @@ from dataclasses import asdict, dataclass
 from typing import Callable, Iterable, Mapping
 
 from orchestrator.catalog import Catalog, ModelDescriptor
+from orchestrator.config import DEFAULT_PRIORITY
 from orchestrator.pipelines import PipelineDescriptor
 from orchestrator.storage import ManagedStorage, StorageLease
 from orchestrator.store import ModelStore
-
-DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "object_3d", "image_to_3d", "animation")
 
 
 @dataclass(frozen=True)

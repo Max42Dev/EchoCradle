@@ -19,7 +19,8 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, TYPE_CHECKING
 
-from .config import CAPABILITIES, ConfigurationError, OrchestratorConfig, finite_nonnegative
+from .config import (ALWAYS_LOADED, CAPABILITIES, ConfigurationError, OrchestratorConfig,
+                     finite_nonnegative)
 from .gpu_memory import SharedMemoryReport, probe_shared_gpu_memory
 from .pipelines import PipelineCatalog, PipelineDescriptor
 
@@ -351,16 +352,17 @@ def _place(selected: tuple[PipelineDescriptor, ...], residency: str,
            budget: ResourceBudget) -> tuple[PipelineDescriptor, ...]:
     """Split placement-aware pipelines against the VRAM the portfolio leaves them.
 
-    Staged: each capability is costed alone, so it may use the whole AI budget
-    (it gives VRAM back while others need it). Resident: everything coexists, so the
-    split gets what fixed-cost selections leave, in canonical role order.
+    Staged: each capability is costed alone, so it may use the whole AI budget except what
+    ``ALWAYS_LOADED`` roles hold (it gives VRAM back while others need it). Resident:
+    everything coexists, so the split gets what fixed-cost selections leave, in canonical
+    role order.
     Deterministic: a pure function of the selection, residency and budget.
     """
     if all(p.placement is None for p in selected):
         return selected
     if residency == "staged":
-        return tuple(_placed(p, budget.ai_vram_gib)
-                     for p in selected)
+        held = _cost(tuple(p for p in selected if p.capability in ALWAYS_LOADED))[0]
+        return tuple(_placed(p, max(0.0, budget.ai_vram_gib - held)) for p in selected)
     remaining = budget.ai_vram_gib - _cost(tuple(p for p in selected if p.placement is None))[0]
     placed = []
     for pipeline in selected:
@@ -379,7 +381,10 @@ def _accounting(selected: tuple[PipelineDescriptor, ...], residency: str,
                 score: float) -> PortfolioAccounting:
     resident = _cost(selected)
     on_demand = {p.capability: _cost((p,)) for p in selected} if residency == "staged" else {}
-    costs = list(on_demand.values()) if residency == "staged" else [resident]
+    # Every staged role runs beside the ones that are always loaded.
+    always = tuple(p for p in selected if p.capability in ALWAYS_LOADED)
+    costs = ([_cost((p, *always)) for p in selected if p not in always] or [_cost(always)]
+             if residency == "staged" else [resident])
     counts: dict[str, int] = {}
     for pipeline in selected:
         for shared in pipeline.shared_resources:

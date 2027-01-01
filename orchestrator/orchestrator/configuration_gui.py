@@ -47,6 +47,7 @@ CAPABILITY_LABELS = {
     "agentic": "Agentic / Text",
     "tts": "Text to speech (TTS)",
     "stt": "Speech recognition (STT)",
+    "decision": "Quick decisions (System 1)",
     "image": "Image generation",
     "image_to_3d": "Image to 3D",
     "animation": "Animation",
