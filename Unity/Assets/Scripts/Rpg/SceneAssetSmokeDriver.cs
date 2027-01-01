@@ -48,6 +48,7 @@ namespace EchoCradle.Rpg
             report["livingMeshPipeline"] = _game.SceneAssets.LivingMeshPipelineId;
             report["imagePipeline"] = _game.SceneAssets.ImagePipelineId;
 
+            if (Array.IndexOf(args, "--offline-fallback") >= 0) _game.SuspendPlacesForTest(); // Nothing can be made in the background.
             float started = Time.realtimeSinceStartup;
             Task enter = load != null
                 ? _game.LoadSavedWorldAsync(load)
