@@ -76,12 +76,13 @@ namespace EchoCradle.Rpg
             {
                 LooseThing thing = _all[i];
                 if (thing == null || !thing.IsMoving) continue;
+                if (thing.PushedSteps > 0) thing.PushedSteps--;
                 Rigidbody body = thing.Body;
                 KeepInside(thing);
                 float speed = body.linearVelocity.magnitude, turn = body.angularVelocity.magnitude;
                 body.angularDamping = speed < 1.5f ? 3f : 0.6f; // Real ground is soft: what rolls slowly stops.
                 if (speed > 0.15f || turn > 0.3f) LooseThing.WakeAround(thing.Bounds, 0.02f + 1.5f * speed * deltaTime);
-                if (!thing.LiesStill(deltaTime)) continue;
+                if (!thing.LiesStill(deltaTime) || NpcBody.Touches(thing.Bounds)) continue; // What leans on somebody falls when they go.
                 thing.Rest();
                 settled = true;
             }

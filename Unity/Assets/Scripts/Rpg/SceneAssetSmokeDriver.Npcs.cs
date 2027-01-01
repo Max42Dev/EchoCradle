@@ -227,12 +227,53 @@ namespace EchoCradle.Rpg
                     left = turn == 0 ? Vector3.Distance(person.Position, centre + side) : Mathf.Max(left, Vector3.Distance(person.Position, centre + side));
                     person.Stop();
                 }
+                yield return PushInto(steps, person);
                 _game.ClearCameraOverride();
                 float half = Mathf.Min(thing.Bounds.extents.x, thing.Bounds.extents.z);
                 steps.Add(new JObject { ["step"] = "walks_around_things", ["ok"] = closest > half && left < 1.5f, ["thing"] = thing.name,
                     ["halfWidth"] = System.Math.Round(half, 2), ["closestMetres"] = System.Math.Round(closest, 2), ["fromGoal"] = System.Math.Round(left, 2) });
             }
             foreach (NpcAgent n in all) n.NextDecisionAt = Time.time;
+        }
+
+        /// <summary>The player pushes a loose thing against somebody: both go on together, and nobody is inside the thing.</summary>
+        private IEnumerator PushInto(JArray steps, NpcAgent person)
+        {
+            LooseThing thing = _game.CurrentLooseThings.All.Where(t => t.Body.mass < 45f).OrderBy(t => t.transform.position.sqrMagnitude).FirstOrDefault();
+            if (thing == null) yield break;
+            Vector3 centre = thing.Bounds.center;
+            Vector2 way = FreeWay(thing);
+            var direction = new Vector3(way.x, 0f, way.y);
+            float half = thing.Bounds.extents.magnitude;
+            person.Stop();
+            person.Walker.Warp(centre + direction * (half + 1.2f));
+            _game.PlacePlayerForTest(new Vector3(centre.x, thing.transform.position.y, centre.z) - direction * (half + 1f));
+            Vector3 side = Vector3.Cross(Vector3.up, direction);
+            _game.SetCameraOverride(centre + side * 5.5f + Vector3.up * 2.4f, centre + direction);
+            yield return new WaitForSeconds(0.5f);
+            Vector3 stood = person.Position, lay = thing.transform.position;
+            float deepest = 0f;
+            int shots = 0;
+            _game.WalkOverride = way;
+            for (float start = Time.time; Time.time < start + 5f;)
+            {
+                person.NextDecisionAt = Time.time + 20f;
+                yield return null;
+                foreach (Collider hull in thing.GetComponentsInChildren<Collider>())
+                {
+                    Vector3 middle = person.Position;
+                    middle.y = Mathf.Clamp(thing.Bounds.center.y, middle.y, middle.y + 1.5f);
+                    Vector3 near = hull.ClosestPoint(middle);
+                    deepest = Mathf.Max(deepest, BodyCrowd.RadiusOf(person.Record) - Vector2.Distance(new Vector2(near.x, near.z), new Vector2(middle.x, middle.z)));
+                }
+                if (Time.time < start + 1.2f * (shots + 1) || shots >= 3) continue;
+                shots++;
+                StartCoroutine(Shot("thing-into-person"));
+            }
+            _game.WalkOverride = null;
+            float shoved = Vector3.Distance(stood, person.Position);
+            steps.Add(new JObject { ["step"] = "thing_pushes_person", ["ok"] = deepest < 0.15f && shoved > 0.3f, ["thing"] = thing.name, ["kilograms"] = System.Math.Round(thing.Body.mass),
+                ["deepestMetres"] = System.Math.Round(deepest, 3), ["personShoved"] = System.Math.Round(shoved, 2), ["thingMoved"] = System.Math.Round(Vector3.Distance(lay, thing.transform.position), 2) });
         }
 
         private Transform Player => _game.SpawnedViews[_game.Repository.Campaign.PlayerEntityId].transform;

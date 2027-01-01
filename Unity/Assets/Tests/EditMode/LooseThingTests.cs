@@ -270,6 +270,74 @@ namespace EchoCradle.Tests
             Assert.That(high.transform.position.y, Is.LessThan(0.9f), "It does not hang in the air.");
         }
 
+        /// <summary>Somebody standing at z = 3; returns where they are in the end.</summary>
+        private (float person, float crate, float player) PushAgainstSomebody(float crateKilograms, float personKilograms, bool room)
+        {
+            var things = new LooseThings(_ground, _region);
+            LooseThing crate = Loose(things, new Vector3(0f, 0.4f, 1.5f), crateKilograms);
+            Vector3 stands = new Vector3(0f, 0f, 3f);
+            NpcBody body = NpcBody.Make(0.39f, 1.8f, personKilograms, stands, _ => room);
+            _made.Add(body.gameObject);
+            Physics.SyncTransforms();
+            var push = new PlayerPush();
+            Vector3 feet = Vector3.zero;
+            for (int i = 0; i < 200; i++)
+            {
+                Vector3 to = feet + Vector3.forward * (push.Push(feet, Vector3.forward, 3.5f) * Step);
+                if (!push.Blocks(to, Vector3.forward)) feet = to;
+                push.Follow(feet, true);
+                Vector3 shove = body.Shove(stands, Step);
+                if (room) stands += shove * Step;
+                body.Follow(stands);
+                Physics.Simulate(Step);
+                things.Step(Step);
+                float gap = (stands - crate.Body.worldCenterOfMass).z - 0.4f - 0.39f;
+                if (Mathf.Abs(crate.transform.position.x - stands.x) < 0.3f) Assert.That(gap, Is.GreaterThan(-0.1f), "Not through them, step " + i);
+            }
+            return (stands.z, crate.transform.position.z, feet.z);
+        }
+
+        [Test]
+        public void PushedThing_TakesAPersonAlong()
+        {
+            (float person, float crate, float player) = PushAgainstSomebody(15f, 75f, true);
+            Assert.That(person, Is.GreaterThan(3.8f));
+            Assert.That(crate, Is.LessThan(person));
+            Assert.That(player, Is.LessThan(crate));
+        }
+
+        [TestCase(75f, false)]
+        [TestCase(145f, true)]
+        public void PushedThing_StopsAtWhoCannotGiveWay(float kilograms, bool room)
+        {
+            (float person, float crate, float player) = PushAgainstSomebody(15f, kilograms, room);
+            Assert.That(person, Is.EqualTo(3f).Within(0.3f));
+            Assert.That(crate, Is.LessThan(2.5f));
+            Assert.That(player, Is.LessThan(2f));
+        }
+
+        [Test]
+        public void SlidingThing_StopsAtAPerson_AndShovesThemALittle()
+        {
+            var things = new LooseThings(_ground, _region);
+            LooseThing crate = Loose(things, new Vector3(0f, 0.4f, 0f), 30f);
+            Vector3 stands = new Vector3(0f, 0f, 2f);
+            NpcBody body = NpcBody.Make(0.39f, 1.8f, 75f, stands, _ => true);
+            _made.Add(body.gameObject);
+            Physics.SyncTransforms();
+            crate.Wake();
+            crate.Body.linearVelocity = new Vector3(0f, 0f, 6f);
+            for (int i = 0; i < 150; i++)
+            {
+                stands += body.Shove(stands, Step) * Step;
+                body.Follow(stands);
+                Physics.Simulate(Step);
+                things.Step(Step);
+            }
+            Assert.That(crate.transform.position.z, Is.LessThan(stands.z - 0.6f));
+            Assert.That(stands.z, Is.InRange(2.01f, 2.8f));
+        }
+
         [Test]
         public void MovingThing_PushesARestingOne()
         {

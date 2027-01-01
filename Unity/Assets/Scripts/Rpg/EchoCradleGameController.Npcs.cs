@@ -50,6 +50,7 @@ namespace EchoCradle.Rpg
             _npcRng ??= new DeterministicRng(_repo.CurrentRegion.Seed ^ 0x4E5043u);
             _navigation ??= new PlaceNavigation(1 << GroundLayer | 1 << StructureLayer, StructureLayer);
             string here = _repo.CurrentRegion.Id;
+            foreach (NpcAgent npc in _npcs) DropSolidBody(npc);
             _npcs.RemoveAll(n => n.Record.IsDefeated || !string.Equals(n.Record.RegionId, here, StringComparison.OrdinalIgnoreCase) ||
                                  !_repo.Characters.TryGetValue(n.Id, out CharacterRecord record) || record != n.Record);
             float now = Time.time;
@@ -74,6 +75,7 @@ namespace EchoCradle.Rpg
 
         private void ForgetNpcs()
         {
+            foreach (NpcAgent npc in _npcs) DropSolidBody(npc);
             _npcs.Clear();
             _navigation?.Dispose();
             _npcRng = null;

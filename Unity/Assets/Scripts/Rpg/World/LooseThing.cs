@@ -25,6 +25,9 @@ namespace EchoCradle.Rpg
         public bool IsMoving => Body != null && !Body.isKinematic;
         /// <summary>It was moved since the place was built, so its position must be saved.</summary>
         public bool WasMoved { get; set; }
+        /// <summary>Physics steps for which it still counts as pushed by the player, directly or through other things.</summary>
+        public int PushedSteps { get; set; }
+        public bool IsPushed => PushedSteps > 0;
         private float _still;
         private Vector3 _stillAt;
         private Quaternion _stillTurn;

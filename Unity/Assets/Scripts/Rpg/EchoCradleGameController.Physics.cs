@@ -48,6 +48,7 @@ namespace EchoCradle.Rpg
                 LooseThing hit = Push.Hit(feet);
                 if (hit != null) KnockDown(hit.Body.linearVelocity * Mathf.Min(1f, hit.Body.mass / 75f));
             }
+            MoveSolidBodies();
             bool settled = false;
             foreach (ShownPlace place in _places.Values) settled |= place.Loose != null && place.Loose.Step(Time.fixedDeltaTime);
             if (!settled && Time.time < _storeLooseAt) return;

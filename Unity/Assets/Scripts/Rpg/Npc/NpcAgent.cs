@@ -28,6 +28,10 @@ namespace EchoCradle.Rpg
 
         /// <summary>Its number among the bodies of this frame, or -1.</summary>
         public int Crowd = -1;
+        /// <summary>Its body for physics, or null.</summary>
+        public NpcBody Solid;
+        /// <summary>How fast a thing shoves it, metres per second.</summary>
+        public Vector2 Shoved;
         /// <summary>How fast others push it aside, metres per second.</summary>
         public Vector2 Nudged;
 

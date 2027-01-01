@@ -12,6 +12,9 @@ namespace EchoCradle.Rpg
         public float Strength { get; set; } = 80f;
         private const float Radius = 0.35f, Tall = 1.75f, LiftOff = 0.06f;
 
+        /// <summary>In the last step a thing the player pushes pressed against somebody who gives way.</summary>
+        public bool PushesSomebody { get; private set; }
+
         private readonly Collider[] _hits = new Collider[32];
         private readonly Rigidbody _body;
         private readonly CapsuleCollider _shape;
@@ -70,6 +73,7 @@ namespace EchoCradle.Rpg
             int count = Touched(feet, 0.24f, 0.5f);
             for (int i = 0; i < count; i++)
                 if (Ahead(_hits[i], feet, direction)) return true;
+            PushesSomebody = false;
             count = Touched(feet, Radius + 0.07f, 0.1f);
             for (int i = 0; i < count; i++)
             {
@@ -95,10 +99,18 @@ namespace EchoCradle.Rpg
             foreach (Collider other in near)
             {
                 LooseThing next = LooseThing.Of(other);
-                if (next == thing || next == null && other.attachedRigidbody != null) continue; // Itself, the player, limbs.
+                NpcBody somebody = null;
+                if (next == thing || next == null && other.attachedRigidbody != null && !other.TryGetComponent(out somebody)) continue; // Itself, the player, limbs.
                 if (!thing.Presses(other, ahead, direction)) continue;
+                if (somebody != null)
+                {
+                    if (!somebody.GivesWay(direction, kilograms, Strength)) return true;
+                    PushesSomebody = true;
+                    continue;
+                }
                 if (next == null || depth < 3 && IsStuck(next, direction, depth + 1, kilograms)) return true;
             }
+            thing.PushedSteps = 3; // It really goes with the player.
             return false;
         }
 
