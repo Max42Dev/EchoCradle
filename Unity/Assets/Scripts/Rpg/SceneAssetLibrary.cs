@@ -427,6 +427,11 @@ namespace EchoCradle.Rpg
             if (epoch != _epoch) throw new OperationCanceledException("World changed during preparation.");
         }
 
+        /// <summary>The decoded model of an appearance, or null while there is none.</summary>
+        public GlbTemplate ModelOf(AppearanceRequest request) =>
+            _store != null && _store.TryGet(request.Key, out SceneAssetIndexEntry entry) && entry.Status == SceneAssetIndexEntry.StatusReady &&
+            _templates.TryGetValue(entry.Sha256, out GlbTemplate template) ? template : null;
+
         /// <summary>
         /// Clones the entity's decoded appearance under <paramref name="root"/>, fitted into
         /// <paramref name="footprint"/> with <paramref name="rotation"/>. Returns false when the

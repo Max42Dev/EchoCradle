@@ -146,6 +146,10 @@ namespace EchoCradle.Tests
             Assert.That(plan.TryGet(RegionAppearancePlan.ThingId("Reed"), out _), Is.True);
             Assert.That(plan.TryGet("npc.away", out _), Is.False);
             Assert.That(plan.TryGet("item.owned", out _), Is.False);
+            Assert.That(RegionAppearancePlan.Carried(repo).Unique, Is.Empty);
+            repo.Campaign.PlayerEntityId = "player.main";
+            repo.Player.InventoryItemIds.Add("item.owned");
+            Assert.That(RegionAppearancePlan.Carried(repo).TryGet("item.owned", out _), Is.True, "models of carried things stay loaded");
             plan.TryGet("prop.a", out AppearanceRequest pa);
             plan.TryGet("prop.b", out AppearanceRequest pb);
             Assert.That(pa.Key, Is.EqualTo(pb.Key));

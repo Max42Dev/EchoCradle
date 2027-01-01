@@ -664,6 +664,8 @@ namespace EchoCradle.Rpg
                         RestoreAmount = heal ? 4 : 0,
                         RestoreResourceId = heal ? ProgressionKernel.GetIntegrityResourceId(repo.Manifest) : "",
                         CheckModifier = heal ? 0 : 1,
+                        Size = ItemMeasures.ParseSize((string)it["size"]),
+                        Weight = ItemMeasures.ParseWeight((string)it["weight"]),
                         Tags = heal
                             ? new List<string> { "supply" }
                             : new List<string> { "tool", "weapon", "craft", "combat", "investigate" },
