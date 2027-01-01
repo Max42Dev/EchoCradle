@@ -102,6 +102,20 @@ namespace EchoCradle.Rpg
 
             yield return Shot("region");
 
+            if (Array.IndexOf(args, "--scene-asset-smoke-menus") >= 0)
+            {
+                float until = Time.realtimeSinceStartup + 180f;
+                while (!_game.MenusAreStyled && Time.realtimeSinceStartup < until) yield return new WaitForSeconds(0.5f);
+                steps.Add(new JObject { ["step"] = "menus_styled", ["ok"] = _game.MenusAreStyled });
+                foreach (HudTab tab in new[] { HudTab.None, HudTab.CharacterSheet, HudTab.Inventory, HudTab.Journal, HudTab.GodMode })
+                {
+                    _game.OpenTab(tab);
+                    yield return Shot("menu-" + tab.ToString().ToLowerInvariant());
+                }
+                Finish(report, steps.All(x => (bool?)x["ok"] == true));
+                yield break;
+            }
+
             if (Array.IndexOf(args, "--scene-asset-smoke-sky") >= 0)
             {
                 yield return SkyTour(report, steps);

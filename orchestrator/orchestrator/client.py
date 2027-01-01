@@ -980,15 +980,17 @@ class ServiceClient:
 
     async def generate_image(
         self, text: str, *, seed: int, negative_prompt: str = "", pose: str | None = None,
+        frame: str | None = None,
         deadline_ms: int = 600_000, priority: str = "blocking",
     ) -> VisualResult:
         """Generate an experimental PNG without blocking the event loop.
 
-        ``pose`` ``"standing"``: one whole person with free arms and legs (for rigging)."""
+        ``pose`` ``"standing"``: one whole person with free arms and legs (for rigging).
+        ``frame`` ``"panel"`` or ``"button"``: a menu frame with a transparent middle."""
         return await self._visual_async(
             {"kind": "image", "priority": priority, "text": text, "seed": seed,
              "negative_prompt": negative_prompt, "deadline_ms": deadline_ms,
-             **({"pose": pose} if pose else {})},
+             **({"pose": pose} if pose else {}), **({"frame": frame} if frame else {})},
         )
 
     async def generate_3d(

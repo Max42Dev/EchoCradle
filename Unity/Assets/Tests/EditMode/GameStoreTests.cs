@@ -77,7 +77,9 @@ public sealed class GameStoreTests
             ["world/region_retry"] = new PromptValues(),
             ["interview/turn"] = new PromptValues().Set("opening", "").Set("recorded", "{}").Set("missing", "[]").Set("question", "?"),
             ["text/shorten"] = new PromptValues().Set("text", "x").Set("words", "20"),
-            ["image/object"] = Picture(), ["image/thing"] = Picture(), ["image/character"] = Picture(), ["image/creature"] = Picture()
+            ["image/object"] = Picture(), ["image/thing"] = Picture(), ["image/character"] = Picture(), ["image/creature"] = Picture(),
+            ["image/menu_panel"] = Picture(), ["image/menu_button"] = Picture(),
+            ["image/menu_look"] = new PromptValues().Set("world.style.long", "x")
         };
         string folder = Path.Combine(PromptLibrary.ProjectRoot(), "Assets", "Data", "Prompts");
         string[] files = Directory.GetFiles(folder, "*.md", SearchOption.AllDirectories)

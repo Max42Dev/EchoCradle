@@ -172,7 +172,7 @@ namespace EchoCradle.Rpg
         private readonly GUIContent _measured = new GUIContent("");
 
         // Cached IMGUI styles (allocated once)
-        private GUIStyle _headerStyle, _wrappedHeaderStyle, _boxStyle, _feedStyle, _buttonStyle, _titleStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle, _crosshairStyle;
+        private GUIStyle _headerStyle, _wrappedHeaderStyle, _boxStyle, _feedStyle, _buttonStyle, _titleStyle, _tagStyle, _bannerStyle, _inputStyle, _dropdownItemStyle, _statusStyle, _crosshairStyle, _barStyle;
 
         private const string ControlsMouseLook = "WASD: Walk | Shift: Run | Space: Jump\nMouse: Look | Click/F: Interact\nEnter: Chat | Esc/Alt: Cursor | Wheel: Zoom";
         private const string ControlsFreeCursor = "WASD: Walk | Shift: Run | Space: Jump\nClick the world/Esc: Mouse look\nRMB/QE: Camera | F: Interact | Enter: Chat";
@@ -969,6 +969,7 @@ namespace EchoCradle.Rpg
             if (_worldRoot != null) Destroy(_worldRoot);
             _worldRoot = null;
             ClosePlaces();
+            DropMenuSkin();
             _playerObject = null;
             _camera = new ThirdPersonCamera(_cameraTuning);
             _playerYaw = 0f;
@@ -1015,6 +1016,7 @@ namespace EchoCradle.Rpg
             try
             {
                 _sceneAssets.BindWorld(repo);
+                _ = EnsureMenuSkinAsync(repo);
                 _prepTitle = title ?? "";
                 while (true)
                 {
@@ -1247,6 +1249,7 @@ namespace EchoCradle.Rpg
                 if (!string.IsNullOrEmpty(reply) && !mutations.Contains(reply))
                     AppendFeed("[GOD Architect] " + reply);
                 _narratorBanner = reply;
+                _ = EnsureMenuSkinAsync(_repo); // The command may have changed the style of the world.
                 RequestSceneRefresh();
                 PlaySfx(_sfxSuccess);
             }
@@ -1810,7 +1813,8 @@ namespace EchoCradle.Rpg
 
         private void EnsureGuiStyles()
         {
-            if (_headerStyle != null) return;
+            if (_headerStyle != null && _styledFor == _skin) return;
+            _styledFor = _skin;
             _headerStyle = new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             _wrappedHeaderStyle = new GUIStyle(_headerStyle) { wordWrap = true };
             _boxStyle = new GUIStyle(GUI.skin.box) { fontSize = 13, alignment = TextAnchor.UpperLeft, wordWrap = true };
@@ -1824,6 +1828,9 @@ namespace EchoCradle.Rpg
             _statusStyle = new GUIStyle(GUI.skin.box) { fontSize = 12, alignment = TextAnchor.MiddleCenter, wordWrap = true };
             _crosshairStyle = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             _crosshairStyle.normal.textColor = new Color(1f, 1f, 1f, 0.85f);
+            _barStyle = new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            _barStyle.normal.textColor = Color.white;
+            AdaptStylesToSkin();
         }
 
         /// <summary>The height a text needs at this width, so that no box cuts it off.</summary>
@@ -2209,7 +2216,7 @@ namespace EchoCradle.Rpg
             float totalsH = TextHeight(totals, _feedStyle, w - 48f, 26f);
             float boxH = titleH + line1H + line2H + totalsH + 76f;
             y = Mathf.Max(8f, Mathf.Min(y, Screen.height - boxH - 8f));
-            GUI.Box(new Rect(x, y, w, boxH), "");
+            DrawBox(new Rect(x, y, w, boxH));
             GUI.Label(new Rect(x + 16f, y + 12f, w - 32f, titleH), _prepTitle, _wrappedHeaderStyle);
             y += 24f + titleH;
             GUI.Label(new Rect(x + 24f, y, w - 48f, line1H), line1, _bannerStyle);
@@ -2220,9 +2227,9 @@ namespace EchoCradle.Rpg
             y += totalsH + 4f;
             if (_prepFailure != null)
             {
-                if (GUI.Button(new Rect(x + w * 0.5f - 170f, y, 160f, 34f), "Retry", _buttonStyle))
+                if (DrawButton(new Rect(x + w * 0.5f - 170f, y, 160f, 34f), "Retry", _buttonStyle))
                     ChoosePreparation(PreparationChoice.Retry);
-                if (GUI.Button(new Rect(x + w * 0.5f + 10f, y, 160f, 34f), "Back", _buttonStyle))
+                if (DrawButton(new Rect(x + w * 0.5f + 10f, y, 160f, 34f), "Back", _buttonStyle))
                     ChoosePreparation(PreparationChoice.Back);
             }
         }
@@ -2246,7 +2253,7 @@ namespace EchoCradle.Rpg
                 string txt = isSelected ? v.SelectedLabel : v.DisplayLabel;
                 _measured.text = txt;
                 float bw = Mathf.Max(84f, _tagStyle.CalcSize(_measured).x + 8f);
-                GUI.Box(new Rect(sp.x - bw * 0.5f, guiY - 24f, bw, 24f), txt, _tagStyle);
+                DrawTag(new Rect(sp.x - bw * 0.5f, guiY - 24f, bw, 24f), txt);
             }
         }
 
@@ -2260,28 +2267,28 @@ namespace EchoCradle.Rpg
             ResourceDefinition hpDef = _repo.Manifest.Resources.First(r => r.IsIntegrity);
 
             // Top bar
-            string topInfo = $"{reg?.Name} [{_repo.Campaign.WorldTheme}]  |  {WorldRepository.FormatWorldTime(_repo.Campaign.WorldMinutes)}  |  {player?.Name} Lv.{player?.Progression.Level} (XP {player?.Progression.Xp} | LP {player?.Progression.LearningPoints} | AP {player?.Progression.AttributePoints})  |  {hpDef.Name}: {hp.Current}/{hp.Maximum}";
+            string topInfo = $"{reg?.Name} [{_repo.Campaign.WorldTheme}]  |  {WorldRepository.FormatWorldTime(_repo.Campaign.WorldMinutes)}  |  {player?.Name} Lv.{player?.Progression.Level} (XP {player?.Progression.Xp} | LP {player?.Progression.LearningPoints} | AP {player?.Progression.AttributePoints})";
             float topInfoH = TextHeight(topInfo, _feedStyle, Screen.width - 540f, 38f);
-            GUI.Box(new Rect(8f, 8f, Screen.width - 16f, topInfoH + 6f), "");
+            DrawBox(new Rect(8f, 8f, Screen.width - 16f, topInfoH + 6f));
             GUI.Label(new Rect(18f, 11f, Screen.width - 540f, topInfoH), topInfo, _feedStyle);
             float top = topInfoH + 20f;
 
             float bx = Screen.width - 515f;
-            if (GUI.Button(new Rect(bx, 13f, 88f, 34f), "Sheet (F1)")) ToggleTab(HudTab.CharacterSheet);
-            if (GUI.Button(new Rect(bx + 92f, 13f, 88f, 34f), "Items (F2)")) ToggleTab(HudTab.Inventory);
-            if (GUI.Button(new Rect(bx + 184f, 13f, 92f, 34f), "Journal (F3)")) ToggleTab(HudTab.Journal);
+            if (DrawButton(new Rect(bx, 13f, 88f, 34f), "Sheet (F1)")) ToggleTab(HudTab.CharacterSheet);
+            if (DrawButton(new Rect(bx + 92f, 13f, 88f, 34f), "Items (F2)")) ToggleTab(HudTab.Inventory);
+            if (DrawButton(new Rect(bx + 184f, 13f, 92f, 34f), "Journal (F3)")) ToggleTab(HudTab.Journal);
             Color prevBg = GUI.backgroundColor;
             GUI.backgroundColor = _activeTab == HudTab.GodMode ? new Color(1f, 0.78f, 0.25f) : new Color(0.95f, 0.55f, 0.25f);
-            if (GUI.Button(new Rect(bx + 280f, 13f, 116f, 34f), "GOD MODE (F4)")) ToggleTab(HudTab.GodMode);
+            if (DrawButton(new Rect(bx + 280f, 13f, 116f, 34f), "GOD MODE (F4)")) ToggleTab(HudTab.GodMode);
             GUI.backgroundColor = prevBg;
-            if (GUI.Button(new Rect(bx + 400f, 13f, 54f, 34f), "Save"))
+            if (DrawButton(new Rect(bx + 400f, 13f, 54f, 34f), "Save"))
             {
                 _repo.SaveToDisk(restorePoint: true);
                 AppendFeed("[Save] Saved to disk.");
             }
             bool guiWasEnabled = GUI.enabled;
             GUI.enabled = guiWasEnabled && !IsBusy;
-            bool menu = GUI.Button(new Rect(bx + 458f, 13f, 50f, 34f), "Menu");
+            bool menu = DrawButton(new Rect(bx + 458f, 13f, 50f, 34f), "Menu");
             GUI.enabled = guiWasEnabled;
             if (menu)
             {
@@ -2296,8 +2303,9 @@ namespace EchoCradle.Rpg
             _hudTop = top + DrawBanner(new Rect(344f, top, Screen.width - 352f, Screen.height * 0.4f)) + 6f;
 
             // Left feed + controls guide
-            GUI.Box(new Rect(8f, top, 330f, Screen.height - top - 8f), "");
-            float feedY = DrawText(16f, top + 4f, 314f, _mouseLook.Enabled ? ControlsMouseLook : ControlsFreeCursor, _feedStyle, 52f) + 2f;
+            DrawBox(new Rect(8f, top, 330f, Screen.height - top - 8f));
+            DrawHealthBar(new Rect(16f, top + 8f, 314f, 26f), $"{hpDef.Name}: {hp.Current}/{hp.Maximum}", hp.Maximum > 0 ? (float)hp.Current / hp.Maximum : 0f);
+            float feedY = DrawText(16f, top + 38f, 314f, _mouseLook.Enabled ? ControlsMouseLook : ControlsFreeCursor, _feedStyle, 52f) + 2f;
 
             // Quick contextual target card (bottom-left inside panel); the feed gets the room above it
             float cardY = DrawTargetActionCard(14f, Screen.height - 14f, 318f);
@@ -2307,18 +2315,18 @@ namespace EchoCradle.Rpg
             float barX = 344f;
             float barW = Screen.width - 352f;
             float barY = Screen.height - 54f;
-            GUI.Box(new Rect(barX, barY - 4f, barW, 50f), "");
+            DrawBox(new Rect(barX, barY - 4f, barW, 50f));
 
             string modeLabel = "Action:";
             if (!string.IsNullOrEmpty(_activeNpcConversationId) && _repo.Characters.TryGetValue(_activeNpcConversationId, out CharacterRecord activeNpc))
             {
                 modeLabel = $"To {activeNpc.Name}:";
-                if (GUI.Button(new Rect(barX + 6f, barY + 2f, 64f, 36f), "End Talk"))
+                if (DrawButton(new Rect(barX + 6f, barY + 2f, 64f, 36f), "End Talk"))
                     _activeNpcConversationId = "";
             }
             else
             {
-                if (GUI.Button(new Rect(barX + 6f, barY + 2f, 64f, 36f), "Rest"))
+                if (DrawButton(new Rect(barX + 6f, barY + 2f, 64f, 36f), "Rest"))
                 {
                     SimulationResult restRes = RpgSimulation.Rest(_repo, _repo.Campaign.PlayerEntityId, fullRest: false);
                     AppendFeed(restRes.Message);
@@ -2329,12 +2337,12 @@ namespace EchoCradle.Rpg
 
             GUI.Label(new Rect(barX + 76f, barY + 8f, 95f, 28f), modeLabel, _feedStyle);
             GUI.SetNextControlName("ChatBox");
-            _chatInput = GUI.TextField(new Rect(barX + 172f, barY + 2f, barW - 418f, 36f), _chatInput, 600, _inputStyle);
+            _chatInput = DrawTextField(new Rect(barX + 172f, barY + 2f, barW - 418f, 36f), _chatInput, 600, _inputStyle);
 
             GUI.enabled = !_busy;
             bool enterInChat = Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return &&
                                GUI.GetNameOfFocusedControl() == "ChatBox";
-            if ((GUI.Button(new Rect(barX + barW - 240f, barY + 2f, 104f, 36f), "Act / Say", _buttonStyle) || enterInChat)
+            if ((DrawButton(new Rect(barX + barW - 240f, barY + 2f, 104f, 36f), "Act / Say", _buttonStyle) || enterInChat)
                 && !string.IsNullOrWhiteSpace(_chatInput))
             {
                 string send = _chatInput;
@@ -2356,7 +2364,7 @@ namespace EchoCradle.Rpg
             {
                 float statusH = TextHeight(_placesStatus, _statusStyle, 500f, 34f);
                 bottom -= statusH;
-                GUI.Label(new Rect(Screen.width - 508f, bottom, 500f, statusH), _placesStatus, _statusStyle);
+                DrawNote(new Rect(Screen.width - 508f, bottom, 500f, statusH), _placesStatus, _statusStyle);
                 bottom -= 4f;
             }
             if (_busy)
@@ -2368,7 +2376,7 @@ namespace EchoCradle.Rpg
                 float freeW = Screen.width - 352f - (_activeTab == HudTab.None ? 0f : 436f);
                 float busyW = Mathf.Clamp(freeW, 80f, 380f);
                 float busyH = TextHeight(busyText, _bannerStyle, busyW, 34f);
-                GUI.Box(new Rect(344f + (freeW - busyW) * 0.5f, bottom - busyH, busyW, busyH), busyText, _bannerStyle);
+                DrawBox(new Rect(344f + (freeW - busyW) * 0.5f, bottom - busyH, busyW, busyH), busyText, _bannerStyle);
             }
             DrawBorderMessage();
 
@@ -2389,13 +2397,13 @@ namespace EchoCradle.Rpg
             float height = TextHeight(_narratorBanner, _bannerStyle, room.width, 56f);
             if (height <= room.height)
             {
-                GUI.Box(new Rect(room.x, room.y, room.width, height), _narratorBanner, _bannerStyle);
+                DrawBox(new Rect(room.x, room.y, room.width, height), _narratorBanner, _bannerStyle);
                 return height;
             }
             float width = room.width - 18f;
             height = TextHeight(_narratorBanner, _bannerStyle, width);
             _bannerScroll = GUI.BeginScrollView(room, _bannerScroll, new Rect(0f, 0f, width, height));
-            GUI.Box(new Rect(0f, 0f, width, height), _narratorBanner, _bannerStyle);
+            DrawBox(new Rect(0f, 0f, width, height), _narratorBanner, _bannerStyle);
             GUI.EndScrollView();
             return room.height;
         }
@@ -2409,7 +2417,7 @@ namespace EchoCradle.Rpg
             float textH = target == null ? 0f : TextHeight(target.Subtitle, _feedStyle, width - 16f, 56f);
             float height = Mathf.Max(132f, titleH + textH + 54f);
             var rect = new Rect(x, bottom - height, width, height);
-            GUI.Box(rect, "");
+            DrawCard(rect);
             if (target == null)
             {
                 GUI.Label(new Rect(rect.x + 8f, rect.y + 8f, rect.width - 16f, rect.height - 16f),
@@ -2425,7 +2433,7 @@ namespace EchoCradle.Rpg
                 : target.Kind == WorldObjectKind.Npc ? "Talk (F)"
                 : target.Kind == WorldObjectKind.Monster ? "Attack (F)"
                 : "Use / Attempt Check (F)";
-            if (GUI.Button(new Rect(rect.x + 8f, rect.yMax - 44f, rect.width - 16f, 36f), verb, _buttonStyle))
+            if (DrawButton(new Rect(rect.x + 8f, rect.yMax - 44f, rect.width - 16f, 36f), verb, _buttonStyle))
                 TriggerPrimaryInteraction(target);
             GUI.enabled = true;
             return rect.y;
@@ -2434,7 +2442,7 @@ namespace EchoCradle.Rpg
         /// <summary>The open panel. Its boxes are as high as their texts; what does not fit on the screen scrolls.</summary>
         private void DrawSideDrawer(Rect rect)
         {
-            GUI.Box(rect, "");
+            DrawBox(rect);
             CharacterRecord player = _repo.Player;
             if (player == null) return;
 
@@ -2462,7 +2470,7 @@ namespace EchoCradle.Rpg
                     float rowH = TextHeight($"{attr.Name}: {val}/5", _feedStyle, rect.width - 134f, 24f);
                     GUI.Label(new Rect(rect.x + 16f, y, rect.width - 134f, rowH), $"{attr.Name}: {val}/5", _feedStyle);
                     if (player.Progression.AttributePoints > 0 && val < 5 &&
-                        GUI.Button(new Rect(rect.x + rect.width - 110f, y, 96f, 22f), "+1 AP"))
+                        DrawButton(new Rect(rect.x + rect.width - 110f, y, 96f, 22f), "+1 AP"))
                     {
                         if (ProgressionKernel.SpendAttributePoint(player, _repo.Manifest, attr.Id, out string err))
                         {
@@ -2489,7 +2497,7 @@ namespace EchoCradle.Rpg
                     float rowH = TextHeight(skillText, _feedStyle, rect.width - 134f, 26f);
                     GUI.Label(new Rect(rect.x + 16f, y, rect.width - 134f, rowH), skillText, _feedStyle);
                     if (st != null && st.Available && rank < 5 &&
-                        GUI.Button(new Rect(rect.x + rect.width - 110f, y, 96f, 24f), $"Buy R{rank + 1}"))
+                        DrawButton(new Rect(rect.x + rect.width - 110f, y, 96f, 24f), $"Buy R{rank + 1}"))
                     {
                         SimulationResult study = RpgSimulation.StudySkillRank(_repo, player.Id, sk.Id);
                         AppendFeed("[Progression] " + study.Message);
@@ -2519,10 +2527,10 @@ namespace EchoCradle.Rpg
                     float textW = rect.width - 125f;
                     float nameH = TextHeight(item.Name, _titleStyle, textW, 22f);
                     float boxH = Mathf.Max(58f, nameH + TextHeight(item.Description, _feedStyle, textW) + 12f);
-                    GUI.Box(new Rect(rect.x + 10f, y, rect.width - 20f, boxH), "");
+                    DrawCard(new Rect(rect.x + 10f, y, rect.width - 20f, boxH));
                     float textY = DrawText(rect.x + 16f, y + 4f, textW, item.Name, _titleStyle, 22f);
                     DrawText(rect.x + 16f, textY + 2f, textW, item.Description, _feedStyle);
-                    if (GUI.Button(new Rect(rect.x + rect.width - 100f, y + 12f, 84f, 32f), "Use"))
+                    if (DrawButton(new Rect(rect.x + rect.width - 100f, y + 12f, 84f, 32f), "Use"))
                     {
                         SimulationResult res = RpgSimulation.UseConsumableOrItem(_repo, player.Id, item.Id);
                         AppendFeed(res.Message);
@@ -2554,10 +2562,10 @@ namespace EchoCradle.Rpg
                     "Ask the agentic LLM (by text or voice) to fix clipping, unstuck you, spawn missing items/NPCs/boxes, unlock exits, resolve quests, or reshape the world:", _feedStyle, 52f) + 6f;
 
                 GUI.SetNextControlName("GodBox");
-                _godInput = GUI.TextField(new Rect(rect.x + 12f, gy, rect.width - 24f, 36f), _godInput, 600, _inputStyle);
+                _godInput = DrawTextField(new Rect(rect.x + 12f, gy, rect.width - 24f, 36f), _godInput, 600, _inputStyle);
 
                 GUI.enabled = !_busy;
-                if ((GUI.Button(new Rect(rect.x + 12f, gy + 42f, rect.width - 24f, 36f), "Execute Agentic God Command", _buttonStyle) ||
+                if ((DrawButton(new Rect(rect.x + 12f, gy + 42f, rect.width - 24f, 36f), "Execute Agentic God Command", _buttonStyle) ||
                      (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return && GUI.GetNameOfFocusedControl() == "GodBox"))
                     && !string.IsNullOrWhiteSpace(_godInput))
                 {
@@ -2568,12 +2576,12 @@ namespace EchoCradle.Rpg
 
                 float qy = gy + 90f;
                 float hw = (rect.width - 30f) * 0.5f;
-                if (GUI.Button(new Rect(rect.x + 12f, qy, hw, 32f), "Unstuck / Fix Clipping"))
+                if (DrawButton(new Rect(rect.x + 12f, qy, hw, 32f), "Unstuck / Fix Clipping"))
                     _ = SubmitGodCommandAsync("Unstuck player to spawn point and clear any clipping props.");
-                if (GUI.Button(new Rect(rect.x + 18f + hw, qy, hw, 32f), "Full Heal + 300 XP + 5 LP"))
+                if (DrawButton(new Rect(rect.x + 18f + hw, qy, hw, 32f), "Full Heal + 300 XP + 5 LP"))
                     _ = SubmitGodCommandAsync("Fully heal player.main and grant 300 XP and 5 LP.");
                 qy += 38f;
-                if (GUI.Button(new Rect(rect.x + 12f, qy, hw, 32f), "Spawn Skeleton Key"))
+                if (DrawButton(new Rect(rect.x + 12f, qy, hw, 32f), "Spawn Skeleton Key"))
                     _ = SubmitGodCommandAsync("Spawn item \"Skeleton Key\" directly into player inventory.");
                 GUI.enabled = true;
                 return qy + 40f;
@@ -2587,7 +2595,7 @@ namespace EchoCradle.Rpg
             float width = rect.width - 32f;
             float titleH = TextHeight(title, _titleStyle, width, 22f);
             float height = titleH + TextHeight(text, _feedStyle, width) + 14f;
-            GUI.Box(new Rect(rect.x + 10f, y, rect.width - 20f, height), "");
+            DrawCard(new Rect(rect.x + 10f, y, rect.width - 20f, height));
             float textY = DrawText(rect.x + 16f, y + 4f, width, title, _titleStyle, 22f);
             DrawText(rect.x + 16f, textY + 2f, width, text, _feedStyle);
             return y + height + 6f;
@@ -2605,12 +2613,12 @@ namespace EchoCradle.Rpg
         {
             if (!_voiceEnabled)
             {
-                if (GUI.Button(rect, "Voice: OFF")) _voiceEnabled = true;
+                if (DrawButton(rect, "Voice: OFF")) _voiceEnabled = true;
                 return;
             }
             Color prev = GUI.backgroundColor;
             GUI.backgroundColor = _pushToTalkRecording ? new Color(0.95f, 0.32f, 0.32f) : new Color(0.32f, 0.78f, 0.45f);
-            if (GUI.Button(rect, _pushToTalkRecording ? "Stop Mic (STT)" : "Speak (Mic)", _buttonStyle))
+            if (DrawButton(rect, _pushToTalkRecording ? "Stop Mic (STT)" : "Speak (Mic)", _buttonStyle))
             {
                 if (_pushToTalkRecording) StopVoiceCapture();
                 else _ = StartVoiceCaptureAsync();

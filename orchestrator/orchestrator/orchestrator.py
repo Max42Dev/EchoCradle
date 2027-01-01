@@ -412,10 +412,11 @@ class ModelOrchestrator:
 
     def generate_image(self, text: str, output: Path, *, seed: int,
                        negative_prompt: str = "", pose: str | None = None,
+                       frame: str | None = None,
                        should_stop: Callable[[], bool] | None = None,
                        ticket: Ticket | None = None) -> Path:
         return self._visual_call("image", "generate_image", text, output, seed=seed,
-                                 negative_prompt=negative_prompt, pose=pose,
+                                 negative_prompt=negative_prompt, pose=pose, frame=frame,
                                  should_stop=should_stop,
                                  ticket=ticket)
 
