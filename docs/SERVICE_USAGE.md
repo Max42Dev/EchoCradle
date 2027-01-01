@@ -137,6 +137,7 @@ depth and unknown spec fields rejected. No compatibility translation is provided
 | `GET /v1/health/live` | Instance/protocol identity; not proof models are ready. |
 | `GET /v1/health/ready` | 200 after configuration resolution/coordinator startup; not installation or warmup. Otherwise 503, state and startup error. |
 | `GET /v1/capabilities` | Config/resolved/provisioning snapshots, kind states and separate `loaded`/`warm`. Provisioning feature flags are not evidence of eligible stacks or visual support; reads do not trigger downloads. |
+| `POST /v1/decide` | System 1: answers short typed questions at once, past the job queue. See [Quick decisions](#quick-decisions-system-1). |
 | `POST /v1/sessions` | 201; accepts only `tools` (native function declarations, default `[]`). Returns session ID/events path. |
 | `DELETE /v1/sessions/{id}` | Cancels session jobs and closes its socket. |
 | `POST /v1/jobs` | 202 after validation/quota admission; inference runs in a worker lane. |
@@ -225,6 +226,58 @@ while True:
     for call in step.tool_calls:
         result = run_tool(call.name, json.loads(call.arguments))
         history.append({"role": "tool", "tool_call_id": call.id, "content": result})
+```
+
+### Quick decisions (System 1)
+
+`POST /v1/decide` is the fast reaction layer beside Qwen4. A small model (H2O Lightning
+4B) reads a short situation and says how likely each allowed answer is. It writes no
+text, so a short question takes about 50 ms.
+
+```json
+{
+  "situation": "A lone rabbit sits in the grass. A huge wolf jumps out and runs at it.",
+  "questions": {
+    "what": {"type": "choice", "question": "What does the rabbit do?",
+             "options": {"flee": "run away from the danger", "fight": "attack", "hide": null}},
+    "afraid": {"type": "yes_no", "question": "Is the rabbit afraid?"},
+    "danger": {"type": "score", "question": "How dangerous is this?",
+               "levels": ["no danger", "some danger", "deadly danger"]}
+  }
+}
+```
+
+The answer has one entry per question under `answers`, plus `milliseconds`:
+
+| Type | Question | `answer` | `probabilities` |
+| --- | --- | --- | --- |
+| `choice` | `options`: 2..32 names, each with a description or `null` | the most likely name | name to share |
+| `yes_no` | - | `true` or `false` | `{"yes": ..., "no": ...}` |
+| `score` | `levels`: 2..10 texts, lowest first | index of the most likely level | one share per level; `average` is the weighted level |
+
+`probability` is the share of `answer`. Many close shares mean the model is unsure.
+
+- Limits: situation 4,000 characters, 1..8 questions, texts 500 characters, option names
+  64. The situation and one question must fit 2,048 tokens. Anything else is
+  `INVALID_SPEC` (422).
+- Questions are answered one after the other and independently: each adds about 30 ms.
+  Calls are also answered one at a time.
+- It needs no session and no job, and it never waits for Qwen4, a picture or a 3D job.
+- The model loads right after the service is ready, beside the other models, and nothing
+  evicts it. Until then (the first start downloads 2.7 GB), or if it could not start, the
+  call fails at once with `DECISION_NOT_READY` (503, retryable; `details.state` says
+  `loading`, `failed` or `skipped`). A call that finds it missing starts it again, at most
+  every 30 seconds. `DECISION_TIMEOUT` (5 s) and `DECISION_FAILED` are also 503. Keep a
+  scripted reaction for all of them.
+- The log records the time and the number of questions, never the texts; `orchestrator.timeline`
+  shows all decisions in one row. `ECHOCRADLE_DECISION_DEBUG_DIR` keeps the model server's log.
+
+```python
+decisions = client.decide(
+    "The player says to the smith: 'Your sword broke on the first hit. Truly a master.'",
+    {"mocking": {"type": "yes_no", "question": "Is the player making fun of the smith?"}})
+if decisions["mocking"].answer and decisions["mocking"].probability > 0.7:
+    ...
 ```
 
 ### JSON WebSocket and remote tools

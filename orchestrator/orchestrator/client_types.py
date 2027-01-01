@@ -110,6 +110,25 @@ class ToolOutcome:
 
 
 @dataclass(frozen=True)
+class Decision:
+    """System 1's answer to one question (``ServiceClient.decide``).
+
+    ``answer`` is the option's name (``choice``), a bool (``yes_no``) or the level's index
+    (``score``); ``probability`` is how sure the model is of it. ``probabilities`` maps every
+    option (``yes``/``no``) to its share, or lists the share of each level."""
+
+    type: Literal["choice", "yes_no", "score"]
+    answer: str | bool | int
+    probability: float
+    probabilities: JsonValue
+    #: Scores only: the average level, weighted by probability (can lie between two levels).
+    average: float | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "probabilities", freeze_json(self.probabilities))
+
+
+@dataclass(frozen=True)
 class VisualResult:
     """Verified, reusable visual artifact; payload is detached immutable bytes."""
 

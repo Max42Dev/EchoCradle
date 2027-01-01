@@ -85,6 +85,7 @@ where available, and explicit caveats are in the evidence JSON.
 | Inventory entry | Finding | Complete pipeline |
 |---|---|---|
 | Qwen4 35B-A3B UD-Q4_K_XL | Apache-2.0 declared by the original and the quantizer | Excluded: deployment/runtime closure |
+| H2O Lightning 4B Q4_K_M (System 1) | Apache-2.0 declared by the GGUF repository, by its source model and by both Qwen3.5-4B base models; `NOTICE` adds MIT credits | Excluded: runtime closure (llama.cpp, below) |
 | Whisper base.en, full precision | Upstream explicitly releases code **and weights** MIT; sherpa conversion source exists; exact published archive ID known | Excluded: shared runtime, VAD provenance, artifact binding |
 | Kokoro English v0.19 | Current upstream weights Apache-2.0; existing cached archive has Apache license; exact v0.19 voice bank/data not completely traced | Excluded: voice/data provenance and linked runtime obligations |
 | Piper Amy low | Card says dataset license “See URL”, points to mimic3, and says fine-tuned from Ryan | Excluded: no demonstrated exact voice grant/provenance; MIT engine label insufficient |
@@ -116,10 +117,10 @@ ones. Resolution also checks the RAM. The cache is planned 0.5 GiB below the bud
 every load: when evicting idle models cannot make the plan fit, the load gets the VRAM
 free now (a smaller cache, slower) instead of waiting.
 
-## Dust: actual llama.cpp binary dependency chain
+## Dust and System 1: actual llama.cpp binary dependency chain
 
-Only the Dust object worker uses llama.cpp (`llama-server`, installed by
-`python -m orchestrator.worker_setup`). It provisions two archives:
+The Dust object worker and the decision model use llama.cpp (`llama-server`, one process
+each). The service or `python -m orchestrator.worker_setup` installs it from two archives:
 
 | b13603 artifact | GitHub asset ID | Observed bytes |
 |---|---:|---:|

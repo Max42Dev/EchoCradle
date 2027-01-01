@@ -172,6 +172,29 @@
             "checked_at": "2026-12-05",
             "notes": "Official Qwen/Qwen4-35B-A3B and unsloth/Qwen4-35B-A3B-GGUF declare Apache-2.0 (LICENSE files present, repos not gated); anonymous HEAD on all three files returned 302 to the HF CDN; sha256 from HF LFS metadata and verified locally after download on 2026-12-05. Not a runtime or complete-stack approval.",
             "blockers": []
+        },
+        "h2o-lightning-4b-q4km": {
+            "descriptor_sha256": "5759fb1dc5dc3e2eda5da2d62f9e1c7600437d91db0b86434177abcbfe80e201",
+            "revision": "7b02f9d44f34355cdcc7388704154f546aa5dedd",
+            "license_expression": "Apache-2.0",
+            "license_source": "https://huggingface.co/h2oai/h2o-lightning-4b-gguf/raw/7b02f9d44f34355cdcc7388704154f546aa5dedd/LICENSE",
+            "download_source": "https://huggingface.co/h2oai/h2o-lightning-4b-gguf/resolve/7b02f9d44f34355cdcc7388704154f546aa5dedd/h2o-lightning-4b-Q4_K_M.gguf",
+            "metadata_source": "https://huggingface.co/api/models/h2oai/h2o-lightning-4b-gguf/tree/7b02f9d44f34355cdcc7388704154f546aa5dedd",
+            "sha256": null,
+            "size_bytes": null,
+            "downloads": [
+                {
+                    "url": "https://huggingface.co/h2oai/h2o-lightning-4b-gguf/resolve/7b02f9d44f34355cdcc7388704154f546aa5dedd/h2o-lightning-4b-Q4_K_M.gguf",
+                    "sha256": "5a2c555d7222bc1465fd3282abbcda7540f39f90facabe80dcc44c6e22bd48e4",
+                    "size_bytes": 2708809024
+                }
+            ],
+            "head_status": 200,
+            "anonymous_download": true,
+            "eu_commercial": true,
+            "checked_at": "2027-01-01",
+            "notes": "h2oai/h2o-lightning-4b-gguf, its source h2oai/h2o-lightning-4b (16910602) and the base models Qwen/Qwen3.5-4B (851bf6e8) and Qwen/Qwen3.5-4B-Base (1001bb4d) all declare Apache-2.0, carry the Apache 2.0 LICENSE text and are not gated. package/NOTICE names H2O.ai and Alibaba Cloud; its MIT parts (Cygnet, FlexDM, wcole3) belong to H2O's own Python shim, which is not used here. The prompt layout in the GGUF metadata follows Cygnet (MIT), so distribution must ship that notice too. Anonymous HEAD returned 302 to the HF CDN, then 200; sha256 from HF LFS metadata, verified locally after an anonymous download on 2027-01-01. Not a runtime or complete-stack approval.",
+            "blockers": []
         }
     },
     "runtimes": {

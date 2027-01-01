@@ -48,7 +48,10 @@ from uuid import uuid4
 from orchestrator import service_log, service_token
 from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
-from orchestrator.config import PARALLEL_JOBS_LIMIT, ConfigurationError, OrchestratorConfig
+from orchestrator.config import (ALWAYS_LOADED, PARALLEL_JOBS_LIMIT, ConfigurationError,
+                                 OrchestratorConfig)
+from orchestrator.hosts.base import HostError
+from orchestrator.hosts.decision import DecisionInputError
 from orchestrator.hosts.text import ContextLimitError, ImageInputError
 from orchestrator.images import (IMAGE_MEDIA_TYPES, IMAGES_BYTES_LIMIT, ImageError,
                                  inspect_image, text_only, tool_images)
@@ -56,10 +59,11 @@ from orchestrator.paths import model_store_dir
 from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.scheduler import INTERACTIVE_ROLES, Scheduler
 from orchestrator.service_protocol import (
-    ARTIFACT_LIMIT, BATCH_LIMIT, INPUT_KINDS, JSON_LIMIT, MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES,
-    PROTOCOL_VERSION, TERMINAL, TEXT_OUTPUT_LIMIT, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS,
+    ARTIFACT_LIMIT, BATCH_LIMIT, DECISION_QUESTIONS_LIMIT, INPUT_KINDS, JSON_LIMIT,
+    MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES, PROTOCOL_VERSION, SITUATION_LIMIT, TERMINAL,
+    TEXT_OUTPUT_LIMIT, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS,
     VISUAL_LIMIT,
-    BatchSpec, JobSpec, ServiceError,
+    BatchSpec, DecisionSpec, JobSpec, ServiceError,
     decode, decode_value, encode, envelope, fields, session_spec, string, uuid_string,
 )
 from orchestrator.store import ModelStore
@@ -78,6 +82,10 @@ IDLE_SECONDS = 5.0
 #: Standalone service: a job no client has asked about for this long lost its client
 #: (e.g. a killed game) and is cancelled. Session jobs end with their socket instead.
 ABANDONED_SECONDS = 60.0
+#: Least seconds between two attempts to load the decision model (it failed or died).
+DECISION_RETRY_SECONDS = 30.0
+#: A decision that takes longer than this, waiting included, is not a quick one any more.
+DECISION_SECONDS = 5.0
 QUEUED_PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources"})
 #: Schema rules a finished answer may break: a text longer than asked for or an extra
 #: field is still a usable answer, not a reason to discard a minute of writing.
@@ -527,6 +535,8 @@ class _Runtime:
         self.timeline: list[dict[str, Any]] = []
         self.preloads: dict[str, dict[str, Any]] = {}
         self.preload_task: asyncio.Task[Any] | None = None
+        self.decision_task: asyncio.Task[Any] | None = None
+        self.decision_tried = -math.inf
         self.mark("runtime_created")
         self.startup_error: dict[str, Any] | None = None
         self.diagnostics: dict[str, Any] = {"probe": None, "planned": {}, "actual": {}}
@@ -549,7 +559,7 @@ class _Runtime:
                 max_workers=(PARALLEL_JOBS_LIMIT if name in (
                     "agentic", "object_3d", "image_to_3d", "animation") else 1),
                 thread_name_prefix=name)
-            for name in (*ROLES, "control")
+            for name in (*ROLES, "decision", "control")
         }
         self.scheduler: Scheduler | None = None
         self.startup_task: asyncio.Task[Any] | None = None
@@ -631,37 +641,91 @@ class _Runtime:
         of queued jobs ahead anyway.
         """
         selections = self.facade.resolved.selections
-        order = [c for c in self.facade.config.provisioning.priority if c in selections]
+        order = [c for c in self.facade.config.provisioning.priority
+                 if c in selections and c not in ALWAYS_LOADED]
         self.mark("preload_started", order=order)
-
-        def stopping() -> bool:
-            return self.state in ("draining", "stopped")
-
         for capability in order:
-            while capability not in INTERACTIVE_ROLES and not stopping() and not self._idle():
+            while (capability not in INTERACTIVE_ROLES and not self._stopping()
+                   and not self._idle()):
                 await asyncio.sleep(0.5)
-            if stopping():
+            if self._stopping():
                 break
-            began = time.monotonic()
-            entry: dict[str, Any] = {"state": "loading", "reason": None}
-            self.preloads[capability] = entry
-
-            def mark(stage: str, capability: str = capability, entry: dict[str, Any] = entry,
-                     began: float = began) -> None:
-                entry[stage] = round(time.monotonic() - began, 3)
-                self.mark(f"{capability}.{stage}")
-
-            try:
-                await asyncio.to_thread(self.facade.preload, capability,
-                                        should_stop=stopping, mark=mark)
-                entry["state"] = "loaded"
-            except AdmissionError as exc:
-                entry["state"], entry["reason"] = "skipped", exc.code
-            except Exception as exc:  # noqa: BLE001 - one model must not stop the others
-                entry["state"], entry["reason"] = "failed", type(exc).__name__
-            entry["seconds"] = round(time.monotonic() - began, 3)
-            self.mark(f"{capability}.{entry['state']}", reason=entry["reason"])
+            await self._preload(capability)
         self.mark("preload_done")
+
+    def _stopping(self) -> bool:
+        return self.state in ("draining", "stopped")
+
+    async def _preload(self, capability: str) -> None:
+        began = time.monotonic()
+        entry: dict[str, Any] = {"state": "loading", "reason": None}
+        self.preloads[capability] = entry
+
+        def mark(stage: str) -> None:
+            entry[stage] = round(time.monotonic() - began, 3)
+            self.mark(f"{capability}.{stage}")
+
+        try:
+            await asyncio.to_thread(self.facade.preload, capability,
+                                    should_stop=self._stopping, mark=mark)
+            entry["state"] = "loaded"
+        except AdmissionError as exc:
+            entry["state"], entry["reason"] = "skipped", exc.code
+        except Exception as exc:  # noqa: BLE001 - one model must not stop the others
+            entry["state"], entry["reason"] = "failed", type(exc).__name__
+        entry["seconds"] = round(time.monotonic() - began, 3)
+        self.mark(f"{capability}.{entry['state']}", reason=entry["reason"])
+
+    def load_decisions(self) -> None:
+        """Load the decision model in the background, beside every other load: at the start,
+        and again when a decision finds it missing (it failed, did not fit or died)."""
+        if (self.state != "ready" or "decision" not in self.facade.resolved.selections
+                or (self.decision_task is not None and not self.decision_task.done())
+                or time.monotonic() - self.decision_tried < DECISION_RETRY_SECONDS):
+            return
+
+        async def load() -> None:
+            await self._preload("decision")
+            self.decision_tried = time.monotonic()
+
+        self.decision_task = asyncio.create_task(load())
+
+    async def decide(self, spec: DecisionSpec) -> dict[str, Any]:
+        """Answer at once, past the job queue; a model that is not there is an error, no wait."""
+        self.require_ready()
+        began = time.monotonic()
+        try:
+            answers = await self.native_call("decision", self.facade.decide, spec.situation,
+                                             spec.questions, began + DECISION_SECONDS)
+        except DecisionInputError as exc:
+            error = ServiceError("INVALID_SPEC", "The situation and a question are too long "
+                                                 "for the decision model.")
+            cause: Exception = exc
+        except TimeoutError as exc:
+            error = ServiceError("DECISION_TIMEOUT", "The decision took too long.", 503)
+            cause = exc
+        except HostError as exc:
+            error = ServiceError("DECISION_FAILED", "The decision model gave no usable answer.",
+                                 503)
+            cause = exc
+        except AdmissionError as exc:
+            if exc.code != "DECISION_NOT_READY":
+                raise self.service_error(exc) from exc
+            self.load_decisions()
+            loading = self.decision_task is not None and not self.decision_task.done()
+            entry = {} if loading else self.preloads.get("decision", {})
+            error = _IntegrationError(exc.code, 503, {
+                "state": "loading" if loading else entry.get("state", "not loaded"),
+                "reason": entry.get("reason")}, retryable=True)
+            cause = exc
+        else:
+            elapsed = round((time.monotonic() - began) * 1000, 1)
+            service_log.record(log, "decide", ms=elapsed, questions=len(spec.questions))
+            return {"service_instance_id": self.instance_id,
+                    "protocol_version": PROTOCOL_VERSION, "answers": answers,
+                    "milliseconds": elapsed}
+        service_log.record(log, "decide_failed", error=error.code)
+        raise error from cause
 
     def _new_scheduler(self) -> Scheduler:
         """The job scheduler over the facade's admission; its thread starts separately."""
@@ -767,6 +831,7 @@ class _Runtime:
                 self.state = "ready"
                 self.mark("ready")
                 if self.facade.config.provisioning.preload:
+                    self.load_decisions()
                     self.preload_task = asyncio.create_task(self.preload_all())
         except Exception as exc:
             error = self.service_error(exc, startup=True)
@@ -810,6 +875,7 @@ class _Runtime:
         states = snapshot.get("capabilities", {})
         kinds: dict[str, Any] = {}
         for kind, capability in (("text", "agentic"), ("tts", "tts"), ("stt", "stt"),
+                                 ("decision", "decision"),
                                  ("image", "image"), ("object_3d", "object_3d"),
                                  ("image_to_3d", "image_to_3d"), ("animate_3d", "animation")):
             diagnostic = states.get(capability, {})
@@ -850,6 +916,8 @@ class _Runtime:
                 "pcm_upload_bytes": PCM_LIMIT, "artifact_bytes": ARTIFACT_LIMIT,
                 "visual_upload_bytes": VISUAL_LIMIT,
                 "artifact_count": 256, "ttl_seconds": TTL_SECONDS,
+                "situation_characters": SITUATION_LIMIT,
+                "decision_questions": DECISION_QUESTIONS_LIMIT,
                 "max_tokens": MAX_TOKENS_LIMIT, "tts_characters": 300, "tts_seconds": 20,
             },
             "pcm": {"format": "pcm_s16le", "channels": 1, "input_sample_rate": 16000},
@@ -2071,6 +2139,10 @@ def create_app(
             runtime.close_connection(connection, code=1001)
         runtime.sessions.pop(session.id, None)
         return {"session_id": session.id, "state": "expired"}
+
+    @app.post("/v1/decide")
+    async def decide(request: Request) -> dict[str, Any]:
+        return await runtime.decide(DecisionSpec.parse(await body(request)))
 
     @app.post("/v1/jobs", status_code=202)
     async def submit_job(request: Request) -> dict[str, Any]:

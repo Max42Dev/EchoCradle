@@ -53,7 +53,7 @@ text/speech eligibility gate.**
   "pipelines": {},
   "provisioning": {
     "startup_prefetch": true,
-    "priority": ["agentic", "tts", "stt", "image", "object_3d", "image_to_3d", "animation"]
+    "priority": ["stt", "tts", "decision", "agentic", "image", "object_3d", "image_to_3d", "animation"]
   },
   "storage": {"min_free_gib": 2.0, "evict_unselected": true}
 }
@@ -86,6 +86,9 @@ text/speech eligibility gate.**
 - The text model needs no VRAM setting: it loads with all VRAM the budget leaves it, gives
   some back within 0.3 s whenever another model needs it, and takes it back 5 s after the
   last job.
+- The `decision` model (System 1) is always loaded, in both modes: nothing evicts it, and the
+  text model plans its VRAM without the 2.9 GiB it holds. It starts beside the other models,
+  not in `priority` order.
 - Both modes reuse resident models. Before loading or inference, admission rechecks
   live memory and reserves active request workspaces. Under memory pressure it
   unloads inactive models oldest-loaded-first, rechecking after each unload, and

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
@@ -55,6 +56,13 @@ TEXT_OUTPUT_LIMIT = 1024 * 1024
 DEFAULT_MAX_ROUNDS = 4
 DEFAULT_TOOL_TIMEOUT_MS = 5000
 SPEECH_DEADLINE_LIMIT_MS = 120_000
+#: Bounds of one ``/v1/decide`` request: the decision model reads short texts.
+SITUATION_LIMIT = 4000
+DECISION_TEXT_LIMIT = 500
+DECISION_NAME_LIMIT = 64
+DECISION_QUESTIONS_LIMIT = 8
+DECISION_OPTIONS_LIMIT = 32
+DECISION_LEVELS_LIMIT = 10
 #: Visual input kinds: the job kind whose output a job may consume via ``input_job``.
 INPUT_KINDS = {"image_to_3d": "image", "animate_3d": "image_to_3d"}
 #: What an ``image_to_3d`` job models: ``object`` (props, items, structures: Dust, several
@@ -218,6 +226,66 @@ def _references(data: dict[str, Any], batch: bool) -> tuple[tuple[str, ...], str
         raise ServiceError("INVALID_SPEC", "Duplicate dependency.")
     source = data.get("input_job")
     return resolved, _reference(source, batch) if source is not None else None
+
+
+def _decision_text(value: Any, maximum: int) -> str:
+    """Nonblank text in composed Unicode form (NFC), the form the decision model knows."""
+    text = unicodedata.normalize("NFC", string(value, maximum))
+    if not text.strip():
+        raise ServiceError("INVALID_SPEC", "Decision texts must not be empty.")
+    return text
+
+
+@dataclass(frozen=True)
+class DecisionSpec:
+    """A short ``situation`` and 1..8 typed ``questions`` about it (id -> question).
+
+    ``{"type": "choice", "question", "options": {name: description or null}}`` picks one of
+    2..32 named options, ``{"type": "yes_no", "question"}`` answers yes or no, and
+    ``{"type": "score", "question", "levels": [text, ...]}`` picks one of 2..10 levels,
+    lowest first. Questions are answered independently of each other."""
+
+    situation: str
+    questions: dict[str, dict[str, Any]]
+
+    @classmethod
+    def parse(cls, data: dict[str, Any]) -> DecisionSpec:
+        fields(data, {"situation", "questions"}, {"situation", "questions"})
+        questions = data["questions"]
+        if not isinstance(questions, dict) or not 1 <= len(questions) <= DECISION_QUESTIONS_LIMIT:
+            raise ServiceError("INVALID_SPEC", "A decision holds 1..8 questions by id.")
+        if any(not _REF.fullmatch(name) for name in questions):
+            raise ServiceError("INVALID_SPEC", "Question ids are 1..64 [A-Za-z0-9_.-] "
+                                               "characters.")
+        return cls(_decision_text(data["situation"], SITUATION_LIMIT),
+                   {name: cls._question(question) for name, question in questions.items()})
+
+    @staticmethod
+    def _question(data: Any) -> dict[str, Any]:
+        kind = data.get("type") if isinstance(data, dict) else None
+        extra = {"choice": {"options"}, "yes_no": set(), "score": {"levels"}}.get(
+            kind if isinstance(kind, str) else "")
+        if extra is None:
+            raise ServiceError("INVALID_SPEC", "Question type must be choice, yes_no or score.")
+        fields(data, {"type", "question", *extra}, {"type", "question", *extra})
+        question = {"type": kind, "question": _decision_text(data["question"],
+                                                             DECISION_TEXT_LIMIT)}
+        if kind == "choice":
+            options = data["options"]
+            if not isinstance(options, dict) or not 2 <= len(options) <= DECISION_OPTIONS_LIMIT:
+                raise ServiceError("INVALID_SPEC", "A choice has 2..32 options by name.")
+            question["options"] = {
+                _decision_text(name, DECISION_NAME_LIMIT):
+                    None if text is None else _decision_text(text, DECISION_TEXT_LIMIT)
+                for name, text in options.items()}
+            if len(question["options"]) != len(options):
+                raise ServiceError("INVALID_SPEC", "Duplicate option.")
+        elif kind == "score":
+            levels = data["levels"]
+            if not isinstance(levels, list) or not 2 <= len(levels) <= DECISION_LEVELS_LIMIT:
+                raise ServiceError("INVALID_SPEC", "A score has 2..10 levels, lowest first.")
+            question["levels"] = [_decision_text(level, DECISION_TEXT_LIMIT) for level in levels]
+        return question
 
 
 @dataclass(frozen=True)

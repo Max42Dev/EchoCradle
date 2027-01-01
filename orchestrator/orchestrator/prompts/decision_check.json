@@ -1,0 +1,20 @@
+{
+  "situation": "A huge wolf jumps out of the bushes and runs at a small rabbit. The rabbit's burrow is right beside it.",
+  "questions": {
+    "choice": {
+      "type": "choice",
+      "question": "What does the rabbit do?",
+      "options": {"flee": "run away into the burrow", "attack": "attack the wolf", "sleep": "lie down and sleep"}
+    },
+    "yes_no": {
+      "type": "yes_no",
+      "question": "Is the rabbit in danger?"
+    },
+    "score": {
+      "type": "score",
+      "question": "How dangerous is this for the rabbit?",
+      "levels": ["not dangerous at all", "a little dangerous", "deadly"]
+    }
+  },
+  "answers": {"choice": "flee", "yes_no": true, "score": 2}
+}

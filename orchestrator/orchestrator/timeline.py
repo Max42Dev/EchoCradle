@@ -10,8 +10,9 @@ import argparse
 import json
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Iterable
 
 from .paths import app_dir
@@ -26,6 +27,7 @@ class Row:
     state: str = "unfinished"
     spans: list[tuple[str, datetime, datetime]] = field(default_factory=list)
     waits: dict[str, float] = field(default_factory=dict)
+    note: str = ""
     _open: tuple[str, datetime, str] | None = None
 
     def enter(self, kind: str, now: datetime, why: str = "") -> None:
@@ -49,6 +51,9 @@ def read(lines: Iterable[str]) -> list[Row]:
     rows: list[Row] = []
     jobs: dict[str, Row] = {}
     loads: dict[str, Row] = {}
+    decisions: list[float] = []
+    decided: Row | None = None
+    failures: dict[str, int] = {}
     now: datetime | None = None
     for line in lines:
         stamp, found, data = line.partition(MARK)
@@ -73,6 +78,19 @@ def read(lines: Iterable[str]) -> list[Row]:
                 row.close(now)
                 row.state = "done" if kind == "loaded" else "failed"
             continue
+        if kind in ("decide", "decide_failed"):  # Hundreds of short ones share one row.
+            if decided is None:
+                decided = Row("decisions", "done")
+                rows.append(decided)
+            if kind == "decide":
+                took = float(event.get("ms", 0))
+                decisions.append(took)
+                decided.spans.append(("run", now - timedelta(milliseconds=took), now))
+            else:
+                decided.spans.append(("wait", now, now))
+                why = f"failed: {event.get('error', '?')}"
+                failures[why] = failures.get(why, 0) + 1
+            continue
         identifier = event.get("job", "?")
         if kind == "queued":
             jobs[identifier] = Row(event.get("ref") or f"{event.get('role')} {identifier}")
@@ -91,6 +109,10 @@ def read(lines: Iterable[str]) -> list[Row]:
         elif kind == "end":
             row.close(now)
             row.state = event.get("state", "?")
+    if decided is not None:
+        notes = ([f"{len(decisions)} x, median {median(decisions):.0f} ms, "
+                  f"longest {max(decisions):.0f} ms"] if decisions else [])
+        decided.note = ", ".join(notes + [f"{count} x {why}" for why, count in failures.items()])
     if now is not None:
         for row in rows:
             row.close(now)  # Still going when the log ended.
@@ -117,6 +139,8 @@ def render(rows: list[Row], width: int = 60) -> str:
             for index in range(cell(start), cell(end) + 1):
                 bar[index] = {"wait": ".", "load": "~", "run": "#", "unload": "x"}[kind]
         notes = [f"{why} {seconds:.0f}s" for why, seconds in row.waits.items() if seconds >= 1]
+        if row.note:
+            notes.append(row.note)
         if row.state not in ("succeeded", "done"):
             notes.insert(0, row.state)
         out.append(f"{row.name:{size}}  {row.spans[0][1]:%H:%M:%S} {row.seconds('wait'):6.1f} "

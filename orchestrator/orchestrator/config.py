@@ -16,11 +16,16 @@ from .paths import app_dir
 
 #: ``object_3d`` makes objects (Dust), ``image_to_3d`` living subjects (characters,
 #: creatures: the mesh the animation chain can rig); one ``image_to_3d`` job kind picks
-#: between them with its ``subject``.
-CAPABILITIES = ("agentic", "tts", "stt", "image", "object_3d", "image_to_3d", "animation")
+#: between them with its ``subject``. ``decision`` is System 1: quick typed decisions.
+CAPABILITIES = ("agentic", "tts", "stt", "decision", "image", "object_3d", "image_to_3d",
+                "animation")
 # Download and background-load order: speech and reaction models first, then the
 # reasoning LLM, then 3D/visual generation (needed only for newly entering entities).
-DEFAULT_PRIORITY = ("stt", "tts", "agentic", "image", "object_3d", "image_to_3d", "animation")
+DEFAULT_PRIORITY = ("stt", "tts", "decision", "agentic", "image", "object_3d", "image_to_3d",
+                    "animation")
+#: Loaded at the start and never unloaded for another model: a reaction that first waits for
+#: its model is no reaction. Their memory is not offered to any other role.
+ALWAYS_LOADED = frozenset({"decision"})
 #: Most jobs of one role that may run at once (a pipeline's ``parallel_jobs``).
 PARALLEL_JOBS_LIMIT = 8
 #: Text requests the loaded text model answers at once. The scheduler keeps the last one

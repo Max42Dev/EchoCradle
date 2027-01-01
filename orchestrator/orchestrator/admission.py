@@ -103,6 +103,7 @@ class RuntimeAdmission:
 
     ``retain``: roles evicted only after other idle models (interactive models: a
     player waits on their reload, nobody waits on a background worker's).
+    ``pinned``: roles never evicted once loaded.
 
     Placement-aware models (an MoE LLM split between VRAM and RAM) are re-planned at
     every load: the resolver's split is the upper bound; when evicting idle models
@@ -119,6 +120,7 @@ class RuntimeAdmission:
     def __init__(self, resolved: ResolvedConfiguration, storage: ManagedStorage,
                  hosts: dict[str, Any], snapshot: Callable[[], HardwareSnapshot],
                  load: Callable[[str], None], *, retain: Iterable[str] = (),
+                 pinned: Iterable[str] = (),
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.resolved = resolved
         self.storage = storage
@@ -135,6 +137,7 @@ class RuntimeAdmission:
         #: Roles unloaded by eviction, in order (diagnostics and restore decisions).
         self.evictions: list[str] = []
         self.retain = frozenset(retain)
+        self.pinned = frozenset(pinned)
         self._clock = clock
         #: Measured duration of each role's last successful load (its reload cost).
         self.load_seconds: dict[str, float] = {}
@@ -336,6 +339,7 @@ class RuntimeAdmission:
         candidates = [other for other in self._leases
                       if other != role and other not in self._active
                       and other not in protected and other not in self._loading
+                      and other not in self.pinned
                       and not (waits and other in self.retain)
                       and (resource is None or self._share(other, resource) > 0)]
 

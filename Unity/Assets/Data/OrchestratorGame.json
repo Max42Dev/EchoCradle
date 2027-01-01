@@ -11,6 +11,7 @@
         "agentic": "qwen4-35b-a3b-ud-q4kxl:cuda",
         "tts": "kokoro-en-v0_19:cpu",
         "stt": "sensevoice-small:cpu",
+        "decision": "h2o-lightning-4b-q4km:cuda",
         "image": "dreamshaper-8:cuda"
     },
     "storage": {
@@ -22,6 +23,7 @@
         "priority": [
             "stt",
             "tts",
+            "decision",
             "agentic",
             "image",
             "object_3d",
