@@ -27,17 +27,21 @@ namespace EchoCradle.Rpg
                 if (s.Placed < s.Count) lines.Add($"{s.Id}: only {s.Placed} of {s.Count} found room");
             List<string> open = place.Plan.Things.Select(t => t.LeftOutFor).Where(o => o.Length > 0).Distinct().OrderBy(o => o, StringComparer.Ordinal).ToList();
             if (open.Count > 0) lines.Add("Rows are left open at: " + string.Join(", ", open));
-            List<string> found = Problems(place);
+            lines.AddRange(place.KeptIn);
+            List<string> found = Problems(place, out List<string> wading);
+            found.AddRange(PlaceExits.NotContinued(place).Select(w => $"way {w.Name} of the neighbour in the {w.Side} ends at {PlacePlan.At(w.At)}: no way goes on from there"));
             problems = found.Count + done.Count(d => d.StartsWith("NOT DONE"));
             lines.Add("Problems: " + (found.Count == 0 ? "none" : found.Count.ToString()));
             lines.AddRange(found);
+            if (wading.Count > 0) lines.Add("In liquid, no problem for what belongs there: " + string.Join("; ", wading));
             List<PlaceThing> big = place.Standing.Where(t => t.Asset.IsBuilding || !t.InRow && Mathf.Max(t.Asset.FootWidth, t.Asset.FootDepth) > PlaceBuilder.Big).ToList();
             if (big.Count > 0) lines.Add("Big things: " + string.Join("; ", big.Select(t => t.Id + " " + PlacePlan.Cover(t.Box().Cover()))));
             lines.Add($"Things placed: {place.Standing.Count}, grown: {place.Grown.Count}");
             return string.Join("\n", lines);
         }
 
-        public static List<string> Problems(PlaceBuilder place)
+        /// <param name="wading">What stands in liquid and is no house; a post or a boat may, a table may not.</param>
+        public static List<string> Problems(PlaceBuilder place, out List<string> wading)
         {
             var found = new Dictionary<(string, int, string), Finding>();
             void Note(PlaceThing thing, string other, float depth, Func<float, string> text)
@@ -80,8 +84,9 @@ namespace EchoCradle.Rpg
                     top = Mathf.Max(top, h);
                     wet = Mathf.Max(wet, ground.WaterAt(p.x, p.y) - h);
                 }
-                if (wet > 0.02f) Note(t, "liquid", wet, d => $"stands in liquid, {M(d)} m deep");
-                if (!t.Joined && t.Up <= 0f && top - bottom > 0.4f) Note(t, "slope", top - bottom, d => $"stands on a slope, {M(d)} m between its corners");
+                bool inLiquid = wet > 0.02f;
+                if (inLiquid) Note(t, "liquid", wet, d => $"stands in liquid, {M(d)} m deep");
+                if (!t.Joined && t.Up <= 0f && top - bottom > 0.4f && (!inLiquid || t.Asset.IsBuilding)) Note(t, "slope", top - bottom, d => $"stands on a slope, {M(d)} m between its corners");
                 if (t.Up > 0f && !IsCarried(things, boxes, i)) Note(t, "air", t.Up, d => $"floats at height {M(d)} m, nothing below carries it");
             }
             foreach (PlaceThing house in things.Where(t => t.Asset.IsBuilding))
@@ -93,7 +98,10 @@ namespace EchoCradle.Rpg
                     if (depth > 0.02f) Note(things[k], "door of " + house.Id, depth, d => "blocks the door of " + house.Id);
                 }
             }
-            return found.Values.Select(f => PlacePlan.Range(f.Things) + " " + f.Text(f.Worst)).Concat(ClosedDoors(place, boxes)).ToList();
+            string Line(Finding f) => PlacePlan.Range(f.Things) + " " + f.Text(f.Worst);
+            bool Wades(KeyValuePair<(string, int, string other), Finding> f) => f.Key.other == "liquid" && !f.Value.Things[0].Asset.IsBuilding;
+            wading = found.Where(Wades).Select(f => Line(f.Value)).ToList();
+            return found.Where(f => !Wades(f)).Select(f => Line(f.Value)).Concat(ClosedDoors(place, boxes)).ToList();
         }
 
         private static string M(float v) => PlacePlan.Text(Mathf.Max(0.1f, v));

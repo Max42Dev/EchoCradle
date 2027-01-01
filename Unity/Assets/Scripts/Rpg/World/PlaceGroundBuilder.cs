@@ -7,13 +7,18 @@ namespace EchoCradle.Rpg
 {
     /// <summary>
     /// Turns the text map of a place into ground: blended squares, then rivers and roads, then whatever was
-    /// built (<see cref="PlaceBuilder"/>). Near its border a place becomes the plain land of the area map, so
-    /// neighbours always meet, whichever is built first.
+    /// built (<see cref="PlaceBuilder"/>). Near its border a place becomes what the <see cref="PlaceEdge"/> says, so
+    /// neighbours always meet, and lakes and hills go on across it.
     /// </summary>
     public static class PlaceGroundBuilder
     {
         private const int N = PlaceGround.Points;
-        private const float BorderFade = 16f;
+        /// <summary>Metres from the border to the place's own land.</summary>
+        private const float BorderFade = 24f;
+        /// <summary>Metres over which a lake takes on the level it has at the border.</summary>
+        private const float LevelFade = 40f;
+        /// <summary>Less than this is no shore any more.</summary>
+        public const float ShoreWet = 0.02f;
 
         private sealed class Curve
         {
@@ -64,7 +69,7 @@ namespace EchoCradle.Rpg
         {
             foreach (PlaceArea area in areas) Cover(ground, area);
             foreach (PlaceWay way in ways)
-                Pave(ground, new Curve { Points = way.Points, Width = way.Width, Line = new MapLine { Name = way.Name, Surface = way.Surface } }, ground.Bank);
+                Pave(ground, new Curve { Points = way.Points, Width = way.Width, Crossing = way.LeavesPlace, Line = new MapLine { Name = way.Name, Surface = way.Surface } }, ground.Bank);
             Level(ground, sites);
             SinkUnderBridges(ground);
         }
@@ -152,39 +157,216 @@ namespace EchoCradle.Rpg
 
         private static void Squares(PlaceGround ground, WorldAtlas atlas, float ox, float oz)
         {
-            GridMap map = ground.Map;
-            uint seed = atlas.Seed;
-            var basin = new float[N * N];
-            var basinLevel = new float[N * N];
-            for (int iz = 0; iz < N; iz++)
-            for (int ix = 0; ix < N; ix++)
+            (float[] wet, float[] depth, float[] land, PlaceEdge[] edges) = Wetness(ground, atlas, ox, oz);
+            var level = new float[N * N];
+            var banks = new Banks(N, N);
+            foreach ((List<int> pool, List<int> core, List<(int edge, int lake)> touched) in Pools(wet, edges))
             {
-                float x = ix - PlaceGround.Half - 1, z = iz - PlaceGround.Half - 1;
-                float wx = ox + x, wz = oz + z;
-                float land = atlas.LandHeight(wx, wz);
-                // Bent square borders, so nobody sees the grid.
-                float bx = x + 7f * TerrainNoise.Fractal(wx / 21f, wz / 21f, seed + 21u, 2);
-                float bz = z + 7f * TerrainNoise.Fractal(wx / 21f, wz / 21f, seed + 22u, 2);
-                float sx = bx / 15f + 4.5f, sz = bz / 15f + 4.5f;
-                int cx = TerrainNoise.Floor(sx), cz = TerrainNoise.Floor(sz);
-                float u = TerrainNoise.Step(0.1f, 0.9f, sx - cx), v = TerrainNoise.Step(0.1f, 0.9f, sz - cz);
-                float offset = 0f, wet = 0f, level = 0f;
-                for (int k = 0; k < 4; k++)
+                List<int> met = touched.Select(t => t.edge).Distinct().ToList();
+                float own = LevelOf(core, touched, edges, atlas, ox, oz);
+                byte liquid = LiquidIndex(ground, met.Count > 0 ? edges[met.Min()].Liquid : LiquidOf(ground, core[0]));
+                foreach (int i in pool)
                 {
-                    int qx = cx + (k & 1), qz = cz + (k >> 1);
-                    float w = ((k & 1) == 0 ? 1f - u : u) * ((k >> 1) == 0 ? 1f - v : v);
-                    if (w <= 0f) continue;
-                    MapLegend legend = map.At(qx, qz);
-                    offset += w * (Mathf.Clamp(legend.Height, -12f, 40f) + ShapeNoise(legend, wx, wz, seed));
-                    if (legend.Shape == "basin" && legend.Liquid.Length > 0) { wet += w; level += w * legend.Height; }
+                    // One flat surface; only between finished neighbours with different levels it must tilt.
+                    float x = i % N - PlaceGround.Half - 1, z = i / N - PlaceGround.Half - 1, sum = 0f, atEdge = 0f, near = 0f;
+                    foreach (int e in met)
+                    {
+                        float w = EdgeWeight(e, x, z, LevelFade);
+                        if (w <= 0f) continue;
+                        sum += w;
+                        atEdge += w * edges[e].Level[AlongEdge(e, x, z)];
+                        near = Mathf.Max(near, 1f - TerrainNoise.Step(0f, LevelFade, PlaceGround.Half - (WorldAtlas.Sides[e].dx * x + WorldAtlas.Sides[e].dy * z)));
+                    }
+                    level[i] = sum > 0f ? TerrainNoise.Lerp(own, atEdge / sum, near) : own;
+                    if (wet[i] > 0.5f) banks.Shore(i, level[i]);
+                    if (wet[i] > 0.2f) { ground.Water[i] = level[i]; ground.LiquidAt[i] = liquid; }
                 }
-                float border = PlaceGround.Half - Mathf.Max(Mathf.Abs(x), Mathf.Abs(z));
-                float inner = TerrainNoise.Step(0f, BorderFade, border);
-                int i = PlaceGround.Index(ix, iz);
-                ground.Heights[i] = land + offset * inner;
-                if (wet > 0.01f) { basin[i] = wet * inner; basinLevel[i] = level / wet; }
+                foreach (int i in pool) if (wet[i] <= 0.5f) wet[i] = Mathf.Max(wet[i], 1e-4f);
             }
-            Basins(ground, basin, basinLevel);
+            banks.Spread();
+            for (int i = 0; i < land.Length; i++)
+                ground.Heights[i] = GroundAt(wet[i], depth[i], level[i], banks.Keep(i, land[i]), new Vector2(ox + i % N - PlaceGround.Half - 1, oz + i / N - PlaceGround.Half - 1));
+            MeetEdges(ground, edges);
+        }
+
+        /// <summary>How much of a lake every point is, how deep, and the land without the lakes.</summary>
+        private static (float[] wet, float[] depth, float[] land, PlaceEdge[] edges) Wetness(PlaceGround ground, WorldAtlas atlas, float ox, float oz)
+        {
+            float[] wet = new float[N * N], depth = new float[N * N], land = new float[N * N];
+            PlaceEdge[] edges = WorldAtlas.Sides.Select(s => PlaceEdge.Of(atlas,
+                atlas.Edges.TryGetValue(WorldAtlas.EdgeKey(ground.X, ground.Y, s.dx, s.dy), out PlaceBorder border) ? border : null,
+                new Vector2(ox + s.dx * PlaceGround.Half, oz + s.dy * PlaceGround.Half), s.dx != 0)).ToArray();
+            for (int i = 0; i < land.Length; i++)
+            {
+                float x = i % N - PlaceGround.Half - 1, z = i / N - PlaceGround.Half - 1;
+                float offset;
+                (offset, wet[i], depth[i]) = Blend(ground.Map.At, x, z, ox + x, oz + z, atlas.Seed);
+                land[i] = atlas.LandHeight(ox + x, oz + z) + offset;
+                // Sometimes sooner, sometimes later, else every shore would run straight beside the border.
+                float reach = Mathf.Clamp(1.8f + 2.2f * TerrainNoise.Fractal((ox + x) / 29f, (oz + z) / 29f, atlas.Seed + 23u, 2), 1f, 3.5f); // Under 1 no border would count any more.
+                float inner = TerrainNoise.Step(0f, BorderFade, reach * (PlaceGround.Half - Mathf.Max(Mathf.Abs(x), Mathf.Abs(z))));
+                if (inner >= 1f) continue;
+                float sum = 0f, edgeWet = 0f, edgeDepth = 0f;
+                for (int e = 0; e < edges.Length; e++)
+                {
+                    float w = EdgeWeight(e, x, z, BorderFade), there = edges[e].Wet[AlongEdge(e, x, z)];
+                    sum += w;
+                    edgeWet += w * there;
+                    edgeDepth += w * there * edges[e].Depth[AlongEdge(e, x, z)];
+                }
+                float both = wet[i] * inner + edgeWet / sum * (1f - inner);
+                depth[i] = both > 0f ? (wet[i] * inner * depth[i] + edgeDepth / sum * (1f - inner)) / both : 0f;
+                wet[i] = both;
+            }
+            return (wet, depth, land, edges);
+        }
+
+        /// <summary>The lakes: all their points with the shore, those under the liquid, and the lakes of the borders they belong to.</summary>
+        private static List<(List<int> pool, List<int> core, List<(int edge, int lake)> touched)> Pools(float[] wet, PlaceEdge[] edges)
+        {
+            var found = new List<(List<int>, List<int>, List<(int, int)>)>();
+            var seen = new bool[wet.Length];
+            for (int start = 0; start < wet.Length; start++)
+            {
+                if (seen[start] || wet[start] < 0.5f) continue;
+                var pool = new List<int>();
+                var open = new Stack<int>();
+                open.Push(start);
+                seen[start] = true;
+                while (open.Count > 0)
+                {
+                    int i = open.Pop();
+                    pool.Add(i);
+                    int x = i % N, z = i / N;
+                    if (x > 0) Visit(i - 1);
+                    if (x < N - 1) Visit(i + 1);
+                    if (z > 0) Visit(i - N);
+                    if (z < N - 1) Visit(i + N);
+                }
+                void Visit(int j)
+                {
+                    if (seen[j] || wet[j] < ShoreWet) return;
+                    seen[j] = true;
+                    open.Push(j);
+                }
+                List<int> core = pool.Where(i => wet[i] >= 0.5f).ToList();
+                var touched = new HashSet<(int, int)>();
+                foreach (int i in core)
+                    for (int e = 0; e < edges.Length; e++)
+                    {
+                        float x = i % N - PlaceGround.Half - 1, z = i / N - PlaceGround.Half - 1;
+                        if (edges[e].Lakes > 0 && WorldAtlas.Sides[e].dx * x + WorldAtlas.Sides[e].dy * z >= PlaceGround.Half && edges[e].Wet[AlongEdge(e, x, z)] > 0.5f)
+                            touched.Add((e, edges[e].Lake[AlongEdge(e, x, z)]));
+                    }
+                found.Add((pool, core, touched.OrderBy(t => t).ToList()));
+            }
+            return found;
+        }
+
+        /// <summary>The level of a lake: that of the finished borders it crosses, else one for all its land.</summary>
+        private static float LevelOf(List<int> core, List<(int edge, int lake)> touched, PlaceEdge[] edges, WorldAtlas atlas, float ox, float oz)
+        {
+            List<float> settled = touched.Where(t => edges[t.edge].Settled).Select(t => edges[t.edge].Level[Array.IndexOf(edges[t.edge].Lake, t.lake)]).ToList();
+            return settled.Count > 0 ? settled.Average()
+                : LiquidLevel(core.Select(i => atlas.LandHeight(ox + i % N - PlaceGround.Half - 1, oz + i / N - PlaceGround.Half - 1)));
+        }
+
+        /// <summary>Settles the lakes that cross the new borders of a place, whose squares are already in the atlas.</summary>
+        public static void SettleLakes(WorldAtlas atlas, int placeX, int placeY, GridMap map)
+        {
+            var ground = new PlaceGround { X = placeX, Y = placeY, Seed = atlas.Seed, Map = map };
+            float ox = placeX * WorldAtlas.PlaceSize, oz = placeY * WorldAtlas.PlaceSize;
+            (float[] wet, _, _, PlaceEdge[] edges) = Wetness(ground, atlas, ox, oz);
+            float[][] levels = edges.Select(e => e.Level == null ? new float[0]
+                : Enumerable.Range(0, e.Lakes).Select(k => e.Level[Array.IndexOf(e.Lake, k)]).ToArray()).ToArray();
+            foreach ((List<int> _, List<int> core, List<(int edge, int lake)> touched) in Pools(wet, edges))
+            {
+                float level = LevelOf(core, touched, edges, atlas, ox, oz);
+                foreach ((int edge, int lake) in touched) levels[edge][lake] = level;
+            }
+            for (int e = 0; e < edges.Length; e++)
+                if (!edges[e].Settled) atlas.Edges[WorldAtlas.EdgeKey(placeX, placeY, WorldAtlas.Sides[e].dx, WorldAtlas.Sides[e].dy)].Levels = levels[e].ToList();
+        }
+
+        /// <summary>Near a border the land becomes what the border is.</summary>
+        private static void MeetEdges(PlaceGround ground, PlaceEdge[] edges)
+        {
+            const int far = PlaceGround.Half;
+            var missing = new float[edges.Length][];
+            for (int e = 0; e < edges.Length; e++)
+            {
+                (string _, int dx, int dy) = WorldAtlas.Sides[e];
+                missing[e] = Enumerable.Range(0, PlaceEdge.Count).Select(t =>
+                    edges[e].Height[t] - ground.Heights[dx != 0 ? PlaceGround.Index(dx * far + far + 1, t + 1) : PlaceGround.Index(t + 1, dy * far + far + 1)]).ToArray();
+            }
+            for (int i = 0; i < ground.Heights.Length; i++)
+            {
+                float x = i % N - far - 1, z = i / N - far - 1, inner = InnerAt(x, z);
+                if (inner >= 1f) continue;
+                float sum = 0f, add = 0f;
+                for (int e = 0; e < edges.Length; e++)
+                {
+                    float w = EdgeWeight(e, x, z, BorderFade);
+                    sum += w;
+                    add += w * missing[e][AlongEdge(e, x, z)];
+                }
+                ground.Heights[i] += add / sum * (1f - inner);
+            }
+        }
+
+        private static float InnerAt(float x, float z) => TerrainNoise.Step(0f, BorderFade, PlaceGround.Half - Mathf.Max(Mathf.Abs(x), Mathf.Abs(z)));
+
+        /// <summary>The ground of a lake, its shore and the land beside it.</summary>
+        /// <param name="depth">The height in the map: -0.4 to wade, -2 to swim.</param>
+        /// <param name="land">The land as it may be beside the lake.</param>
+        public static float GroundAt(float wet, float depth, float level, float land, Vector2 world)
+        {
+            if (wet <= 0f) return land;
+            float shore = TerrainNoise.Step(0.5f, 0.12f, wet);
+            if (wet <= 0.5f) return TerrainNoise.Lerp(level - 0.05f, land, shore);
+            float deep = Mathf.Clamp(0.3f - depth, 0.4f, 4f) + 0.15f * TerrainNoise.Smooth(world.x * 0.13f, world.y * 0.13f, 77u);
+            return level - Mathf.Max(0.05f, deep * TerrainNoise.Step(0.4f, 0.95f, wet));
+        }
+
+        private static int AlongEdge(int edge, float x, float z) =>
+            Mathf.Clamp(Mathf.RoundToInt(WorldAtlas.Sides[edge].dx != 0 ? z : x) + PlaceGround.Half, 0, PlaceGround.Half * 2);
+
+        /// <summary>How much a border counts at a point among the four: on the border itself it alone.</summary>
+        private static float EdgeWeight(int edge, float x, float z, float reach)
+        {
+            float distance = Mathf.Max(0f, PlaceGround.Half - (WorldAtlas.Sides[edge].dx * x + WorldAtlas.Sides[edge].dy * z));
+            return (1f - TerrainNoise.Step(0f, reach, distance)) / (distance * distance + 1e-4f);
+        }
+
+        /// <summary>How far the borders of the map squares are bent at a point of the world, so nobody sees the grid. Less than a square.</summary>
+        public static Vector2 Bend(float wx, float wz, uint seed) => new Vector2(
+            Mathf.Clamp(20f * TerrainNoise.Fractal(wx / 37f, wz / 37f, seed + 21u, 3), -11f, 11f),
+            Mathf.Clamp(20f * TerrainNoise.Fractal(wx / 37f, wz / 37f, seed + 22u, 3), -11f, 11f));
+
+        /// <summary>Height of the dry squares above the plain land, share and depth of a lake at a point, blended from the squares around it.</summary>
+        public static (float offset, float wet, float depth) Blend(Func<int, int, MapLegend> at, float x, float z, float wx, float wz, uint seed)
+        {
+            Vector2 bend = Bend(wx, wz, seed);
+            float sx = (x + bend.x) / 15f + 4.5f, sz = (z + bend.y) / 15f + 4.5f;
+            int cx = TerrainNoise.Floor(sx), cz = TerrainNoise.Floor(sz);
+            float u = TerrainNoise.Step(0.1f, 0.9f, sx - cx), v = TerrainNoise.Step(0.1f, 0.9f, sz - cz);
+            float offset = 0f, wet = 0f, level = 0f;
+            for (int k = 0; k < 4; k++)
+            {
+                float w = ((k & 1) == 0 ? 1f - u : u) * ((k >> 1) == 0 ? 1f - v : v);
+                if (w <= 0f) continue;
+                MapLegend legend = at(cx + (k & 1), cz + (k >> 1));
+                if (legend.Shape == "basin" && legend.Liquid.Length > 0) { wet += w; level += w * legend.Height; }
+                else offset += w * (Mathf.Clamp(legend.Height, -12f, 40f) + ShapeNoise(legend, wx, wz, seed));
+            }
+            return (wet < 1f ? offset / Mathf.Max(1f - wet, 0.05f) : 0f, wet, wet > 0f ? level / wet : 0f);
+        }
+
+        /// <summary>A liquid stands where its land is lowest, just below that: never above the land around it.</summary>
+        public static float LiquidLevel(IEnumerable<float> land)
+        {
+            List<float> sorted = land.OrderBy(h => h).ToList();
+            return sorted[sorted.Count / 50] - 0.35f;
         }
 
         private static float ShapeNoise(MapLegend legend, float x, float z, uint seed)
@@ -210,54 +392,6 @@ namespace EchoCradle.Rpg
                 }
                 case "basin": return -3f + 0.4f * TerrainNoise.Smooth(x / 8f, z / 8f, seed + 36u);
                 default: return 2.4f * TerrainNoise.Fractal(x / 34f, z / 34f, seed + 37u, 3);
-            }
-        }
-
-        /// <summary>
-        /// Connected basin squares share one flat liquid surface, and their shore is never lower than it.
-        /// The height in the map is the depth (-0.4 to wade, -2 to swim): the surface itself lies just below the banks.
-        /// </summary>
-        private static void Basins(PlaceGround ground, float[] wet, float[] legendLevel)
-        {
-            var seen = new bool[N * N];
-            for (int start = 0; start < wet.Length; start++)
-            {
-                if (seen[start] || wet[start] < 0.5f) continue;
-                var pool = new List<int>();
-                var open = new Stack<int>();
-                open.Push(start);
-                seen[start] = true;
-                float land = 0f;
-                while (open.Count > 0)
-                {
-                    int i = open.Pop();
-                    pool.Add(i);
-                    land += ground.Heights[i];
-                    int x = i % N, z = i / N;
-                    if (x > 0) Visit(i - 1);
-                    if (x < N - 1) Visit(i + 1);
-                    if (z > 0) Visit(i - N);
-                    if (z < N - 1) Visit(i + N);
-                }
-                void Visit(int j)
-                {
-                    if (seen[j] || wet[j] < 0.02f) return;
-                    seen[j] = true;
-                    open.Push(j);
-                }
-                var core = pool.Where(i => wet[i] > 0.5f).ToList();
-                // The land without the hollow (its noise is 3 m deep); above 0 the whole lake lies higher.
-                float level = core.Average(i => ground.Heights[i] + 3f - Mathf.Min(0f, legendLevel[i])) - 0.35f;
-                byte liquid = LiquidIndex(ground, LiquidOf(ground, start));
-                foreach (int i in pool)
-                {
-                    float shore = TerrainNoise.Step(0.5f, 0.12f, wet[i]);
-                    float depth = Mathf.Clamp(0.3f - legendLevel[i], 0.4f, 4f) + 0.15f * TerrainNoise.Smooth(i % N * 0.13f, i / N * 0.13f, 77u);
-                    float bed = level - depth * TerrainNoise.Step(0.4f, 0.95f, wet[i]) + 0.4f * shore;
-                    ground.Heights[i] = wet[i] > 0.5f ? bed
-                        : Mathf.Max(ground.Heights[i], TerrainNoise.Lerp(level - 0.1f, level + 0.5f, shore));
-                    if (wet[i] > 0.2f) { ground.Water[i] = level; ground.LiquidAt[i] = liquid; }
-                }
             }
         }
 
@@ -438,6 +572,14 @@ namespace EchoCradle.Rpg
             byte liquid = wet ? LiquidIndex(ground, channel.Line.Liquid) : (byte)0;
             Along(channel, half + slopeWidth + 1f, (i, d, at) =>
             {
+                if (ground.Water[i] > ground.Heights[i])
+                {
+                    // In a lake or another river it has no surface of its own: it is only the deeper part.
+                    float deep = d < half ? d / half : 1f;
+                    if (d < half) ground.Heights[i] = Mathf.Min(ground.Heights[i], TerrainNoise.Lerp(ground.Heights[i], ground.Water[i] - channel.Depth * (1f - deep * deep * deep), Inner(i, channel.Crossing)));
+                    bank[i] = Mathf.Min(bank[i], d - half);
+                    return;
+                }
                 float level = channel.Level[at] - (wet ? 0.7f : 0f), inner = Inner(i, channel.Crossing);
                 float target;
                 if (d < half) { float t = d / half; target = level - channel.Depth * (1f - t * t * t); }

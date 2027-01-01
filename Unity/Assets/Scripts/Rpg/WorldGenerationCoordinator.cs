@@ -36,6 +36,9 @@ namespace EchoCradle.Rpg
             _client = client;
         }
 
+        /// <summary>For quick tests: nobody lives anywhere, so neither their texts nor their models are made.</summary>
+        public static bool WithoutPeople { get; set; } = Array.IndexOf(Environment.GetCommandLineArgs(), "--without-people") >= 0;
+
         public async Task<WorldRepository> BuildCampaignWorldAsync(
             string playerName,
             string worldTheme,
@@ -150,7 +153,13 @@ namespace EchoCradle.Rpg
             onProgress?.Invoke("Drawing the map of the place…");
             MapLegend square = atlas.Square(x, y);
             List<AssetOrigin> things = atlas.OfferedAt(x, y, atlas.Things, 10);
-            List<AssetOrigin> surfaces = atlas.OfferedAt(x, y, atlas.Surfaces, 10);
+            List<AssetOrigin> houses = atlas.OfferedAt(x, y, atlas.Buildings, 6);
+            List<ArrivingWay> arriving = await Task.Run(() => PlaceSurroundings.Ways(repo, x, y), token);
+            // What goes on across the borders is offered first, then what is near.
+            var goOn = new HashSet<string>(WorldAtlas.Sides.Where(s => atlas.Edges.ContainsKey(WorldAtlas.EdgeKey(x, y, s.dx, s.dy)))
+                .SelectMany(s => atlas.Edges[WorldAtlas.EdgeKey(x, y, s.dx, s.dy)].Squares).Select(l => l.Surface).Concat(arriving.Select(w => w.Surface))
+                .Concat(houses.SelectMany(h => new[] { h.Thing.WallSurface, h.Thing.RoofSurface })), StringComparer.OrdinalIgnoreCase);
+            List<AssetOrigin> surfaces = atlas.Surfaces.Where(s => goOn.Contains(s.Name)).Concat(atlas.OfferedAt(x, y, atlas.Surfaces, 10)).Distinct().ToList();
             List<RegionRecord> near = WorldAtlas.Sides.Select(s => repo.RegionAt(x + s.dx, y + s.dy)).Where(r => r != null).ToList();
             SkyRecipe sky = near.FirstOrDefault()?.Map?.Sky;
             GridMap map = await WriteMapAsync("place", "place", new GameStore(repo).Values(PromptAudience.Author)
@@ -158,6 +167,9 @@ namespace EchoCradle.Rpg
                 .Set("place.description", square.Description)
                 .Set("place.north", Neighbour(repo, x, y + 1)).Set("place.south", Neighbour(repo, x, y - 1))
                 .Set("place.east", Neighbour(repo, x + 1, y)).Set("place.west", Neighbour(repo, x - 1, y))
+                .Set("area.map", PlaceSurroundings.AreaMap(atlas, x, y)).Set("place.edges", PlaceSurroundings.Edges(atlas, x, y))
+                .Set("place.arriving", string.Join("", arriving.Select(PlaceSurroundings.Describe)))
+                .Set("place.houses", string.Join("", houses.Select(h => PlaceSurroundings.Describe(h.Thing))))
                 .Set("place.lines", string.Join("; ", atlas.LinesThrough(x, y).Select(DescribeLine)))
                 .Set("place.things", string.Join("; ", things.Select(t => string.Format(CultureInfo.InvariantCulture, "{0} | object {1:0.##} x {2:0.##} x {3:0.##} | weight {4:0.##} | movable {5}", t.Name, t.Thing.Width, t.Thing.Depth, t.Thing.Height, t.Thing.Weight, t.Thing.Movable ? "yes" : "no") + (t.Thing.Foot > 0f ? string.Format(CultureInfo.InvariantCulture, " | foot {0:0.##}", t.Thing.Foot) : "") + (t.Thing.Sways > 0f ? string.Format(CultureInfo.InvariantCulture, " | sways {0:0.##}", t.Thing.Sways) : "") +
                     (t.Thing.Light.Length > 0 ? string.Format(CultureInfo.InvariantCulture, " | light {0} {1:0.#}", t.Thing.Light, t.Thing.LightReach) : ""))))
@@ -168,9 +180,22 @@ namespace EchoCradle.Rpg
                 .Set("place.names", string.Join(", ", repo.Regions.Values.Select(r => r.Name).Reverse().Take(20))), seed, token, priority);
             // A way looks the same in every place it runs through.
             List<MapLine> ways = atlas.LinesThrough(x, y).Select(l => l.Line).Where(l => !l.IsChannel).Distinct().ToList();
+            foreach (MapAsset asset in map.Assets.Where(a => a.IsBuilding)) // The same name is the same kind of house.
+            {
+                MapAsset made = houses.Find(h => string.Equals(h.Name, asset.Name, StringComparison.OrdinalIgnoreCase))?.Thing;
+                if (made == null) continue;
+                (asset.Width, asset.Depth, asset.Floors, asset.Height) = (made.Width, made.Depth, made.Floors, made.Height);
+                (asset.Roof, asset.RoofSurface, asset.WallSurface) = (made.Roof, made.RoofSurface, made.WallSurface);
+            }
             lock (repo.SyncRoot)
+            {
                 GridMapReader.LinkSurfaces(map, surfaces.Concat(atlas.Surfaces.Where(s => ways.Any(w => w.Surface == s.Name)))
                     .Select(s => s.Surface).Distinct(), ways);
+                map.FinishedSides = WorldAtlas.Sides.Where(s => repo.RegionAt(x + s.dx, y + s.dy) != null).Select(s => s.side).ToList();
+                map.Arriving = arriving;
+                atlas.ContinueEdges(x, y, map);
+            }
+            atlas.Edges = await Task.Run(() => atlas.EdgesWith(x, y, map), token);
             foreach (MapAsset asset in map.Assets) // The same name is the same model: it keeps its size and look.
             {
                 MapAsset made = atlas.Things.Find(t => string.Equals(t.Name, asset.Name, StringComparison.OrdinalIgnoreCase))?.Thing;
@@ -182,7 +207,16 @@ namespace EchoCradle.Rpg
             if (_client != null && map.Steps.Count == 0 && map.Assets.Count + map.Brief.Length > 0)
                 atlas.BuilderNotes = await new PlaceBuildingAgent(_client, _prompts).BuildAsync(land,
                     new GameStore(repo).Values(PromptAudience.Author), atlas.BuilderNotes, onProgress, token, priority);
-            PlaceGround ground = await Task.Run(() => PlaceBuilder.Replay(land), token);
+            PlaceGround ground = await Task.Run(() =>
+            {
+                string missing = PlaceExits.Complete(PlaceBuilder.Rebuild(land));
+                if (missing.Length > 0)
+                {
+                    map.Steps.Add(missing);
+                    Debug.Log($"PLACE_WAYS at={x},{y} led on by the program:\n{missing}");
+                }
+                return PlaceBuilder.Rebuild(land).Ground;
+            }, token);
 
             onProgress?.Invoke("Authoring inhabitants, landmarks, items, and plot situation…");
             return await AuthorRegionBundleAsync(repo, x, y, seed, map, ground, square, opening, token, priority);
@@ -439,7 +473,7 @@ namespace EchoCradle.Rpg
             var createdSits = new List<SituationRecord>();
 
             // Only where somebody lives there are people and a story; the wild is just the wild.
-            if (isStart || (map.People ?? square.People))
+            if (!WithoutPeople && (isStart || (map.People ?? square.People)))
             {
                 if (_client == null)
                     PopulateOfflineDeterministicRegion(repo, region, isStart ? opening : square.Description, isStart, createdChars, createdItems, createdSits);

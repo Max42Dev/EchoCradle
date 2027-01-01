@@ -82,6 +82,15 @@ namespace EchoCradle.Rpg
             return plan;
         }
 
+        /// <summary>Without people and creatures: models that fit beside the language model.</summary>
+        public RegionAppearancePlan Things()
+        {
+            var plan = new RegionAppearancePlan(RegionId);
+            foreach (KeyValuePair<string, AppearanceRequest> e in _byEntity)
+                if (e.Value.Kind == AppearanceKind.Object) plan.Add(e.Key, e.Value);
+            return plan;
+        }
+
         /// <summary>A thing of the map (plant, rock, well): the same name is the same model, in every place.</summary>
         public static string ThingId(string name) => "thing:" + (name ?? "").Trim().ToLowerInvariant();
 

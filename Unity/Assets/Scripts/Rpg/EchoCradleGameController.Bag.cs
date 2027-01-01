@@ -266,7 +266,7 @@ namespace EchoCradle.Rpg
             {
                 // The models of a place where the player is not can wait. What is finished stays stored.
                 RegionRecord here = _repo.CurrentRegion;
-                if (_modelsCts != null && _wantedPlace == null && _placesWorkAt != (here.PlaceX, here.PlaceY)) _modelsCts.Cancel();
+                if (_modelsCts != null && _wantedPlace == null && !_making.Serves(here.PlaceX, here.PlaceY)) _modelsCts.Cancel();
                 while (_sceneAssets.IsPreparingBackground) await Awaitable.NextFrameAsync(token);
                 using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {

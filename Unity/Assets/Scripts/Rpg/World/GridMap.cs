@@ -54,6 +54,9 @@ namespace EchoCradle.Rpg
         public string Brief { get; set; } = "";
         /// <summary>Place map only: the building commands, one text per step; <see cref="PlaceBuilder"/> repeats them.</summary>
         public List<string> Steps { get; set; } = new List<string>();
+        /// <summary>Place map only: the sides whose neighbour was finished before this place, and the ways that arrive from there.</summary>
+        public List<string> FinishedSides { get; set; } = new List<string>();
+        public List<ArrivingWay> Arriving { get; set; } = new List<ArrivingWay>();
         /// <summary>Place map only: somebody lives or works here. Null = not said.</summary>
         public bool? People { get; set; }
         public List<SurfaceRecipe> Surfaces { get; set; } = new List<SurfaceRecipe>();

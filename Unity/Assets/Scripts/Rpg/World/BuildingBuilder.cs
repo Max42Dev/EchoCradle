@@ -234,8 +234,10 @@ namespace EchoCradle.Rpg
                 Beam(s * half - 0.08f, s * half + 0.08f, 0.85f, 0.98f);
                 for (int i = 0; i < last; i += 2)
                 {
-                    parts.Frame = Matrix4x4.TRS(points[i], Quaternion.LookRotation(Along(i)), Vector3.one);
-                    parts.Box(0, new Vector3(s * half - 0.1f, -0.33f, -0.02f), new Vector3(s * half + 0.1f, 1.05f, 0.18f));
+                    // Turned a little: its faces never lie in the plane of the side of a bridge that crosses this one.
+                    Quaternion ahead = Quaternion.LookRotation(Along(i));
+                    parts.Frame = Matrix4x4.TRS(points[i] + ahead * new Vector3(s * half, 0f, 0.08f), ahead * Quaternion.Euler(0f, 7f, 0f), Vector3.one);
+                    parts.Box(0, new Vector3(-0.1f, -0.33f, -0.1f), new Vector3(0.1f, 1.05f, 0.1f));
                 }
                 parts.Frame = Matrix4x4.identity;
             }

@@ -40,6 +40,16 @@ namespace EchoCradle.Rpg
             return dense;
         }
 
+        /// <summary>The side on which a point of a way leaves the place; "" inside.</summary>
+        public static string SideOf(Vector2 end)
+        {
+            foreach ((string side, int dx, int dy) in WorldAtlas.Sides)
+                if (dx * end.x + dy * end.y >= PlaceGround.Half - 0.5f) return side;
+            return "";
+        }
+
+        public bool LeavesPlace => Points.Count > 0 && (SideOf(Points[0]).Length > 0 || SideOf(Points[Points.Count - 1]).Length > 0);
+
         public float Length
         {
             get
