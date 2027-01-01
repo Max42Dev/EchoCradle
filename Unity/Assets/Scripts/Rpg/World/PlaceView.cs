@@ -13,11 +13,6 @@ namespace EchoCradle.Rpg
     {
         public readonly GameObject Root;
         public readonly PlaceGround Ground;
-        private static readonly SurfaceRecipe Glass = new SurfaceRecipe
-        {
-            Name = "window glass", Base = "#1a2129", Shine = 0.95f, Metal = 0.4f,
-            Layers = { new SurfaceLayer { Pattern = "stains", Size = 2f, Color = "#222c36" } }
-        };
 
         private readonly SurfaceLibrary _surfaces;
         private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
@@ -53,8 +48,7 @@ namespace EchoCradle.Rpg
             yield return null;
             foreach (Bridge bridge in Ground.Bridges)
                 Part("Bridge", Own(BuildingBuilder.Deck(bridge)), true, Wall(bridge.Surface));
-            while (_surfaces.Get(Glass).Wall == null) yield return null;
-            var lit = new Dictionary<string, Material> { [""] = _surfaces.Get(Glass).Wall };
+            var lit = new Dictionary<string, Material>();
             var meshes = new Dictionary<MapAsset, Mesh>();
             foreach (PlacedThing house in Ground.Things.Where(t => t.Asset.IsBuilding))
             {
@@ -65,8 +59,8 @@ namespace EchoCradle.Rpg
                 string shine = house.Asset.Light.Length > 0 ? house.Asset.Light : Ground.Map.People == true ? Homely : "";
                 if (!lit.TryGetValue(shine, out Material glass))
                 {
-                    lit[shine] = glass = Own(new Material(lit[""]));
-                    glass.SetColor("_NightGlow", SurfaceBaker.ToColor(shine) * 1.3f);
+                    lit[shine] = glass = Own(new Material(Shader.Find("EchoCradle/PlaceGlass")) { name = "Glass" });
+                    if (shine.Length > 0) glass.SetColor("_NightGlow", SurfaceBaker.ToColor(shine) * 1.3f);
                 }
                 GameObject part = Part(house.Asset.Name, mesh, true, Wall(house.Asset.WallSurface), Wall(house.Asset.RoofSurface), glass);
                 part.transform.localPosition = new Vector3(house.Box.Centre.x, house.Height, house.Box.Centre.y);

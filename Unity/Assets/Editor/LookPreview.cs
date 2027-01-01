@@ -72,7 +72,7 @@ namespace EchoCradle.Editor
             foreach (string view in Arg("-views", "0,1,2,3").Split(','))
             {
                 double minutes = double.Parse(hour, CultureInfo.InvariantCulture) * 60 + 1440.4;
-                (Vector3 from, Vector3 to) = Spot(ground, heart, int.Parse(view));
+                (Vector3 from, Vector3 to) = Spot(stage, ground, heart, int.Parse(view));
                 camera.transform.position = from;
                 camera.transform.LookAt(to);
                 sky.Eye = from;
@@ -95,10 +95,19 @@ namespace EchoCradle.Editor
             sky.Dispose();
         }
 
-        /// <summary>0-3: from four sides at the height of the game camera; 4: close to a thing; 5: over the nearest water; 6: from above.</summary>
-        private static (Vector3, Vector3) Spot(PlaceGround ground, Vector2 heart, int view)
+        /// <summary>0-3: from four sides at the height of the game camera; 4: close to a thing; 5: over the nearest water; 6: from above;
+        /// 7: into a window from outside; 8: out of it from inside; 9: along the wall with the window.</summary>
+        private static (Vector3, Vector3) Spot(PreviewStage stage, PlaceGround ground, Vector2 heart, int view)
         {
             Vector3 On(float x, float z, float up) => new Vector3(x, Mathf.Max(ground.HeightAt(x, z), ground.WaterAt(x, z)) + up, z);
+            if (view >= 7)
+            {
+                (Vector3 pane, Vector3 outward) = stage.Window(heart);
+                Vector3 aside = Vector3.Cross(Vector3.up, outward);
+                if (view == 7) return (pane + outward * 2.6f + aside * 0.9f, pane);
+                if (view == 8) return (pane - outward * 1.9f - aside * 0.5f, pane);
+                return (pane + outward * 1.3f + aside * 3.2f, pane);
+            }
             if (view < 4)
             {
                 float a = (view * 90f + 25f) * Mathf.Deg2Rad;
@@ -135,6 +144,7 @@ namespace EchoCradle.Editor
         private readonly SurfaceLibrary _library;
         private readonly Transform _holder;
         private readonly HashSet<string> _dressed = new HashSet<string>();
+        private readonly List<MeshFilter> _houses = new List<MeshFilter>();
         private readonly Dictionary<string, GlbTemplate> _models = new Dictionary<string, GlbTemplate>();
 
         public PreviewStage(WorldRepository repo, SceneAssetStore store, SurfaceLibrary library)
@@ -156,6 +166,7 @@ namespace EchoCradle.Editor
             while (build.MoveNext()) await Task.Delay(1);
             var root = view.Root.transform;
             root.position = new Vector3((region.PlaceX - here.PlaceX) * WorldAtlas.PlaceSize, 0f, (region.PlaceY - here.PlaceY) * WorldAtlas.PlaceSize);
+            if (region == here) _houses.AddRange(view.Root.GetComponentsInChildren<MeshFilter>().Where(m => m.sharedMesh.subMeshCount == 3));
             RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, region.Id);
             int shown = 0, missing = 0;
             foreach (PlacedThing thing in ground.Things.Where(t => !t.Asset.IsBuilding))
@@ -184,6 +195,34 @@ namespace EchoCradle.Editor
                 shown++;
             }
             Debug.Log($"[look] {region.Name}: {shown} models shown, {missing} missing");
+        }
+
+        /// <summary>The middle of a window on a ground floor with the most room in front of it, if possible over water, and the way out of the house.</summary>
+        public (Vector3 pane, Vector3 outward) Window(Vector2 heart)
+        {
+            (Vector3, Vector3) best = (new Vector3(heart.x, 2f, heart.y), Vector3.forward);
+            float widest = -1f;
+            PlaceGround ground = _repo.GroundOf(_repo.CurrentRegion);
+            foreach (MeshFilter house in _houses)
+            {
+                Vector3[] corners = house.sharedMesh.vertices;
+                int[] glass = house.sharedMesh.GetTriangles(2);
+                for (int i = 0; i < glass.Length; i += 6) // Two triangles per face.
+                {
+                    Vector3 a = corners[glass[i]], b = corners[glass[i + 1]], c = corners[glass[i + 2]], middle = (a + c) * 0.5f;
+                    Vector3 outward = Vector3.Cross(b - a, c - a);
+                    if (outward.magnitude < 0.8f || Mathf.Abs(outward.y) > 0.1f || middle.y > 3f || Vector3.Dot(outward, middle) < 0f) continue;
+                    middle = house.transform.TransformPoint(middle);
+                    outward = house.transform.TransformDirection(outward.normalized);
+                    var front = new Vector2(middle.x + outward.x * 3f, middle.z + outward.z * 3f);
+                    float room = Mathf.Min(8f, ground.Things.Min(t => t.Box.Distance(front)));
+                    for (int far = 4; far <= 12; far += 2)
+                        if (room > 1.5f && ground.WaterAt(middle.x + outward.x * far, middle.z + outward.z * far) > ground.HeightAt(middle.x + outward.x * far, middle.z + outward.z * far)) room += 2f;
+                    if (room > widest) { widest = room; best = (middle, outward); }
+                }
+            }
+            Debug.Log($"[look] window at {best.Item1}");
+            return best;
         }
 
         private async Task<GlbTemplate> ModelAsync(RegionAppearancePlan plan, string id)

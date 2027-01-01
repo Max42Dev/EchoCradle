@@ -64,6 +64,33 @@ namespace EchoCradle.Tests
             Object.DestroyImmediate(mesh);
         }
 
+        [Test]
+        public void WindowsAreSeenThrough_AndCastNoShadow()
+        {
+            PlaceBuilder place = Builder();
+            Run(place, "put hall | 60 70 0", out _);
+            place.Plan.Map.People = true;
+            var surfaces = new SurfaceLibrary();
+            var view = new PlaceView(place.Ground, surfaces);
+            try
+            {
+                System.Collections.IEnumerator build = view.Build(5u, (x, y) => null);
+                while (build.MoveNext()) System.Threading.Thread.Sleep(1);
+                Transform hall = view.Root.transform.Find("hall");
+                Assert.That(hall.GetComponent<MeshFilter>().sharedMesh.GetTriangles(2), Is.Not.Empty);
+                Material glass = hall.GetComponent<MeshRenderer>().sharedMaterials[2];
+                Assert.That(glass.shader.name, Is.EqualTo("EchoCradle/PlaceGlass"));
+                Assert.That(glass.renderQueue, Is.GreaterThan((int)UnityEngine.Rendering.RenderQueue.Transparent), "After liquids.");
+                Assert.That(glass.passCount, Is.EqualTo(1), "No pass for shadows or depth.");
+                Assert.That(glass.GetColor("_NightGlow").r, Is.GreaterThan(0.5f), "Somebody lives here.");
+            }
+            finally
+            {
+                view.Dispose();
+                surfaces.Clear();
+            }
+        }
+
         [TestCase("put box | 20 20, 20.5 20", "overlaps")]
         [TestCase("put box | 149.9 20", "outside")]
         [TestCase("put box | 135 135", "liquid")]

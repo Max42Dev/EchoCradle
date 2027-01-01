@@ -6,7 +6,6 @@ Shader "EchoCradle/PlaceSurface"
         _MainTex ("Colour", 2D) = "grey" {}
         _Detail ("Detail", 2D) = "bump" {}
         _Glow ("Glow", Float) = 0
-        _NightGlow ("Light behind it at night", Color) = (0, 0, 0, 0)
     }
     SubShader
     {
@@ -16,7 +15,7 @@ Shader "EchoCradle/PlaceSurface"
         TEXTURE2D(_MainTex); SAMPLER(sampler_MainTex);
         TEXTURE2D(_Detail);
         CBUFFER_START(UnityPerMaterial)
-        float4 _MainTex_ST, _NightGlow;
+        float4 _MainTex_ST;
         float _Glow;
         CBUFFER_END
 
@@ -34,8 +33,6 @@ Shader "EchoCradle/PlaceSurface"
             o.metallic = d.a;
             o.occlusion = 0.55 + 0.45 * c.a;
             o.glow = c.rgb * _Glow;
-            float house = EchoHash(floor(float2(UNITY_MATRIX_M._m03, UNITY_MATRIX_M._m23) * 3.7));
-            o.glow += _NightGlow.rgb * _Night * (0.6 + 0.8 * house) * (0.75 + 0.5 * EchoNoise(i.uv.xy * 9));
             return o;
         }
         ENDHLSL
