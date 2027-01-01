@@ -586,6 +586,32 @@ public sealed class OrchestrationTransportTests
         }
     }
 
+    [Test]
+    public async Task JobList_IsToldAndCorrected_AndJobsNameTheirTask()
+    {
+        using (var service = new FakeService { StallText = true })
+        using (var stop = new CancellationTokenSource())
+        using (OrchestratorClient client = await OrchestratorClient.ConnectAsync(service.Url, "test-token"))
+        {
+            JobPlan plan = new JobPlan(client, OrchestratorPriority.Background).Expect("map", "text", 1).Expect("things", "image", 10, null, "map");
+            await plan.TellAsync();
+            await plan.Correct("things", 4).TellAsync();
+            Assert.That(service.Plans.Count, Is.EqualTo(2));
+            Assert.That(service.Plans[0].path, Is.EqualTo("/v1/plans"));
+            Assert.That(service.Plans[1].path, Is.EqualTo("/v1/plans/" + service.PlanId), "The same list, corrected.");
+            Assert.That((int)service.Plans[1].body["tasks"][1]["jobs"], Is.EqualTo(4));
+
+            await client.OpenSessionAsync(new JArray(), (name, arguments) => new JObject());
+            Task<OrchestratorJob> answer;
+            using (plan.Doing("map"))
+                answer = client.TextAsync(new JArray { new JObject { ["role"] = "user", ["content"] = "hi" } }, 32, 0.2f, 60000, null, stop.Token);
+            Assert.That(await Task.WhenAny(service.Submitted.Task, answer, Task.Delay(5000)), Is.SameAs(service.Submitted.Task));
+            Assert.That(service.TaskName, Is.EqualTo(service.PlanId + "/map"));
+            stop.Cancel();
+            try { await answer; } catch (Exception) { }
+        }
+    }
+
     /// <summary>A friend leaves while the storyteller thinks: the host's game cancels and closes in its main thread.</summary>
     [Test]
     public async Task Close_WhileAnAnswerIsAwaited_NeverBlocksTheCaller()
@@ -732,6 +758,9 @@ public sealed class OrchestrationTransportTests
         public DateTime RunningUntil = DateTime.MinValue;
         public int Submissions;
         public JObject Chances, Decision;
+        public readonly List<(string path, JObject body)> Plans = new List<(string, JObject)>();
+        public readonly string PlanId = Guid.NewGuid().ToString("D");
+        public string TaskName => (string)_spec["task"];
         public int Deletes, Cancels, Shutdowns;
 
         public FakeService()
@@ -894,6 +923,11 @@ public sealed class OrchestrationTransportTests
                             SessionToolsOnly = spec.Count == 1 && spec["tools"] is JArray;
                         }
                         body["session_id"] = _session;
+                    }
+                    else if (path.StartsWith("/v1/plans"))
+                    {
+                        using (var reader = new StreamReader(request.InputStream)) Plans.Add((path, JObject.Parse(await reader.ReadToEndAsync())));
+                        body = new JObject { ["plan_id"] = PlanId, ["open"] = 2 }; // All the service says.
                     }
                     else if (path == "/v1/jobs" && request.HttpMethod == "POST")
                     {

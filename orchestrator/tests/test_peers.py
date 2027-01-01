@@ -335,7 +335,7 @@ def test_announced_work_is_planned_and_forgotten(pair: tuple[Service, Service]) 
          "jobs": 3}]})
     assert made.status_code == 201, made.text
     plan = made.json()["plan_id"]
-    assert made.json()["open"] == 2
+    assert made.json() == {"plan_id": plan, "open": 2}
     job = host.submit(kind="text", text="who lives here?", task=f"{plan}/people")
     assert host.done(job)["state"] == "succeeded"
     path = f"/v1/plans/{plan}"
