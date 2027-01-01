@@ -35,6 +35,7 @@ namespace EchoCradle.Rpg
         private void OnLanded(float speed)
         {
             _jumped = false;
+            if (speed > HardLanding && KnockDown(_playerObject.transform.forward * 2f)) return;
             if (speed < 1.5f) return;
             _playerSquash.Push(-speed * 0.12f);
             if (speed > 7f) _tracks?.Impact(_playerObject.transform.position, 0.4f, Time.time);
@@ -65,7 +66,7 @@ namespace EchoCradle.Rpg
             }
             _tracks.EndWalkers();
 
-            _playerSquash.Step(player, Time.deltaTime);
+            _playerSquash.Step(PlayerDown ? null : player, Time.deltaTime);
             WorldObjectView target = null;
             if (_blowTarget.Length > 0) _spawnedViews.TryGetValue(_blowTarget, out target);
             if (_blowAt > 0f && Time.time >= _blowAt)

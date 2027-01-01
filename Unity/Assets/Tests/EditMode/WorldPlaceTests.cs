@@ -93,6 +93,31 @@ namespace EchoCradle.Tests
         }
 
         [Test]
+        public void Object_WeightAndMovable_AreReadAndRepaired()
+        {
+            const string text = "name: A\nlegend:\na | meadow | height 0 | surface grass\nrows:\naaaaaaaaaa\n" +
+                "assets:\ncrate | object 1 x 1 x 1 | weight 12 kg | movable yes | look a wooden crate\n" +
+                "well | object 2 x 2 x 3 | weight 900 | movable no | look a stone well\n" +
+                "pebble | object 0.2 x 0.2 x 0.2 | weight -4 | movable free | look a grey pebble\n" +
+                "barrel | object 1 x 1 x 1 | look an oak barrel\n" +
+                "statue | object 1 x 1 x 2 | weight 90000 | movable push | look a marble statue\n" +
+                "surfaces:\ngrass | #405020 | strands 0.3 #608030 | shine 0.1";
+            GridMap map = GridMapReader.Read(text);
+            MapAsset crate = map.Assets.Single(a => a.Name == "crate"), well = map.Assets.Single(a => a.Name == "well");
+            MapAsset pebble = map.Assets.Single(a => a.Name == "pebble"), barrel = map.Assets.Single(a => a.Name == "barrel");
+            MapAsset statue = map.Assets.Single(a => a.Name == "statue");
+            Assert.That(crate.Weight, Is.EqualTo(12f));
+            Assert.That(crate.Movable, Is.True);
+            Assert.That(well.Weight, Is.EqualTo(900f));
+            Assert.That(well.Movable, Is.False);
+            Assert.That(pebble.Weight, Is.EqualTo(2.4f).Within(0.001f), "No sensible weight: it comes from the size.");
+            Assert.That(pebble.Movable, Is.True);
+            Assert.That(barrel.Movable, Is.False, "Missing movable means fixed.");
+            Assert.That(barrel.Weight, Is.EqualTo(300f));
+            Assert.That(statue.Weight, Is.EqualTo(16000f), "Nothing is heavier than solid iron.");
+        }
+
+        [Test]
         public void Liquid_AlwaysStandsInAHollow_AndNoneIsDry()
         {
             GridMap map = GridMapReader.Read("name: A\nlegend:\na | shore | height 0 | shape flat | liquid none | surface mud\n" +

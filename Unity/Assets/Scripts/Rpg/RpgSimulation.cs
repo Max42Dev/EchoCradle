@@ -214,6 +214,7 @@ namespace EchoCradle.Rpg
                     if (attacker.Progression.Resources.TryGetValue(integrityId, out ResourcePoolState pool))
                         pool.Current = Math.Max(1, pool.Maximum / 3);
                     attacker.IsDefeated = false;
+                    repo.PlayerKnockouts++;
                     repo.AdvanceTime(60);
                     msgParts.Add($"{attacker.Name} was knocked out, losing an hour before staggering back up.");
                 }

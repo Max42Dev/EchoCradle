@@ -159,7 +159,7 @@ namespace EchoCradle.Rpg
                 .Set("place.north", Neighbour(repo, x, y + 1)).Set("place.south", Neighbour(repo, x, y - 1))
                 .Set("place.east", Neighbour(repo, x + 1, y)).Set("place.west", Neighbour(repo, x - 1, y))
                 .Set("place.lines", string.Join("; ", atlas.LinesThrough(x, y).Select(DescribeLine)))
-                .Set("place.things", string.Join("; ", things.Select(t => string.Format(CultureInfo.InvariantCulture, "{0} | object {1:0.##} x {2:0.##} x {3:0.##}", t.Name, t.Thing.Width, t.Thing.Depth, t.Thing.Height) + (t.Thing.Foot > 0f ? string.Format(CultureInfo.InvariantCulture, " | foot {0:0.##}", t.Thing.Foot) : "") + (t.Thing.Sways > 0f ? string.Format(CultureInfo.InvariantCulture, " | sways {0:0.##}", t.Thing.Sways) : "") +
+                .Set("place.things", string.Join("; ", things.Select(t => string.Format(CultureInfo.InvariantCulture, "{0} | object {1:0.##} x {2:0.##} x {3:0.##} | weight {4:0.##} | movable {5}", t.Name, t.Thing.Width, t.Thing.Depth, t.Thing.Height, t.Thing.Weight, t.Thing.Movable ? "yes" : "no") + (t.Thing.Foot > 0f ? string.Format(CultureInfo.InvariantCulture, " | foot {0:0.##}", t.Thing.Foot) : "") + (t.Thing.Sways > 0f ? string.Format(CultureInfo.InvariantCulture, " | sways {0:0.##}", t.Thing.Sways) : "") +
                     (t.Thing.Light.Length > 0 ? string.Format(CultureInfo.InvariantCulture, " | light {0} {1:0.#}", t.Thing.Light, t.Thing.LightReach) : ""))))
                 .Set("builder.notes", atlas.BuilderNotes)
                 .Set("place.surfaces", string.Join(", ", surfaces.Select(s => s.Name)))

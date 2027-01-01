@@ -117,6 +117,7 @@ namespace EchoCradle.Rpg
             // Things are numbered "name 3": a number at the end of a name would be ambiguous.
             var asset = new MapAsset { Name = Regex.Replace(name, @"\s+\d+$", "") };
             List<float> size = null;
+            float weight = 0f;
             foreach (string cell in cells.Skip(1))
             {
                 (string key, string value) = KeyValue(cell);
@@ -134,6 +135,8 @@ namespace EchoCradle.Rpg
                         break;
                     case "walls": case "wall": asset.WallSurface = value; break;
                     case "sways": case "sway": asset.Sways = Clamp(Num(value, 0.5f), 0f, 1f); break;
+                    case "weight": weight = Num(value, 0f); break;
+                    case "movable": case "move": asset.Movable = Yes(value); break;
                     case "light":
                         Match shine = Hex.Match(value);
                         asset.Light = shine.Success ? shine.Value : "#ffc070";
@@ -147,6 +150,9 @@ namespace EchoCradle.Rpg
             asset.Width = Clamp(size.Count > 0 ? size[0] : least * 2f, least, 60f);
             asset.Depth = Clamp(size.Count > 1 ? size[1] : asset.Width, least, 60f);
             asset.Height = asset.IsBuilding ? BuildingBuilder.HeightOf(asset) : Clamp(size.Count > 2 ? size[2] : asset.Width, 0.05f, 60f);
+            // Nothing is lighter than a basket of its size or heavier than solid iron; no weight given: like wood with gaps.
+            float space = asset.Width * asset.Depth * asset.Height;
+            asset.Weight = Math.Max(0.05f, weight > 0f ? Clamp(weight, space * 5f, space * 8000f) : space * 300f);
             map.Assets.Add(asset);
         }
 
@@ -338,5 +344,12 @@ namespace EchoCradle.Rpg
         }
 
         private static float Clamp(float v, float min, float max) => Math.Max(min, Math.Min(max, v));
+
+        /// <summary>"yes", "free", "push" and the like make a thing movable; anything else, such as "no" or "fixed", does not.</summary>
+        private static bool Yes(string value)
+        {
+            string word = Regex.Match(value, "[a-zA-Z]+").Value.ToLowerInvariant();
+            return new[] { "yes", "true", "free", "push", "loose" }.Contains(word);
+        }
     }
 }

@@ -26,6 +26,10 @@ namespace EchoCradle.Rpg
         public string Light { get; set; } = "";
         /// <summary>Metres this light reaches.</summary>
         public float LightReach { get; set; }
+        /// <summary>Kilograms; decides how hard a movable object is to push.</summary>
+        public float Weight { get; set; } = 1f;
+        /// <summary>Stands loose: it can be pushed, knocked over and falls. False for anything fixed or rooted.</summary>
+        public bool Movable { get; set; }
         /// <summary>How many stand in the finished place; an asset that is not used needs no model.</summary>
         public int Placed { get; set; }
 
