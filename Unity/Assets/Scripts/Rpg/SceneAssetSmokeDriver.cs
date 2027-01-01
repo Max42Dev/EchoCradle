@@ -17,7 +17,7 @@ namespace EchoCradle.Rpg
     /// raycast/interaction paths, saves and writes scene-asset-smoke.json. No fakes.
     /// With --scene-asset-smoke-quick it talks, walks into the next place and talks again.
     /// With --scene-asset-smoke-feel it talks with somebody (soft background) and fights until a blow lands.
-    /// With --scene-asset-smoke-motion it stops after the animation checks (walk, run, jump).
+    /// With --scene-asset-smoke-motion it stops after the animation checks (everybody's idle, the player's walk, run, jump).
     /// </summary>
     public sealed class SceneAssetSmokeDriver : MonoBehaviour
     {
@@ -260,6 +260,8 @@ namespace EchoCradle.Rpg
                 }))
             });
 
+            yield return CheckIdle(steps, characters);
+
             WorldObjectView player = characters.FirstOrDefault(v => v.Kind == WorldObjectKind.Player);
             CharacterMotion playerMotion = player != null ? player.GetComponentInChildren<CharacterMotion>() : null;
             if (playerMotion == null || !playerMotion.IsAnimated) yield break;
@@ -307,6 +309,104 @@ namespace EchoCradle.Rpg
                 ["landed"] = !_game.PlayerAirborne,
                 ["clipWindow"] = playerMotion.TryGetWindow(CharacterMotion.Jump, out ClipWindow jw) ? jw.ToString() : "whole clip"
             });
+        }
+
+        /// <summary>
+        /// Measures every animated character while it stands: how far its bones turn and its joints
+        /// travel over a few seconds, the largest step between two frames (a visible jerk), and the
+        /// place in the idle clip (people must not move in step). Two close-ups of each NPC.
+        /// </summary>
+        private IEnumerator CheckIdle(JArray steps, List<WorldObjectView> characters)
+        {
+            const float seconds = 6f;
+            var tracks = characters.Select(v => (view: v, motion: v.GetComponentInChildren<CharacterMotion>(),
+                    skin: v.GetComponentInChildren<SkinnedMeshRenderer>()))
+                .Where(t => t.motion != null && t.motion.IsAnimated && t.skin != null)
+                .Select(t => new IdleTrack(t.view, t.motion, t.skin.bones.Where(b => b != null).ToArray())).ToList();
+            var startTimes = tracks.Select(t => t.Motion.LoopTime).ToList();
+            for (float end = Time.time + seconds; Time.time < end;)
+            {
+                foreach (IdleTrack track in tracks) track.Sample();
+                yield return null;
+            }
+            bool apart = true;
+            for (int i = 0; i < startTimes.Count; i++)
+                for (int j = i + 1; j < startTimes.Count; j++)
+                    apart &= Mathf.Abs(startTimes[i] - startTimes[j]) > 0.05f;
+            steps.Add(new JObject
+            {
+                ["step"] = "characters_idle",
+                ["ok"] = tracks.Count > 0 && apart && tracks.All(t => t.Motion.CurrentLoop == CharacterMotion.Idle &&
+                    t.Travel >= CharacterIdle.VisibleTravelShare * t.Height && t.LargestStep < 0.03f),
+                ["seconds"] = seconds, ["startApart"] = apart,
+                ["characters"] = new JArray(tracks.Select((t, i) => new JObject
+                {
+                    ["entity"] = t.View.EntityId, ["kind"] = t.View.Kind.ToString(), ["loop"] = t.Motion.CurrentLoop,
+                    ["startTime"] = Math.Round(startTimes[i], 2), ["boneTurnDegrees"] = Math.Round(t.Turn, 1),
+                    ["jointTravelCm"] = Math.Round(t.Travel * 100f, 1), ["largestStepCm"] = Math.Round(t.LargestStep * 100f, 2)
+                }))
+            });
+            foreach (IdleTrack track in tracks.Where(t => t.View.Kind == WorldObjectKind.Npc))
+            {
+                FrameEntity(track.View);
+                string name = "idle-" + track.View.EntityId.Replace('.', '-');
+                yield return Shot(name + "-a");
+                yield return new WaitForSeconds(1f);
+                yield return Shot(name + "-b");
+            }
+            _game.ClearCameraOverride();
+        }
+
+        /// <summary>What the bones of one standing character did, sampled every frame.</summary>
+        private sealed class IdleTrack
+        {
+            public readonly WorldObjectView View;
+            public readonly CharacterMotion Motion;
+            private readonly Transform[] _bones;
+            private readonly Quaternion[] _first;
+            private readonly Bounds[] _boxes;
+            private readonly Vector3[] _last;
+            private bool _sampled;
+
+            /// <summary>Largest turn of a bone away from its first pose, in degrees.</summary>
+            public float Turn { get; private set; }
+            /// <summary>Largest distance a joint covers, in metres.</summary>
+            public float Travel => _boxes.Max(b => b.size.magnitude);
+            /// <summary>Largest distance a joint moved between two frames, in metres.</summary>
+            public float LargestStep { get; private set; }
+            /// <summary>From the lowest to the highest joint, in metres.</summary>
+            public float Height => _last.Max(p => p.y) - _last.Min(p => p.y);
+
+            public IdleTrack(WorldObjectView view, CharacterMotion motion, Transform[] bones)
+            {
+                View = view;
+                Motion = motion;
+                _bones = bones;
+                _first = new Quaternion[bones.Length];
+                _boxes = new Bounds[bones.Length];
+                _last = new Vector3[bones.Length];
+            }
+
+            public void Sample()
+            {
+                for (int i = 0; i < _bones.Length; i++)
+                {
+                    Vector3 p = _bones[i].position;
+                    if (!_sampled)
+                    {
+                        _first[i] = _bones[i].localRotation;
+                        _boxes[i] = new Bounds(p, Vector3.zero);
+                    }
+                    else
+                    {
+                        Turn = Mathf.Max(Turn, Quaternion.Angle(_first[i], _bones[i].localRotation));
+                        LargestStep = Mathf.Max(LargestStep, Vector3.Distance(_last[i], p));
+                        _boxes[i].Encapsulate(p);
+                    }
+                    _last[i] = p;
+                }
+                _sampled = true;
+            }
         }
 
         /// <summary>
