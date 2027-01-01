@@ -1496,7 +1496,7 @@ class _Runtime:
             if spec.kind == "image":
                 self.facade.generate_image(
                     spec.text, output, seed=spec.seed, negative_prompt=spec.negative_prompt,
-                    pose=spec.pose,
+                    pose=spec.pose, frame=spec.frame,
                     should_stop=job.should_stop, ticket=ticket,
                 )
             else:

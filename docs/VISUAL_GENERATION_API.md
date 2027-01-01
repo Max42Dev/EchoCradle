@@ -27,7 +27,7 @@ no default stack currently passes. Its feature flag does not enable visual stage
 
 | Job kind | Input | Output |
 | --- | --- | --- |
-| `image` | `text`, required `seed`, optional `negative_prompt`, optional `pose` (`standing`) | PNG |
+| `image` | `text`, required `seed`, optional `negative_prompt`, optional `pose` (`standing`) or `frame` (`panel`, `button`) | PNG |
 | `image_to_3d` | `input_artifact_id` (PNG), required `seed`, required `subject` (`object` or `living`) | static GLB |
 | `animate_3d` | `input_artifact_id` (static GLB), required `seed` | rigged, textured GLB with the experiment's five animation clips |
 
@@ -35,6 +35,11 @@ no default stack currently passes. Its feature flag does not enable visual stage
 result shows one whole person with free arms and legs and no stand or background, which
 is what `animate_3d` needs to find a skeleton. Use it for humanoids that get animated;
 leave it out for creatures and objects.
+
+`frame: "panel"` or `"button"` makes a menu frame in the asked style. The picture starts
+from a drawn frame and is cut out around it: the PNG has an alpha channel, and the outside
+and the middle (where the text goes) are transparent. The sizes are fixed, see
+`visual_workers/menu_frames.py`; the game draws them in `MenuSkin.cs`.
 
 `subject` picks the 3D pipeline (role) and is required on every `image_to_3d` job:
 

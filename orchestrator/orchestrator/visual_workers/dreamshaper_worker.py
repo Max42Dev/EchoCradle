@@ -2,9 +2,10 @@
 
 Runs in the 0110 worker interpreter (Diffusers, offline, local snapshot only) under
 ``resident.py``: ``load`` builds the fp16 pipeline once, ``run`` renders one PNG per job
-from a server-written spec (prompt, negative prompt, seed, size, steps, guidance, pose).
+from a server-written spec (prompt, negative prompt, seed, size, steps, guidance, pose, frame).
 With pose ``standing`` the picture starts from a drawn mannequin (image-to-image), so it
-shows one whole person with free arms and legs, which a prompt alone does not ensure. The
+shows one whole person with free arms and legs, which a prompt alone does not ensure. With
+``frame`` it starts from a drawn menu frame and is cut out around it (``menu_frames``). The
 seeded CUDA generator makes a job reproducible; nothing is downloaded.
 """
 from __future__ import annotations
@@ -14,6 +15,8 @@ import json
 import time
 from pathlib import Path
 from typing import Any
+
+import menu_frames
 
 #: Share of the steps that repaint the mannequin: the pose stays, everything else is new.
 POSE_STRENGTH = 0.85
@@ -88,8 +91,9 @@ def _spec(path: Path) -> dict[str, Any]:
     spec = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(spec, dict)
             or set(spec) != {"prompt", "negative_prompt", "seed", "width", "height",
-                             "steps", "guidance", "pose"}
+                             "steps", "guidance", "pose", "frame"}
             or spec["pose"] not in (None, "standing")
+            or spec["frame"] not in (None, *menu_frames.FRAMES)
             or not isinstance(spec["prompt"], str) or not isinstance(spec["negative_prompt"], str)
             or any(type(spec[key]) is not int for key in ("seed", "width", "height", "steps"))
             or not 0 <= spec["seed"] < 2 ** 32
@@ -108,7 +112,11 @@ def run(state: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     settings = dict(prompt=spec["prompt"], negative_prompt=spec["negative_prompt"],
                     num_inference_steps=spec["steps"], guidance_scale=spec["guidance"],
                     generator=generator)
-    if spec["pose"]:
+    if spec["frame"]:
+        shape = menu_frames.draw(spec["frame"], spec["width"], spec["seed"])
+        image = menu_frames.cut(spec["frame"], state["posed"](
+            image=shape, strength=menu_frames.FRAME_STRENGTH, **settings).images[0])
+    elif spec["pose"]:
         image = state["posed"](image=mannequin(spec["width"]), strength=POSE_STRENGTH,
                                **settings).images[0]
     else:

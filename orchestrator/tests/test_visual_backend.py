@@ -655,9 +655,14 @@ def test_server_owned_image_and_motion_specs(backend, tmp_path, monkeypatch, run
     image = backend.generate_image("custom prompt", tmp_path / "im.png", seed=42, pipeline_id=IMAGE,
                                    negative_prompt="custom negative", pose="standing")
     assert specs[0] == dict(prompt="custom prompt", negative_prompt="custom negative", seed=42,
-                            width=512, height=512, steps=35, guidance=8.0, pose="standing")
+                            width=512, height=512, steps=35, guidance=8.0, pose="standing", frame=None)
     with pytest.raises(ValueError, match="pose"):
         backend.generate_image("x", tmp_path / "im.png", seed=1, pipeline_id=IMAGE, pose="lying")
+    for bad in ({"frame": "window"}, {"frame": "panel", "pose": "standing"}):
+        with pytest.raises(ValueError, match="frame"):
+            backend.generate_image("x", tmp_path / "im.png", seed=1, pipeline_id=IMAGE, **bad)
+    backend.generate_image("x", tmp_path / "frame.png", seed=1, pipeline_id=IMAGE, frame="panel")
+    assert specs.pop()["frame"] == "panel"
     mesh = backend.generate_3d(image, tmp_path / "mesh.glb", seed=42, pipeline_id=TRIPOSR)
     backend.animate_3d(mesh, tmp_path / "anim.glb", seed=42, pipeline_id=ANIMATION)
     clips, = (item for item in specs if isinstance(item, list))

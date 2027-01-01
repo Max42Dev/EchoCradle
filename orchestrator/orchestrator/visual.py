@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from .visual_workers import mesh_contract
+from .visual_workers.menu_frames import FRAMES
 
 MAX_VISUAL_BYTES = 32 * 1024 * 1024
 Stop = Callable[[], bool] | None
@@ -1082,6 +1083,7 @@ class VisualBackend:
         if stage == "image":
             model = self._path("image_model")
             files += [WORKERS / "resident.py", WORKERS / "dreamshaper_worker.py",
+                      WORKERS / "menu_frames.py",
                       model / "model_index.json",
                       model / "scheduler/scheduler_config.json", model / "tokenizer/vocab.json",
                       model / "tokenizer/merges.txt", model / "tokenizer/tokenizer_config.json",
@@ -1394,6 +1396,7 @@ class VisualBackend:
 
     def generate_image(self, text: str, output: Path, *, seed: int, pipeline_id: str,
                        negative_prompt: str = "", pose: str | None = None,
+                       frame: str | None = None,
                        should_stop: Stop = None) -> Path:
         if not isinstance(text, str) or not 1 <= len(text) <= 24576:
             raise ValueError("text must contain 1..24576 characters")
@@ -1401,12 +1404,14 @@ class VisualBackend:
             raise ValueError("negative_prompt must contain at most 24576 characters")
         if pose not in (None, "standing"):
             raise ValueError("pose must be standing or absent")
+        if frame is not None and (frame not in FRAMES or pose):
+            raise ValueError("frame must be panel or button, without a pose")
 
         def build(scratch: Path, run: Callable[..., None], call: Callable[..., Any]) -> Path:
             spec = scratch / "spec.json"
             spec.write_text(json.dumps(dict(prompt=text, negative_prompt=negative_prompt,
                                            seed=seed, width=512, height=512, steps=35,
-                                           guidance=8.0, pose=pose)), encoding="utf-8")
+                                           guidance=8.0, pose=pose, frame=frame)), encoding="utf-8")
             result = scratch / "reference.png"
             call(["--spec", str(spec), "--output", str(result)])
             return result

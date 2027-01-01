@@ -19,6 +19,7 @@ change or restart is needed.
 | `text/shorten` | Makes the short versions |
 | `image/object`, `character`, `creature` | Pictures the 3D models are made from |
 | `image/thing` | The same for plants, rocks and other things of a map; without the world's style |
+| `image/menu_panel`, `image/menu_button` | The frames of the menus, once per world. The drawn shape they start from is in `orchestrator/visual_workers/menu_frames.py` |
 
 The service's own texts are in `orchestrator/orchestrator/prompts/`.
 
