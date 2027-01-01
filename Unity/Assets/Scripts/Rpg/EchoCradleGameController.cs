@@ -716,7 +716,7 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>Who or what is under a point of the screen, if nothing solid is in front of it.</summary>
-        private WorldObjectView ViewAt(Vector3 screenPoint)
+        public WorldObjectView ViewAt(Vector3 screenPoint)
         {
             if (_mainCamera == null || _phase != GamePhase.Exploring) return null;
             Ray ray = _mainCamera.ScreenPointToRay(screenPoint);

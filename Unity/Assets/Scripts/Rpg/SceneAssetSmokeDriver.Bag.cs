@@ -63,7 +63,11 @@ namespace EchoCradle.Rpg
             if (thing != null)
             {
                 _game.HoldItem(thing.Id);
-                _game.BagPointer = new Vector3(Screen.width * 0.5f, Screen.height * 0.9f);
+                _game.ClearCameraOverride();
+                yield return new WaitForSeconds(0.5f);
+                Vector3 free = new Vector3(Screen.width * 0.4f, Screen.height * 0.6f); // Not on a person: that would be a gift.
+                while (_game.ViewAt(free) != null && free.y > Screen.height * 0.2f) free.y -= 20f;
+                _game.BagPointer = free;
                 yield return null;
                 _game.ReleaseItem();
                 bool lies = thing.OwnerEntityId == "" && thing.RegionId == repo.CurrentRegion.Id;
