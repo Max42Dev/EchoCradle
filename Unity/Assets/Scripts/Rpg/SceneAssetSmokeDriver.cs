@@ -487,6 +487,10 @@ namespace EchoCradle.Rpg
                 ["placesShown"] = _game.ShownPlaceCount, ["borderMessage"] = _game.LastBorderMessage
             });
             yield return LookAround("next-place");
+            _game.OpenTab(HudTab.Map); // Two real neighbours side by side: do they fit together?
+            yield return new WaitForSeconds(5f); // The squares are painted on a worker thread.
+            yield return Shot("large-map");
+            _game.OpenTab(HudTab.None);
             yield return Talk("chat_after_walk", "What happened here before I arrived?");
             repo.SaveToDisk();
             report["saveFolder"] = repo.SaveFolder;
