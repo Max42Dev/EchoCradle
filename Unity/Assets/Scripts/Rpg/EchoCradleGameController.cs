@@ -118,7 +118,7 @@ namespace EchoCradle.Rpg
         private bool _textFieldFocused;
         private bool _focusChatRequested;
         private bool _clearFocusRequested;
-        private bool _escapeLeftField; // This Esc press already did its work in OnGUI.
+        private bool _keyLeftField; // This Esc or Enter press already did its work in OnGUI.
         private bool _automated;
         private bool _cameraOverride;
         private readonly RaycastHit[] _selectionHits = new RaycastHit[16];
@@ -575,18 +575,18 @@ namespace EchoCradle.Rpg
             // Alt+Tab and Alt+Esc switch windows; they must not change mouse look as well.
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
             bool panelOpen = _activeTab != HudTab.None;
-            if (Input.GetKeyDown(KeyCode.Escape) && !altHeld && !_escapeLeftField)
+            if (Input.GetKeyDown(KeyCode.Escape) && !altHeld && !_keyLeftField)
             {
                 MouseLookMode.EscapeAction action = _mouseLook.Escape(typing, panelOpen);
                 if (action == MouseLookMode.EscapeAction.LeaveTextField) _clearFocusRequested = true;
                 else if (action == MouseLookMode.EscapeAction.ClosePanel) ToggleTab(_activeTab);
             }
-            _escapeLeftField = false;
             if (!typing)
             {
                 if (Input.GetKeyDown(KeyCode.Tab) && !altHeld) _mouseLook.Toggle(panelOpen);
-                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) _focusChatRequested = true;
+                if (!_keyLeftField && (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))) _focusChatRequested = true;
             }
+            _keyLeftField = false;
 
             // Camera: the mouse while the cursor is captured, right-drag while it is free, Q/E, scroll zoom.
             if (_cursorCaptured || (Input.GetMouseButton(1) && GUIUtility.hotControl == 0))
@@ -1903,7 +1903,7 @@ namespace EchoCradle.Rpg
                 if (current.keyCode == KeyCode.Escape && wasTyping)
                 {
                     _clearFocusRequested = true;
-                    _escapeLeftField = true;
+                    _keyLeftField = true;
                     current.Use();
                 }
                 // Tab toggles mouse look; the GUI would also move the keyboard into the chat box.
@@ -2140,13 +2140,14 @@ namespace EchoCradle.Rpg
             DrawFeedBox(new Rect(x + 20f, feedY, w - 40f, Screen.height - 114f - feedY));
 
             float iy = Screen.height - 100f;
+            bool enter = ChatEntry.IsEnter(Event.current); // Asked first: the field uses the key up.
             GUI.SetNextControlName("ChatBox");
             _chatInput = GUI.TextField(new Rect(x + 20f, iy, w - 290f, 36f), _chatInput, 600, _inputStyle);
 
-            GUI.enabled = !_busy && _interviewWaitingInput;
-            if ((GUI.Button(new Rect(x + w - 262f, iy, 108f, 36f), "Send", _buttonStyle) ||
-                 (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return && GUI.GetNameOfFocusedControl() == "ChatBox"))
-                && !string.IsNullOrWhiteSpace(_chatInput))
+            bool canSend = !_busy && _interviewWaitingInput;
+            GUI.enabled = canSend;
+            bool sendPressed = GUI.Button(new Rect(x + w - 262f, iy, 108f, 36f), "Send", _buttonStyle);
+            if (ChatEntry.Decide(sendPressed, enter && GUI.GetNameOfFocusedControl() == "ChatBox", canSend, _chatInput) == ChatEntry.Action.Send)
             {
                 string send = _chatInput;
                 _chatInput = "";
@@ -2336,23 +2337,24 @@ namespace EchoCradle.Rpg
             }
 
             GUI.Label(new Rect(barX + 76f, barY + 8f, 95f, 28f), modeLabel, _feedStyle);
+            bool enter = ChatEntry.IsEnter(Event.current); // Asked first: the field uses the key up.
             GUI.SetNextControlName("ChatBox");
             _chatInput = DrawTextField(new Rect(barX + 172f, barY + 2f, barW - 418f, 36f), _chatInput, 600, _inputStyle);
 
             GUI.enabled = !_busy;
-            bool enterInChat = Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return &&
-                               GUI.GetNameOfFocusedControl() == "ChatBox";
-            if ((DrawButton(new Rect(barX + barW - 240f, barY + 2f, 104f, 36f), "Act / Say", _buttonStyle) || enterInChat)
-                && !string.IsNullOrWhiteSpace(_chatInput))
+            bool sayPressed = DrawButton(new Rect(barX + barW - 240f, barY + 2f, 104f, 36f), "Act / Say", _buttonStyle);
+            enter &= GUI.GetNameOfFocusedControl() == "ChatBox";
+            ChatEntry.Action entry = ChatEntry.Decide(sayPressed, enter, !_busy, _chatInput);
+            if (entry != ChatEntry.Action.None)
+            {
+                _clearFocusRequested = true; // Back to mouse look; Enter opens the chat box again.
+                _keyLeftField = enter;
+            }
+            if (entry == ChatEntry.Action.Send)
             {
                 string send = _chatInput;
                 _chatInput = "";
                 _ = SubmitInterviewOrChatAsync(send);
-                _clearFocusRequested = true; // Back to mouse look; Enter opens the chat box again.
-            }
-            else if (enterInChat)
-            {
-                _clearFocusRequested = true; // Enter on an empty line closes the chat box.
             }
             GUI.enabled = true;
 
@@ -2561,13 +2563,13 @@ namespace EchoCradle.Rpg
                 float gy = DrawText(rect.x + 12f, rect.y + 36f, rect.width - 24f,
                     "Ask the agentic LLM (by text or voice) to fix clipping, unstuck you, spawn missing items/NPCs/boxes, unlock exits, resolve quests, or reshape the world:", _feedStyle, 52f) + 6f;
 
+                bool enter = ChatEntry.IsEnter(Event.current); // Asked first: the field uses the key up.
                 GUI.SetNextControlName("GodBox");
                 _godInput = DrawTextField(new Rect(rect.x + 12f, gy, rect.width - 24f, 36f), _godInput, 600, _inputStyle);
 
                 GUI.enabled = !_busy;
-                if ((DrawButton(new Rect(rect.x + 12f, gy + 42f, rect.width - 24f, 36f), "Execute Agentic God Command", _buttonStyle) ||
-                     (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Return && GUI.GetNameOfFocusedControl() == "GodBox"))
-                    && !string.IsNullOrWhiteSpace(_godInput))
+                bool executePressed = DrawButton(new Rect(rect.x + 12f, gy + 42f, rect.width - 24f, 36f), "Execute Agentic God Command", _buttonStyle);
+                if (ChatEntry.Decide(executePressed, enter && GUI.GetNameOfFocusedControl() == "GodBox", !_busy, _godInput) == ChatEntry.Action.Send)
                 {
                     string cmd = _godInput;
                     _godInput = "";
