@@ -42,6 +42,8 @@ namespace EchoCradle.Rpg
         public string ManifestId { get; set; } = "manifest.main";
         public int Revision { get; set; } = 1;
         public List<AttributeDefinition> Attributes { get; set; } = new List<AttributeDefinition>();
+        /// <summary>The attribute that stands for bodily strength in this world; empty in worlds made without one.</summary>
+        public string StrengthAttributeId { get; set; } = "";
         public List<SkillDefinition> Skills { get; set; } = new List<SkillDefinition>();
         public List<ResourceDefinition> Resources { get; set; } = new List<ResourceDefinition>();
         public Dictionary<string, string> Aliases { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

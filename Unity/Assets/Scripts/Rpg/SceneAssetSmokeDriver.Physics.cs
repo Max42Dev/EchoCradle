@@ -50,10 +50,10 @@ namespace EchoCradle.Rpg
                 while (things.All.Any(t => t.IsMoving) && Time.time < still) yield return null;
                 yield return Shot("push-after");
                 float moved = (thing.transform.position - start).magnitude;
-                bool heavy = thing.Body.mass > PlayerPush.Strongest;
+                bool heavy = thing.Body.mass > _game.PlayerStrength;
                 steps.Add(new JObject
                 {
-                    ["step"] = "push_" + thing.name, ["ok"] = heavy ? moved < 0.01f : moved > 0.3f && !thing.IsMoving, ["kilograms"] = Math.Round(thing.Body.mass, 1),
+                    ["step"] = "push_" + thing.name, ["ok"] = heavy ? moved < 0.01f : moved > 0.3f && !thing.IsMoving, ["strength"] = Math.Round(_game.PlayerStrength), ["kilograms"] = Math.Round(thing.Body.mass, 1),
                     ["movedMetres"] = Math.Round(moved, 2), ["fromUpright"] = Math.Round(Vector3.Angle(thing.transform.up, Vector3.up)),
                     ["playerMetres"] = Math.Round(Vector3.Dot(feet - middle, direction) + away, 2), ["stillMoving"] = things.All.Count(t => t.IsMoving),
                     ["alsoMoved"] = things.All.Count(t => t != thing && t.WasMoved), ["speedNow"] = Math.Round(thing.Body.linearVelocity.magnitude, 2), ["downhill"] = Math.Round(start.y - thing.transform.position.y, 2), ["slowestFrameMs"] = Math.Round(slowest * 1000f)

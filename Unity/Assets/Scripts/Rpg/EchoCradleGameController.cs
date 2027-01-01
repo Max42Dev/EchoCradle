@@ -2505,8 +2505,9 @@ namespace EchoCradle.Rpg
                 foreach (AttributeDefinition attr in _repo.Manifest.Attributes)
                 {
                     int val = player.Progression.Attributes.TryGetValue(attr.Id, out int r) ? r : 0;
-                    float rowH = TextHeight($"{attr.Name}: {val}/5", _feedStyle, rect.width - 134f, 24f);
-                    GUI.Label(new Rect(rect.x + 16f, y, rect.width - 134f, rowH), $"{attr.Name}: {val}/5", _feedStyle);
+                    string line = attr.Id == _repo.Manifest.StrengthAttributeId ? $"{attr.Name}: {val}/5 (pushes up to {PlayerStrength:0} kg)" : $"{attr.Name}: {val}/5";
+                    float rowH = TextHeight(line, _feedStyle, rect.width - 134f, 24f);
+                    GUI.Label(new Rect(rect.x + 16f, y, rect.width - 134f, rowH), line, _feedStyle);
                     if (player.Progression.AttributePoints > 0 && val < 5 &&
                         DrawButton(new Rect(rect.x + rect.width - 110f, y, 96f, 22f), "+1 AP"))
                     {

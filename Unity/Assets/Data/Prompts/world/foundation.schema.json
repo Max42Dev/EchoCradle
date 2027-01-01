@@ -86,7 +86,7 @@
           }
         }
       },
-      "description": "Exactly 4 basic abilities that fit this world and differ clearly from each other."
+      "description": "Exactly 4 basic abilities that fit this world and differ clearly from each other. The first one is always bodily strength: who has much of it lifts, pushes and carries heavy things. Give it a name that fits this world"
     },
     "skills": {
       "type": "array",

@@ -348,6 +348,7 @@ namespace EchoCradle.Rpg
                     manifest.Attributes.Add(fb);
                 else break;
             }
+            manifest.StrengthAttributeId = manifest.Attributes[0].Id; // The prompt asks for it in the first place.
 
             manifest.Resources.Add(new ResourceDefinition
             {
@@ -836,6 +837,7 @@ namespace EchoCradle.Rpg
             return new RulesManifest
             {
                 ManifestId = "manifest.campaign",
+                StrengthAttributeId = "attr.physique",
                 Attributes = new List<AttributeDefinition>
                 {
                     new AttributeDefinition { Id = "attr.physique", Name = "Vigor", Description = $"Physical strength and endurance in {worldTheme}." },

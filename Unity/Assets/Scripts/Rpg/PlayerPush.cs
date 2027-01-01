@@ -8,8 +8,8 @@ namespace EchoCradle.Rpg
     /// </summary>
     public sealed class PlayerPush
     {
-        /// <summary>Kilograms one person can just push: a full barrel or a loaded cart.</summary>
-        public const float Strongest = 300f;
+        /// <summary>Kilograms the player can just push, from their attributes (<see cref="ProgressionKernel.PushStrength"/>).</summary>
+        public float Strength { get; set; } = 80f;
         private const float Radius = 0.35f, Tall = 1.75f, LiftOff = 0.06f;
 
         private readonly Collider[] _hits = new Collider[32];
@@ -41,24 +41,26 @@ namespace EchoCradle.Rpg
             else _body.MovePosition(feet);
         }
 
-        /// <summary>The player wants to walk this way: wakes the things in front. Returns how fast that goes, 1 = as on free ground.</summary>
-        public float Push(Vector3 feet, Vector3 direction)
+        /// <summary>The player wants to walk this way: wakes the things in front. Returns how fast that goes, at most <paramref name="pace"/>, in metres per second.</summary>
+        public float Push(Vector3 feet, Vector3 direction, float pace)
         {
             float heaviest = 0f;
-            int count = Touched(feet + direction * 0.15f, Radius + 0.07f, 0.1f);
+            // Slower before the touch: the pushing body throws what it meets at full speed.
+            int count = Touched(feet + direction * Mathf.Max(0.15f, pace * 0.05f), Radius + 0.07f, 0.1f);
             for (int i = 0; i < count; i++)
             {
                 LooseThing thing = LooseThing.Of(_hits[i]);
-                if (thing == null || thing.Body.mass > Strongest || !Ahead(_hits[i], feet, direction)) continue;
+                if (thing == null || thing.Body.mass > Strength || !Ahead(_hits[i], feet, direction)) continue;
                 heaviest = Mathf.Max(heaviest, thing.Body.mass);
             }
-            if (heaviest <= 0f) return 1f;
+            if (heaviest <= 0f) return pace;
             for (int i = 0; i < count; i++)
             {
                 LooseThing thing = LooseThing.Of(_hits[i]);
-                if (thing != null && !thing.IsMoving && thing.Body.mass <= Strongest && Ahead(_hits[i], feet, direction)) thing.Wake();
+                if (thing != null && !thing.IsMoving && thing.Body.mass <= Strength && Ahead(_hits[i], feet, direction)) thing.Wake();
             }
-            return Mathf.Lerp(1f, 0.3f, heaviest / Strongest);
+            // A basket hardly slows, a chair a little, and what is at the limit only creeps.
+            return Mathf.Min(pace, 0.4f + 6f * Mathf.Pow(1f - heaviest / Strength, 3f));
         }
 
         /// <summary>Something loose that does not give way: too heavy, or stuck against a wall. Walking away from it is always possible.</summary>
@@ -72,17 +74,20 @@ namespace EchoCradle.Rpg
             for (int i = 0; i < count; i++)
             {
                 LooseThing thing = LooseThing.Of(_hits[i]);
-                if (thing != null && thing.IsMoving && Ahead(_hits[i], feet, direction) && IsStuck(thing, direction, 0)) return true;
+                if (thing == null || !Ahead(_hits[i], feet, direction)) continue;
+                if (thing.Body.mass > Strength || thing.IsMoving && IsStuck(thing, direction, 0, 0f)) return true;
             }
             return false;
         }
 
         /// <summary>
-        /// It cannot move this way because a wall, or something else that is stuck, is behind it. The pushing body has
-        /// no limit to its strength: without this it would press a crate through the wall.
+        /// It cannot move this way because a wall is behind it, or things that are too heavy together. The pushing body
+        /// has no limit to its strength: without this it would press a crate through the wall.
         /// </summary>
-        private static bool IsStuck(LooseThing thing, Vector3 direction, int depth)
+        private bool IsStuck(LooseThing thing, Vector3 direction, int depth, float kilograms)
         {
+            kilograms += thing.Body.mass;
+            if (kilograms > Strength) return true;
             // A little up, so that the ground it stands on does not count.
             Vector3 ahead = direction * 0.06f + Vector3.up * 0.04f;
             Bounds box = thing.Bounds;
@@ -92,7 +97,7 @@ namespace EchoCradle.Rpg
                 LooseThing next = LooseThing.Of(other);
                 if (next == thing || next == null && other.attachedRigidbody != null) continue; // Itself, the player, limbs.
                 if (!thing.Presses(other, ahead, direction)) continue;
-                if (next == null || !next.IsMoving && next.Body.mass > Strongest || depth < 3 && IsStuck(next, direction, depth + 1)) return true;
+                if (next == null || depth < 3 && IsStuck(next, direction, depth + 1, kilograms)) return true;
             }
             return false;
         }
