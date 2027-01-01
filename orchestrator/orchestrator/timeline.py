@@ -103,6 +103,8 @@ def read(lines: Iterable[str]) -> list[Row]:
             row.enter("wait", now, " ".join(filter(None, (event.get("reason"),
                                                           event.get("resource")))))
         elif kind == "start":
+            if event.get("place"):
+                row.name += f" @{event['place']}"  # Another PC runs it.
             row.enter("load", now)  # Until its model is loaded (at once if it already is).
         elif kind == "ready":
             row.enter("run", now)

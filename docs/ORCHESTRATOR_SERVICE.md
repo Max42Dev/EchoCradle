@@ -244,6 +244,8 @@ validation/admission, with no download/inference in the request handler.
 | `GET /v1/batches/{id}` | Batch progress: state, counts by phase, per-job state/phase/wait reason (no results; GET each job). |
 | `POST /v1/batches/{id}/cancel` | Cancel every unfinished job of the batch. |
 | `POST /v1/batches/{id}/priority` | `{"priority": ...}`: raise every unfinished job of the batch (never lowers; running jobs keep running). The game uses it when the player travels to an area whose background preparation is still running. |
+| `POST /v1/peers` | `{"port": ..., "token": ...}`: let the orchestrator on that port run jobs for this one (without `token` it is read from that service's token file); returns the connected peers. See [multiplayer.md](../ideas/model-orchestrator/multiplayer.md). |
+| `DELETE /v1/peers/{name}` | Disconnect a peer (`127.0.0.1:5012`); its unfinished jobs are queued here again. |
 | `GET /v1/artifacts/{id}` | Authorized bounded binary download by cache ID, size/hash/content type; range support for larger future assets. No filesystem path. |
 | `POST /v1/control/shutdown` | Spawned-owner credential only; drain, cancel, unload and close; forbidden to ordinary attached clients. |
 

@@ -1581,6 +1581,8 @@ class _Turn:
         self.job_ready = threading.Event()
         self.job: str | None = None
         self.terminal: dict[str, Any] | None = None
+        #: The job no longer waits in the service's queue.
+        self.started = False
         self.error: ServiceClientError | None = None
         self.sequence = 1
         self.deadline = deadline
@@ -1689,6 +1691,7 @@ class _Turn:
                         raise _failure("PROTOCOL_ERROR", "Socket snapshot identity mismatch.")
                     self.client._check_identity(payload)
                     self.client._validate_snapshot(payload)
+                    self.started = self.started or payload["state"] != "queued"
                     self._accept_terminal(payload)
                     continue
                 if event in ("text.end", "error"):
@@ -1820,6 +1823,17 @@ class _Turn:
         self, messages: list[Message], max_tokens: int, temperature: float | None,
         *, json_schema: dict[str, Any] | None = None, options: dict[str, Any] | None = None,
     ) -> TextResult:
+        terminal = self.drive({
+            "kind": "text", "priority": self.priority, "messages": messages,
+            "max_tokens": max_tokens, "temperature": temperature,
+            "json_schema": json_schema, **(options or {}),
+        })
+        return self.client._text_result(
+            terminal, text="".join(self.text), local=tuple(self.calls),
+        )
+
+    def drive(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """Run one streaming text job over the socket; returns its final snapshot."""
         url = self.client._url
         socket_url = ("wss" if url.startswith("https:") else "ws") + url[url.index(":"):]
         try:
@@ -1846,12 +1860,8 @@ class _Turn:
         self.threads.append(self.client._thread(self.heartbeat, "service-heartbeat"))
         self.threads.append(self.client._thread(self.watch_cancel, "service-cancel"))
         submitted = self.client._submit({
-            "kind": "text", "priority": self.priority,
-            "session_id": self.session, "turn_id": self.turn,
-            "messages": messages, "max_tokens": max_tokens,
-            "temperature": temperature, "streaming": True,
-            "json_schema": json_schema,
-            "idempotency_key": self.turn, **(options or {}),
+            **spec, "session_id": self.session, "turn_id": self.turn, "streaming": True,
+            "idempotency_key": self.turn,
         }, deadline=self.deadline)
         with self.lock:
             if self.job is not None and self.job != submitted["job_id"]:
@@ -1864,9 +1874,7 @@ class _Turn:
             with self.lock:
                 terminal = self.terminal
             if terminal is not None and (self.revoked.is_set() or self.queue.empty()):
-                return self.client._text_result(
-                    terminal, text="".join(self.text), local=tuple(self.calls),
-                )
+                return terminal
             _remaining(self.deadline, "inference")
             try:
                 event, payload = self.queue.get(timeout=0.05)

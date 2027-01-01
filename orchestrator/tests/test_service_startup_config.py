@@ -36,7 +36,7 @@ def test_start_resolves_off_loop_without_ensuring(monkeypatch, tmp_path, embedde
         instance = facade(
             report=SimpleNamespace(to_dict=lambda: {"gpus": []}),
             resolved=SimpleNamespace(
-                selections={"agentic": SimpleNamespace(id="fixed-text")},
+                selections={"agentic": SimpleNamespace(id="fixed-text", parallel_jobs=1)},
                 to_dict=lambda: {"effective_residency": "staged"}),
             start=lambda: calls.append("start"), stop=lambda: calls.append("stop"),
             ensure_model=lambda *a, **k: pytest.fail("Startup must not ensure models"),

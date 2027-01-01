@@ -9,6 +9,10 @@ namespace EchoCradle.Rpg
     public sealed class NpcTuning
     {
         [JsonProperty(Required = Required.Always)] public float DecisionSeconds { get; private set; }
+        /// <summary>So many NPCs may wait for their next decision at the same time.</summary>
+        [JsonProperty(Required = Required.Always)] public int DecisionsAtOnce { get; private set; }
+        /// <summary>So many talks between NPCs may be written at the same time.</summary>
+        [JsonProperty(Required = Required.Always)] public int TalksAtOnce { get; private set; }
         /// <summary>Talking and walking to a thing may take longer than one decision.</summary>
         [JsonProperty(Required = Required.Always)] public float LongestErrandSeconds { get; private set; }
         [JsonProperty(Required = Required.Always)] public double MinShare { get; private set; }

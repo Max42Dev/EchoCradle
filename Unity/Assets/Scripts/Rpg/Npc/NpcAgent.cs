@@ -40,6 +40,8 @@ namespace EchoCradle.Rpg
         /// <summary>What the label above the head says about it; empty for everyday things.</summary>
         public string Status = "";
         public float NextDecisionAt;
+        /// <summary>It has asked what to do next and waits for the answer.</summary>
+        public bool Deciding;
         /// <summary>A talk or a walk to a thing is not given up before this time.</summary>
         public float ErrandUntil;
         /// <summary>Strolls stay around this point.</summary>

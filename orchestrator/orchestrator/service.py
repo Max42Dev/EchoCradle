@@ -56,15 +56,16 @@ from orchestrator.hosts.text import ContextLimitError, ImageInputError
 from orchestrator.images import (IMAGE_MEDIA_TYPES, IMAGES_BYTES_LIMIT, ImageError,
                                  inspect_image, text_only, tool_images)
 from orchestrator.paths import model_store_dir
+from orchestrator.peers import PeerFailed, Peers, Work
 from orchestrator.runtimes import RuntimeCatalog
-from orchestrator.scheduler import INTERACTIVE_ROLES, Scheduler
+from orchestrator.scheduler import INTERACTIVE_ROLES, Away, Scheduler
 from orchestrator.service_protocol import (
     ARTIFACT_LIMIT, BATCH_LIMIT, DECISION_QUESTIONS_LIMIT, INPUT_KINDS, JSON_LIMIT,
     MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES, PROTOCOL_VERSION, SITUATION_LIMIT, TERMINAL,
     TEXT_OUTPUT_LIMIT, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS,
     VISUAL_LIMIT,
     BatchSpec, DecisionSpec, JobSpec, ServiceError,
-    decode, decode_value, encode, envelope, fields, session_spec, string, uuid_string,
+    decode, decode_value, encode, envelope, fields, integer, session_spec, string, uuid_string,
 )
 from orchestrator.store import ModelStore
 
@@ -77,6 +78,8 @@ SUBJECT_ROLES = {"object": "object_3d", "living": "image_to_3d"}
 ROLES = (*KIND_ROLES.values(), "object_3d")
 #: Role -> the key of its capabilities/diagnostics entry (text jobs use the kind name).
 ROLE_KEYS = {"agentic": "text", "animation": "animate_3d"}
+#: Jobs that may run on other PCs at the same time (each waits in a thread of its own).
+PEER_JOBS = 32
 #: Seconds without a job before models nobody asked for are preloaded.
 IDLE_SECONDS = 5.0
 #: Standalone service: a job no client has asked about for this long lost its client
@@ -350,6 +353,8 @@ class _Job:
     asked_at: float = field(default_factory=time.monotonic)
     #: The admission ticket while the job runs (preemption of its model load).
     ticket: Any = None
+    #: The peer that runs it (or ran it last); ``None``: this PC.
+    place: str | None = None
 
     @property
     def role(self) -> str:
@@ -376,6 +381,7 @@ class _Job:
             "wait": self.wait if self.state == "queued" else None,
             "batch_id": self.batch_id, "ref": self.spec.ref,
             "depends_on": list(self.depends_on), "input_job": self.input_job,
+            "place": self.place,
             "timing": {"queued_ms": _ms(self.queued_at), "started_ms": _ms(self.started_at),
                        "ready_ms": _ms(self.ready_at), "finished_ms": _ms(self.completed)},
         }
@@ -561,6 +567,10 @@ class _Runtime:
                 thread_name_prefix=name)
             for name in (*ROLES, "decision", "control")
         }
+        self.executors["peers"] = concurrent.futures.ThreadPoolExecutor(
+            max_workers=PEER_JOBS, thread_name_prefix="peers")
+        self.peers = Peers(instance_id=self.instance_id, pipeline=self._pipeline,
+                           changed=self._peers_changed)
         self.scheduler: Scheduler | None = None
         self.startup_task: asyncio.Task[Any] | None = None
         self.housekeeping: asyncio.Task[Any] | None = None
@@ -750,8 +760,32 @@ class _Runtime:
                 preempt=self._preempt,
                 idle=lambda: self.facade.regrow(),
                 parallel=self._parallel,
+                places=self.peers.places,
+                here=lambda role: self._pipeline(role) is not None,
+                loaded=lambda role: self.facade.loaded(role),
             )
         return self.scheduler
+
+    def _peers_changed(self) -> None:
+        if self.scheduler is not None:
+            self.scheduler.wake()
+
+    def _pipeline(self, role: str) -> str | None:
+        """This PC's own pipeline of ``role``; ``None``: it has none."""
+        pipeline = self.facade.resolved.selections.get(role) if self.facade else None
+        return pipeline.id if pipeline is not None else None
+
+    async def join_peer(self, port: int, token: str | None) -> None:
+        """Let the orchestrator on ``port`` run jobs for this one; without ``token`` it is
+        read from that service's token file."""
+        self.require_ready()
+        if token is None:
+            try:
+                token = service_token.read_token(port)
+            except (OSError, ValueError):
+                raise ServiceError("PEER_UNAVAILABLE",
+                                   "No standalone service runs on that port.", 503) from None
+        await self.native_call("peers", self.peers.join, port, token)
 
     def _parallel(self, role: str) -> int:
         """Jobs of ``role`` that run at once (its selected pipeline's ``parallel_jobs``)."""
@@ -893,7 +927,7 @@ class _Runtime:
             kinds[kind] = {
                 "state": "queued" if self.state == "starting" else (
                     "unsupported"),
-                "loaded": loaded, "warm": loaded,
+                "loaded": loaded, "warm": loaded, "slots": self._parallel(capability),
                 **self.diagnostics["planned"].get(kind, {}),
                 **diagnostic, **self.diagnostics["actual"].get(kind, {}),
             }
@@ -927,6 +961,7 @@ class _Runtime:
                          "joint_resource_admission": True, "job_graphs": True,
                          "resident_visual_workers": True},
             "priorities": list(PRIORITIES),
+            "peers": self.peers.describe(),
             "startup_error": self.startup_error,
             # Loaded/active roles, evictions and each resident worker's self-measured
             # memory and load count: lock-protected copies, no probing.
@@ -1151,7 +1186,9 @@ class _Runtime:
         capability = self.capabilities()["kinds"][spec.kind]
         if spec.kind == "image_to_3d":
             capability = capability["subjects"][spec.subject]
-        if capability["state"] in ("unsupported", "disabled", "unavailable"):
+        role = SUBJECT_ROLES[spec.subject] if spec.subject else KIND_ROLES[spec.kind]
+        if (capability["state"] in ("unsupported", "disabled", "unavailable")
+                and (spec.local_only or not self.peers.offers(role))):
             raise ServiceError("UNSUPPORTED_KIND", "Capability is not enabled.")
         if spec.image_parts() and capability.get("vision") is not True:
             raise ServiceError("VISION_UNSUPPORTED", "The agentic model cannot see images.")
@@ -1258,7 +1295,9 @@ class _Runtime:
         try:
             # Scheduler first: a dependency it already withdrew (failed a moment ago)
             # refuses the job before anything is registered.
-            entry = self._new_scheduler().submit(job.id, job.role, spec.priority, pending)
+            entry = self._new_scheduler().submit(
+                job.id, job.role, spec.priority, pending, group=spec.conversation_id,
+                local_only=spec.local_only)
         except ValueError as exc:
             raise ServiceError("DEPENDENCY_FAILED", "A dependency already failed.", 409) from exc
         self.jobs[job.id] = job
@@ -1538,6 +1577,35 @@ class _Runtime:
         finally:
             ticket.release()
 
+    def infer_away(self, job: _Job, ticket: Away) -> Any:
+        """Run the job on the peer its ticket names (a thread of the peers' executor)."""
+        if job.should_stop():
+            return None
+        spec = job.spec
+        text = spec.kind == "text"
+        is_ready = False
+        size = 0
+
+        def ready() -> None:
+            nonlocal is_ready
+            if not is_ready:
+                is_ready = True
+                ticket.on_loaded()
+
+        def on_text(chunk: str) -> None:
+            nonlocal size
+            size += len(chunk.encode("utf-8"))
+            if size > TEXT_OUTPUT_LIMIT:
+                raise ServiceError("OUTPUT_LIMIT", "Generated text exceeds its byte limit.")
+            if spec.streaming:
+                self._emit_from_worker(job, chunk)
+
+        return ticket.place.run(Work(
+            spec, messages=self._host_messages(job)[0] if text else [],
+            payload=job.input_visual, should_stop=job.should_stop, ready=ready,
+            elsewhere=lambda: self.scheduler.elsewhere(job.id), on_text=on_text,
+            registry=_RemoteRegistry(self, job) if text else None))
+
     def _infer_admitted(self, job: _Job) -> Any:
         """Record the serving host's facts, then run the text/speech inference."""
         host = getattr(self.facade, job.spec.kind)
@@ -1737,6 +1805,11 @@ class _Runtime:
 
     def _scheduled(self, entry: Any, ticket: Any) -> None:
         """Scheduler thread: the job was admitted; run it on the event loop."""
+        if isinstance(ticket, Away):
+            log.info("Peer %s runs %s job %s (%s)", ticket.place.name, entry.priority,
+                     entry.key, entry.role)
+            asyncio.run_coroutine_threadsafe(self.run_job(entry.key, ticket), self.loop)
+            return
         budget = getattr(ticket, "vram_budget_gib", None)
         log.info("Admitted %s job %s (%s)%s%s", entry.priority, entry.key, entry.role,
                  f"; evicted {', '.join(ticket.evicted)}" if ticket.evicted else "",
@@ -1844,10 +1917,12 @@ class _Runtime:
         job.host_pending = True
         job.state = "running"
         job.phase, job.wait = "running", None
+        job.place = ticket.place.name if isinstance(ticket, Away) else None
         job.revision += 1
-        service_log.record(log, "start", job=job.id[:8])
+        service_log.record(log, "start", job=job.id[:8], place=job.place)
         native: asyncio.Future[Any] | None = None
-        preempted = False
+        #: Why the job goes back to the queue: nothing came of this try.
+        again: str | None = None
         try:
             await self.notify(job, "job.state", self.job_snapshot(job))
             # A model load under this ticket stops when the job is cancelled
@@ -1861,7 +1936,9 @@ class _Runtime:
 
             ticket.on_loaded = loaded
             job.ticket = ticket
-            native = self.native_call(job.role, self.infer, job, ticket)
+            native = (self.native_call("peers", self.infer_away, job, ticket)
+                      if isinstance(ticket, Away)
+                      else self.native_call(job.role, self.infer, job, ticket))
             try:
                 result = await asyncio.shield(native)
             except asyncio.CancelledError:
@@ -1902,11 +1979,20 @@ class _Runtime:
                 if name == "text" and job.spec.streaming:
                     await self.notify(job, "text.end", {"text": job.result["text"]})
         except Exception as exc:
-            preempted = (isinstance(exc, AdmissionError) and exc.code == "PREEMPTED"
-                         and job.state == "running" and not job.should_stop())
-            if not isinstance(exc, ServiceError) and not preempted:
+            if job.state == "running" and not job.should_stop():
+                if isinstance(exc, AdmissionError) and exc.code == "PREEMPTED":
+                    again = "preempted"
+                elif isinstance(exc, PeerFailed):
+                    log.warning("Peer %s did not finish job %s (%s): %s", exc.peer, job.id,
+                                job.spec.kind, exc.code)
+                    if self.scheduler is not None and self.scheduler.elsewhere(job.id):
+                        again = "peer_failed"
+            if isinstance(exc, PeerFailed):
+                exc = ServiceError("PEER_FAILED", "The PC that ran this job did not finish it "
+                                                  f"({exc.code}).", 503)
+            if not isinstance(exc, ServiceError) and again is None:
                 log.exception("Local inference failed: kind=%s job=%s", job.spec.kind, job.id)
-            if job.state not in TERMINAL and not preempted:
+            if job.state not in TERMINAL and again is None:
                 error = self.service_error(exc)
                 job.state = "failed"
                 # Do not let an invalid partial result poison every GET.
@@ -1921,16 +2007,16 @@ class _Runtime:
                 await self.notify(job, "error", {"error": job.error})
         finally:
             job.ticket = None
-            requeued = (preempted and self.scheduler is not None
-                        and self.scheduler.requeue(job.id))
+            requeued = (again is not None and self.scheduler is not None
+                        and self.scheduler.requeue(job.id, avoid=job.place))
             if requeued:
-                # The aborted load produced nothing: back to the queue, inputs kept.
+                # Nothing was produced: back to the queue, inputs kept.
                 job.host_pending = False
                 job.state, job.phase, job.wait = "queued", "queued", None
                 job.started_at = job.ready_at = None
                 job.deadline = math.inf
-                service_log.record(log, "wait", job=job.id[:8], reason="preempted")
-            elif preempted:
+                service_log.record(log, "wait", job=job.id[:8], reason=again)
+            elif again is not None:
                 self.cancel_job(job)  # Cancelled while its load was being preempted.
             if requeued:
                 pass
@@ -1973,7 +2059,8 @@ class _Runtime:
                 if job.state not in TERMINAL and time.monotonic() >= job.deadline:
                     self.cancel_job(job, deadline=True)
                     await self.notify(job, "job.state", self.job_snapshot(job))
-                elif (not self.config.spawned_owner and job.spec.session_id is None
+                elif ((not self.config.spawned_owner or job.spec.local_only)
+                      and job.spec.session_id is None
                       and time.monotonic() - job.asked_at >= ABANDONED_SECONDS):
                     self.cancel_job(job)
             for identifier, session in list(self.sessions.items()):
@@ -2025,6 +2112,7 @@ class _Runtime:
             # A task cancellation is not proof that native loading/inference ended.
             if self.native_pending:
                 await asyncio.gather(*self.native_pending, return_exceptions=True)
+            await self.loop.run_in_executor(self.executors["peers"], self.peers.close)
             if self.startup_task and self.startup_task not in pending:
                 await asyncio.gather(self.startup_task, return_exceptions=True)
             try:
@@ -2143,6 +2231,20 @@ def create_app(
     @app.post("/v1/decide")
     async def decide(request: Request) -> dict[str, Any]:
         return await runtime.decide(DecisionSpec.parse(await body(request)))
+
+    @app.post("/v1/peers", status_code=201)
+    async def join_peer(request: Request) -> dict[str, Any]:
+        data = await body(request)
+        fields(data, {"port", "token"}, {"port"})
+        token = data.get("token")
+        await runtime.join_peer(integer(data["port"], 1, 65535),
+                                None if token is None else string(token, 256, empty=False))
+        return {"peers": runtime.peers.describe()}
+
+    @app.delete("/v1/peers/{name}")
+    async def leave_peer(name: str) -> dict[str, Any]:
+        await runtime.native_call("peers", runtime.peers.leave, name)
+        return {"peers": runtime.peers.describe()}
 
     @app.post("/v1/jobs", status_code=202)
     async def submit_job(request: Request) -> dict[str, Any]:
@@ -2348,6 +2450,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--speaker-id", type=int)
     parser.add_argument("--runtime-config", type=Path)
     parser.add_argument("--model-catalog", type=Path)
+    parser.add_argument("--store-root", type=Path,
+                        help="folder of the model files (two services need one each)")
     parser.add_argument("--standalone", action="store_true",
                         help="keep running for clients that attach by port; stop with Ctrl+C")
     options = vars(parser.parse_args(argv))
@@ -2406,7 +2510,7 @@ def main(argv: list[str] | None = None) -> int:
             "mode": "a", "encoding": "utf-8", "errors": "backslashreplace",
             "formatter": "service",
         }
-        for name in (log.name, "orchestrator.admission"):
+        for name in (log.name, "orchestrator.admission", "orchestrator.peers"):
             logging_config["loggers"][name] = {
                 "handlers": ["default", "service"], "level": "INFO", "propagate": False,
             }

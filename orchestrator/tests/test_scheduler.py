@@ -37,7 +37,8 @@ class Rig:
 
     def __init__(self, tmp_path, peaks: dict[str, float], *, total: float = 16,
                  resident: dict[str, float] | None = None,
-                 parallel: dict[str, int] | None = None) -> None:
+                 parallel: dict[str, int] | None = None, places: tuple = (),
+                 missing: tuple[str, ...] = ()) -> None:
         resident = resident or {}
         parallel = parallel or {}
         selections = {
@@ -73,6 +74,8 @@ class Rig:
                     preload=protected is None)),
             preempt=self.preempt, parallel=self.admission.parallel,
             idle=lambda: self.idled.append(self.clock[0]),
+            places=lambda: places, here=lambda role: role not in missing,
+            loaded=self.admission.loaded,
             clock=lambda: self.clock[0])
         self.provisioning: dict[str, Future] = {}
 
@@ -88,7 +91,7 @@ class Rig:
         return self.provisioning[role]
 
     def start(self, entry, ticket) -> None:
-        if entry.role not in self.slow_loads:
+        if entry.role not in self.slow_loads and entry.place is None:
             self.admission._ensure_loaded(ticket)
         self.running[entry.key] = ticket
 
@@ -716,3 +719,128 @@ def test_two_players_get_both_text_slots(rig):
     r.submit("one", "agentic", "interactive")
     r.submit("two", "agentic", "interactive")
     assert r.started() == ["one", "two"]
+
+
+# -- other PCs (places) ------------------------------------------------------------
+
+
+class Helper:
+    """Another PC; ``roles``: role -> jobs at once. Its models are loaded by default."""
+
+    def __init__(self, name="helper", loaded=True, **roles) -> None:
+        self.name, self.roles, self.is_loaded = name, roles, loaded
+
+    def offers(self, role):
+        return role in self.roles
+
+    def slots(self, role):
+        return self.roles.get(role, 0)
+
+    def loaded(self, role):
+        return self.is_loaded
+
+
+def places_of(r, *keys):
+    return [r.scheduler._running[key].place for key in keys]
+
+
+def test_jobs_spread_over_the_pcs(rig):
+    r = rig({"image": 1}, places=(Helper(image=1),))
+    for key in ("a", "b", "c"):
+        r.submit(key, "image")
+    # The helper has its model in memory already; then this PC; then both are busy.
+    assert places_of(r, "a", "b") == ["helper", None]
+    assert r.phase("c") == ("waiting_resources", {"reason": "model_busy"})
+    r.finish("a")
+    assert places_of(r, "c") == ["helper"]
+
+
+def test_a_job_goes_where_it_ends_first(rig):
+    r = rig({"image": 1}, places=(Helper(image=4),))
+    r.submit("here", "image")
+    r.submit("away", "image")
+    places = dict(zip(("here", "away"), places_of(r, "here", "away")))
+    there = next(key for key, place in places.items() if place == "helper")
+    local = next(key for key, place in places.items() if place is None)
+    r.clock[0] += 10
+    r.finish(local)
+    r.clock[0] += 90
+    r.finish(there)  # Took 100 s there and 10 s here.
+    r.submit("next", "image")
+    assert places_of(r, "next") == [None]
+
+
+def test_memory_short_here_sends_the_job_away(rig):
+    r = rig({"agentic": 10, "image": 10}, resident={"agentic": 10},
+            places=(Helper(image=1, loaded=False),))
+    r.submit("chat", "agentic", "interactive")
+    r.submit("picture", "image")
+    assert places_of(r, "chat", "picture") == [None, "helper"]
+    assert r.hosts["agentic"].unloads == 0
+
+
+def test_without_a_helper_slot_this_pc_makes_room_as_before(rig):
+    r = rig({"agentic": 10, "image": 10}, resident={"agentic": 10}, places=(Helper(image=1),))
+    r.submit("chat", "agentic", "interactive")
+    r.finish("chat")
+    r.submit("one", "image")
+    r.submit("two", "image")
+    assert places_of(r, "one", "two") == ["helper", None]
+    assert r.hosts["agentic"].unloads == 1
+
+
+def test_the_last_text_slot_of_a_helper_is_the_players(rig):
+    r = rig({"agentic": 10}, places=(Helper(agentic=2),))
+    r.submit("write-1", "agentic")
+    r.submit("write-2", "agentic")
+    r.submit("write-3", "agentic")
+    assert sorted(places_of(r, "write-1", "write-2"), key=str) == [None, "helper"]
+    assert r.phase("write-3")[0] == "waiting_resources"
+    r.submit("talk", "agentic", "interactive")
+    assert places_of(r, "talk") == ["helper"]
+
+
+def test_a_conversation_returns_to_its_pc(rig):
+    r = rig({"agentic": 10}, places=(Helper(agentic=2),))
+    r.submit("other", "agentic", "interactive")
+    first = places_of(r, "other")[0]
+    r.scheduler.submit("talk-1", "agentic", "interactive", group="npc.smith")
+    r.scheduler.pump()
+    place = places_of(r, "talk-1")[0]
+    r.finish("talk-1")
+    r.finish("other")
+    for number in range(2, 4):
+        r.scheduler.submit(f"talk-{number}", "agentic", "interactive", group="npc.smith")
+        r.scheduler.pump()
+        assert places_of(r, f"talk-{number}") == [place]
+        r.finish(f"talk-{number}")
+    assert first == "helper"
+
+
+def test_a_failed_pc_does_not_get_the_job_again(rig):
+    r = rig({"image": 1}, places=(Helper(image=1),))
+    r.submit("picture", "image")
+    assert places_of(r, "picture") == ["helper"]
+    assert r.scheduler.elsewhere("picture")
+    r.running.pop("picture").release()
+    assert r.scheduler.requeue("picture", avoid="helper")
+    r.scheduler.pump()
+    assert places_of(r, "picture") == [None]
+
+
+def test_work_only_a_helper_can_do_waits_for_it(rig):
+    r = rig({"image": 1}, places=(Helper(image=1),), missing=("image",))
+    r.submit("a", "image")
+    r.submit("b", "image")
+    assert places_of(r, "a") == ["helper"]
+    assert not r.scheduler.elsewhere("a")
+    assert r.phase("b") == ("waiting_resources", {"reason": "model_busy"})
+    r.finish("a")
+    assert places_of(r, "b") == ["helper"]
+
+
+def test_local_jobs_stay(rig):
+    r = rig({"image": 1}, places=(Helper(image=4),))
+    r.scheduler.submit("mine", "image", "blocking", local_only=True)
+    r.scheduler.pump()
+    assert places_of(r, "mine") == [None]

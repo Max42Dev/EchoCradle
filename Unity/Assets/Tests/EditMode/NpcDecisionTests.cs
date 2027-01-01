@@ -109,6 +109,8 @@ public sealed class NpcDecisionTests
         NpcTuning tuning = NpcTuning.Load();
         Assert.That(tuning.DecisionSeconds, Is.EqualTo(5f));
         Assert.That(tuning.WanderRadius, Is.EqualTo(10f));
+        Assert.That(tuning.DecisionsAtOnce, Is.EqualTo(4));
+        Assert.That(tuning.TalksAtOnce, Is.EqualTo(2));
     }
 
     [Test]

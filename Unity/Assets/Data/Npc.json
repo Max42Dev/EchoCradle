@@ -1,5 +1,7 @@
 {
   "decisionSeconds": 5,
+  "decisionsAtOnce": 4,
+  "talksAtOnce": 2,
   "longestErrandSeconds": 20,
   "minShare": 0.2,
   "wanderRadius": 10,

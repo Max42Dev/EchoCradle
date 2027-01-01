@@ -25,7 +25,7 @@ namespace EchoCradle.Rpg
         private OrchestratorClient _npcVoiceClient;
         private PlaceNavigation _navigation;
         private DeterministicRng _npcRng;
-        private bool _npcDeciding, _npcChatRuns;
+        private int _npcsDeciding, _npcTalksWritten;
         private float _askModelAgainAt, _mercyUntil;
         private Vector3 _playerWasAt, _playerVelocity;
         private (string target, float until) _playerFights = ("", 0f);
@@ -128,12 +128,13 @@ namespace EchoCradle.Rpg
                     npc.NextDecisionAt = Mathf.Max(npc.NextDecisionAt, now + 0.5f);
                 }
                 else Act(npc, now);
-                if (!talks && now >= npc.NextDecisionAt && !npc.DoesAnErrand(now) && (due == null || npc.NextDecisionAt < due.NextDecisionAt)) due = npc;
+                if (!talks && !npc.Deciding && now >= npc.NextDecisionAt && !npc.DoesAnErrand(now) && (due == null || npc.NextDecisionAt < due.NextDecisionAt)) due = npc;
             }
             KeepBodiesApart();
             for (int i = 0; i < _npcs.Count; i++)
                 if (_npcs[i].Root != null && !_npcs[i].Record.IsDefeated) Walk(_npcs[i]);
-            if (due != null && !_npcDeciding) _ = DecideAsync(due);
+            // Several wait for their answers at once; only one a frame looks around.
+            if (due != null && _npcsDeciding < _npcTuning.DecisionsAtOnce) _ = DecideAsync(due);
         }
 
         /// <summary>The ways are made once the houses stand, and again when solid things came or went.</summary>
@@ -500,7 +501,7 @@ namespace EchoCradle.Rpg
                 NpcAgent other = _npcs.Find(n => n.Id == npc.TargetId);
                 if (other != null) other.TalkedAt[npc.Id] = now;
                 // The language model is for the player first, and nobody hears them from far away: then the two only stand together.
-                if (!_npcChatRuns && MayStartBackgroundAuthoring && (npc.Position - _playerObject.transform.position).sqrMagnitude < 900f && Voice() is NpcVoice voice)
+                if (_npcTalksWritten < _npcTuning.TalksAtOnce && MayStartBackgroundAuthoring && (npc.Position - _playerObject.transform.position).sqrMagnitude < 900f && Voice() is NpcVoice voice)
                 {
                     npc.Chat = ChatAsync(voice, npc, npc.TargetId);
                     npc.ErrandUntil = now + 40f;
@@ -545,7 +546,7 @@ namespace EchoCradle.Rpg
         {
             WorldRepository repo = _repo;
             string name = npc.Record.Name, other = NameOf(otherId);
-            _npcChatRuns = true;
+            _npcTalksWritten++;
             try
             {
                 List<string> lines = await voice.ChatAsync(repo, npc.Id, otherId, npc.Memory.Tell(Time.time, _npcWords), _appCts.Token);
@@ -569,7 +570,7 @@ namespace EchoCradle.Rpg
                 Debug.LogWarning("NPC talk not written: " + error.Message);
                 return new List<string>();
             }
-            finally { _npcChatRuns = false; }
+            finally { _npcTalksWritten--; }
         }
 
         // ---------------- Seeing and hearing ----------------
@@ -688,7 +689,7 @@ namespace EchoCradle.Rpg
                     MayTalk = !NpcAgent.Recently(npc.TalkedAt, somebody.Id, now, _npcTuning.TalkAgainSeconds) &&
                               (isPlayer ? PlayerMayBeAddressed && Voice() != null : !monster && !selfIsMonster),
                     MayFollow = isPlayer || !NpcAgent.Recently(npc.LeftAt, somebody.Id, now, _npcTuning.VisitAgainSeconds) &&
-                                !_npcs.Exists(n => n.Id == somebody.Id && n.Action == NpcAction.Follow && n.TargetId == npc.Id), // Not in circles.
+                                !GoesWith(somebody.Id, npc.Id), // Not in circles.
                     MayAttack = !isPlayer || now >= _mercyUntil
                 });
             }
@@ -713,10 +714,13 @@ namespace EchoCradle.Rpg
             }
         }
 
+        private bool GoesWith(string id, string leaderId) => _npcs.Exists(n => n.Id == id && n.Action == NpcAction.Follow && n.TargetId == leaderId);
+
         private async Task DecideAsync(NpcAgent npc)
         {
             WorldRepository repo = _repo;
-            _npcDeciding = true;
+            _npcsDeciding++;
+            npc.Deciding = true;
             npc.NextDecisionAt = Time.time + _npcTuning.DecisionSeconds;
             try
             {
@@ -742,6 +746,11 @@ namespace EchoCradle.Rpg
                     npc.Action == NpcAction.Talk && npc.DoesAnErrand(Time.time)) return; // Somebody began to talk to it meanwhile.
                 npc.StruckBy = "";
                 NpcOption choice = NpcChoice.Pick(situation.Options, chances, _npcRng.NextFloat(), _npcTuning.MinShare);
+                if (choice.Action == NpcAction.Follow && GoesWith(choice.TargetId, npc.Id))
+                {
+                    npc.NextDecisionAt = Time.time + 1f; // The other one decided the same in the same moment.
+                    return;
+                }
                 NpcDecisions++;
                 LastNpcSituation = situation.Text;
                 Debug.Log($"NPC_DECIDES {npc.Record.Name}: {choice.Name} ({string.Join(", ", situation.Options.Select((o, i) => (o.Name, share: chances[i])).OrderByDescending(x => x.share).Take(3).Select(x => x.Name + " " + x.share.ToString("F2")))})");
@@ -749,7 +758,11 @@ namespace EchoCradle.Rpg
             }
             catch (OperationCanceledException) { }
             catch (Exception error) { Debug.LogWarning("NPC decision failed: " + error); }
-            finally { _npcDeciding = false; }
+            finally
+            {
+                npc.Deciding = false;
+                _npcsDeciding--;
+            }
         }
 
         /// <summary>For the label above somebody's head; empty for everyday things.</summary>

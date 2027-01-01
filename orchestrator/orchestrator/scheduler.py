@@ -64,6 +64,11 @@ Policy (one pass of ``pump``, repeated whenever anything changes):
   queued work still needs: it waits instead of forcing a reload. With nothing
   running it may, so this can never deadlock.
 
+* Other PCs help (``places``, see ``peers.py``): a job may run on this PC or on a peer that
+  offers its role. It goes where it is expected to finish first (model load, plus its run
+  time on that PC times the jobs already running there); a conversation goes back to the PC
+  that had it, which still knows its text. Without peers nothing changes.
+
 Failure and cancellation propagate: ``finish(key, ok=False)`` and ``cancel(key)``
 return every transitive dependent, which the owner marks cancelled.
 """
@@ -73,7 +78,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from .admission import AdmissionError, Ticket
 
@@ -81,6 +86,33 @@ PRIORITIES = ("interactive", "blocking", "background")
 RANK = {"interactive": 2, "blocking": 1, "background": 0}
 INTERACTIVE_ROLES = frozenset({"agentic", "tts", "stt"})
 PHASES = ("queued", "waiting_dependency", "waiting_resources", "running")
+#: Conversations whose last PC is remembered.
+GROUPS_LIMIT = 256
+
+
+class Place(Protocol):
+    """Another PC that runs jobs for this one (thread-safe, answers from memory)."""
+
+    name: str
+
+    def offers(self, role: str) -> bool: ...
+    def slots(self, role: str) -> int: ...
+    def loaded(self, role: str) -> bool: ...
+
+
+@dataclass(eq=False)
+class Away:
+    """The ticket of a job that runs on another PC: no memory is reserved here."""
+
+    role: str
+    place: Any
+    evicted: tuple[str, ...] = ()
+
+    def preempt(self) -> bool:
+        return False
+
+    def release(self) -> None:
+        pass
 
 
 @dataclass(eq=False)
@@ -99,6 +131,13 @@ class Entry:
     preempted: bool = False
     #: Clock value since which this ready job has lacked memory (None: not waiting).
     short_since: float | None = None
+    #: Jobs of one group (a conversation) prefer the PC that ran the last one.
+    group: str | None = None
+    #: Never offered to another PC (it came from one, or belongs to this player).
+    local_only: bool = False
+    #: The PC that runs it (None: this one), and those where it failed already.
+    place: str | None = None
+    avoid: set[str] = field(default_factory=set)
 
 
 class Scheduler:
@@ -131,12 +170,24 @@ class Scheduler:
                  interactive_roles: Iterable[str] = INTERACTIVE_ROLES,
                  restore_delay: float = 5.0,
                  parallel: Callable[[str], int] = lambda role: 1,
-                 default_seconds: float = 60.0, hold_after: float = 300.0,
+                 places: Callable[[], Iterable[Place]] = lambda: (),
+                 here: Callable[[str], bool] = lambda role: True,
+                 loaded: Callable[[str], bool] = lambda role: True,
+                 default_seconds: float = 60.0, load_seconds: float = 30.0,
+                 hold_after: float = 300.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.roles = frozenset(roles)
         self.default_seconds, self.hold_after = default_seconds, hold_after
-        #: role -> learned run time in seconds (moving average of finished jobs).
-        self._seconds: dict[str, float] = {}
+        #: Expected time to load a model that is not loaded, to compare PCs.
+        self.load_seconds = load_seconds
+        #: (PC or None for this one, role) -> learned run time (average of finished jobs).
+        self._seconds: dict[tuple[str | None, str], float] = {}
+        #: The other PCs; whether this PC has a model for a role; whether it is loaded.
+        self._places, self._here, self._loaded = places, here, loaded
+        #: PC -> its running jobs (key -> role).
+        self._away: dict[str, dict[str, str]] = {}
+        #: group -> the PC that ran its last job.
+        self._groups: dict[str, str | None] = {}
         self._parallel = parallel
         self.interactive = frozenset(interactive_roles) & self.roles
         self._admit, self._prepare, self._start = admit, prepare, start
@@ -167,7 +218,8 @@ class Scheduler:
     # -- owner API (any thread) -------------------------------------------------
 
     def submit(self, key: str, role: str, priority: str,
-               depends_on: Iterable[str] = ()) -> Entry:
+               depends_on: Iterable[str] = (), *, group: str | None = None,
+               local_only: bool = False) -> Entry:
         """``depends_on`` lists only dependencies that have not succeeded yet."""
         if role not in self.roles or priority not in RANK:
             raise ValueError("Unknown role or priority")
@@ -179,7 +231,8 @@ class Scheduler:
             if unknown:
                 raise ValueError("Dependencies must be pending jobs")
             self._seq += 1
-            entry = Entry(key, role, priority, self._seq, pending, queued_at=self._clock())
+            entry = Entry(key, role, priority, self._seq, pending, queued_at=self._clock(),
+                          group=group, local_only=local_only)
             entry.phase = "waiting_dependency" if pending else "queued"
             self._entries[key] = entry
             self._wake()
@@ -202,9 +255,10 @@ class Scheduler:
             entry = self._running.pop(key, None)
             if entry is not None and ok and entry.started_at is not None:
                 took = self._clock() - entry.started_at
-                known = self._seconds.get(entry.role)
-                self._seconds[entry.role] = took if known is None else (known + took) / 2
-            if entry is not None and self._vacate(entry.role, key):
+                known = self._seconds.get((entry.place, entry.role))
+                self._seconds[entry.place, entry.role] = (
+                    took if known is None else (known + took) / 2)
+            if entry is not None and self._leave(entry):
                 if entry.priority != "interactive":
                     self._last_preparation_end = self._clock()
             dependents: list[str] = []
@@ -217,8 +271,9 @@ class Scheduler:
             self._wake()
             return dependents
 
-    def requeue(self, key: str) -> bool:
-        """A preempted job produced nothing: queue it again in its old position.
+    def requeue(self, key: str, *, avoid: str | None = None) -> bool:
+        """A job produced nothing (its load was preempted, or its PC left): queue it again
+        in its old position. ``avoid``: the PC where it failed does not get it again.
 
         Returns False (the owner then calls ``finish``) when it was cancelled meanwhile.
         """
@@ -227,13 +282,24 @@ class Scheduler:
             if entry is None or entry.cancelled:
                 return False
             del self._running[key]
-            self._vacate(entry.role, key)
+            self._leave(entry)
+            if avoid is not None:
+                entry.avoid.add(avoid)
+            entry.place = None
             entry.phase, entry.wait = "queued", None
             entry.started_at, entry.preempted, entry.short_since = None, False, None
             self._entries[key] = entry
             self.requeued.append(key)
             self._wake()
             return True
+
+    def elsewhere(self, key: str) -> bool:
+        """Could a job that runs on another PC also run here or on a third one?"""
+        with self._lock:
+            entry = self._running.get(key)
+            return entry is not None and not entry.cancelled and (
+                self._here(entry.role)
+                or any(place.name != entry.place for place in self._offering(entry)))
 
     def raise_priority(self, key: str, priority: str) -> bool:
         """Raise an unfinished job's priority (never lowers); returns whether it changed."""
@@ -262,6 +328,7 @@ class Scheduler:
             return {"queued": [(e.key, e.role, e.priority, e.phase)
                                for e in self._ordered()],
                     "running": {role: sorted(keys) for role, keys in self._busy.items()},
+                    "away": {name: dict(jobs) for name, jobs in self._away.items()},
                     "restore": list(self._restore), "requeued": list(self.requeued)}
 
     def start(self) -> None:
@@ -305,6 +372,62 @@ class Scheduler:
             del self._busy[role]
         return True
 
+    def _leave(self, entry: Entry) -> bool:
+        """(Lock held) A started job ended; whether it ran on this PC."""
+        if entry.place is None:
+            return self._vacate(entry.role, entry.key)
+        jobs = self._away.get(entry.place, {})
+        jobs.pop(entry.key, None)
+        if not jobs:
+            self._away.pop(entry.place, None)
+        return False
+
+    def _running_here(self) -> list[Entry]:
+        """(Lock held)"""
+        return [e for e in self._running.values() if e.place is None]
+
+    def _offering(self, entry: Entry) -> list[Place]:
+        """The other PCs that can do this job, now or once they have a free slot."""
+        if entry.local_only:
+            return []
+        return [p for p in self._places() if p.name not in entry.avoid and p.offers(entry.role)]
+
+    def _has_slot(self, place: Place, entry: Entry) -> bool:
+        """(Lock held) Like ``_full``, the last slot of an interactive model is the player's."""
+        slots = place.slots(entry.role)
+        if slots > 1 and entry.role in self.interactive and entry.priority != "interactive":
+            slots -= 1
+        taken = sum(role == entry.role for role in self._away.get(place.name, {}).values())
+        return taken < slots
+
+    def _expected(self, role: str, place: str | None = None) -> float:
+        """(Lock held) Run time of a job of ``role`` on one PC; unknown there: on any."""
+        known = self._seconds.get((place, role))
+        if known is None:
+            known = next((s for (_, r), s in self._seconds.items() if r == role),
+                         self.default_seconds)
+        return known
+
+    def _soonest(self, entry: Entry, here: bool, loaded: bool,
+                 places: list[Place]) -> list[Place | None]:
+        """(Lock held) Where to try a job (``None``: this PC), best first. ``here``: this PC
+        may try it; ``loaded``: this PC has the model in memory."""
+        def ready(place: Place | None) -> bool:
+            return loaded if place is None else place.loaded(entry.role)
+
+        def finish(place: Place | None) -> float:
+            name = None if place is None else place.name
+            others = len(self._running_here() if name is None else self._away.get(name, {}))
+            return ((0.0 if ready(place) else self.load_seconds)
+                    + self._expected(entry.role, name) * (1 + others))
+
+        options: list[Place | None] = [*([None] if here else []), *places]
+        options.sort(key=finish)  # Stable: this PC first when nothing speaks for another.
+        if entry.group in self._groups:
+            last = self._groups[entry.group]  # Its text cache is gone with the model.
+            options.sort(key=lambda p: not ready(p) or last != (None if p is None else p.name))
+        return options
+
     def _drop_dependents(self, key: str) -> list[str]:
         dropped: list[str] = []
         frontier = [key]
@@ -345,7 +468,7 @@ class Scheduler:
         """Interactive work running or ready to run (waiting on a dependency does not
         count: its dependency may be exactly the job that needs the memory)."""
         return any(e.priority == "interactive" and not e.pending
-                   for e in (*self._entries.values(), *self._running.values()))
+                   for e in (*self._entries.values(), *self._running_here()))
 
     def _may_evict_interactive(self, entry: Entry) -> bool:
         """Only blocking work evicts interactive models, and never while one is wanted."""
@@ -382,7 +505,7 @@ class Scheduler:
 
         def remaining(entry: Entry) -> float:
             if entry.key not in chain:
-                chain[entry.key] = self._seconds.get(entry.role, self.default_seconds) + max(
+                chain[entry.key] = self._expected(entry.role) + max(
                     (remaining(other) for other in dependents.get(entry.key, ())), default=0.0)
             return chain[entry.key]
 
@@ -401,6 +524,9 @@ class Scheduler:
         notes: list[Entry] = []
         with self._lock:
             ordered = self._ordered()
+        # Asked without the lock: it may wait for an eviction.
+        loaded = {role for role in {entry.role for entry in ordered}
+                  if self._loaded(role)} if any(self._places()) else set()
         short: list[Entry] = []
         interactive_short = False
         for entry in ordered:
@@ -413,32 +539,50 @@ class Scheduler:
                     self._set(entry, "waiting_dependency",
                               {"reason": "dependency", "jobs": sorted(entry.pending)}, notes)
                     continue
+                offering = self._offering(entry)
+                away = [p for p in offering if self._has_slot(p, entry)]
+                # Why it cannot run on this PC now (None: it may try).
                 holder = next((w for w in short if self._holds(w, entry)), None)
-                if holder is not None:
-                    self._set(entry, "waiting_resources",
-                              {"reason": "queued_behind", "job": holder.key}, notes)
-                    continue
-                if self._full(entry.role, entry.priority):
-                    self._set(entry, "waiting_resources", {"reason": "model_busy"}, notes)
-                    continue
-                if (self._restore and entry.priority != "interactive"
+                blocked: dict[str, Any] | None = None
+                if offering and not self._here(entry.role):
+                    blocked = {"reason": "model_busy"}
+                elif holder is not None:
+                    blocked = {"reason": "queued_behind", "job": holder.key}
+                elif self._full(entry.role, entry.priority):
+                    blocked = {"reason": "model_busy"}
+                elif (self._restore and entry.priority != "interactive"
                         and not self._may_evict_interactive(entry)):
                     # Evicted interactive models come back first: work that may not
                     # evict them must not take their memory while they are away.
-                    self._set(entry, "waiting_resources",
-                              {"reason": "restore", "roles": sorted(self._restore)}, notes)
+                    blocked = {"reason": "restore", "roles": sorted(self._restore)}
+                options = self._soonest(entry, blocked is None, entry.role in loaded, away)
+                if not options:
+                    self._set(entry, "waiting_resources", blocked, notes)
                     continue
                 reserve, protected = self._policy(entry)
                 keep = self._keep(entry)
-                if entry.priority != "interactive" and self._running:
+                if entry.priority != "interactive" and self._running_here():
                     protected = tuple(sorted({*protected, *keep}))
+            # Another PC always takes the job, so what comes after the first one is not
+            # needed; this PC may lack the memory, then the next best PC gets it.
+            other = next((p for p in options if p is not None), None)
+            if options[0] is not None:
+                self._begin(entry, Away(entry.role, other), notes)
+                continue
             try:
                 if not self._provisioned(entry.role):
+                    if other is not None:
+                        self._begin(entry, Away(entry.role, other), notes)
+                        continue
                     with self._lock:
                         self._set(entry, "waiting_resources", {"reason": "provisioning"}, notes)
                     continue
                 ticket = self._admit(entry.role, reserve, protected, keep)
             except AdmissionError as error:
+                if other is not None and error.code in (
+                        "INSUFFICIENT_RESOURCES", "MODEL_BUSY", "ASSET_NOT_READY"):
+                    self._begin(entry, Away(entry.role, other), notes)
+                    continue
                 if error.code == "INSUFFICIENT_RESOURCES":
                     with self._lock:
                         self._set(entry, "waiting_resources", {
@@ -462,34 +606,48 @@ class Scheduler:
             except Exception as error:  # noqa: BLE001 - a broken dependency fails the job
                 self._reject(entry, error)
                 continue
-            with self._lock:
-                if self._entries.get(entry.key) is not entry or self._stopping:
-                    ticket.release()  # Cancelled (or stopping) while admission ran.
-                    continue
-                del self._entries[entry.key]
-                self._running[entry.key] = entry
-                self._busy.setdefault(entry.role, set()).add(entry.key)
-                entry.started_at, entry.short_since = self._clock(), None
-                self._restore = [r for r in self._restore if r != entry.role]
-                for role in ticket.evicted:
-                    if role in self.interactive and role not in self._restore:
-                        self._restore.append(role)
-                self._set(entry, "running", None, notes)
-                self.started.append((entry.key, entry.role, entry.priority))
-            try:
-                self._start(entry, ticket)
-            except Exception as error:  # noqa: BLE001 - the job fails, scheduling goes on
-                ticket.release()
-                with self._lock:
-                    self._running.pop(entry.key, None)
-                    self._vacate(entry.role, entry.key)
-                self._fail(entry, error)
+            self._begin(entry, ticket, notes)
         for entry in notes:
             self._changed(entry)
         self._preempt_loading(interactive_short)
         self._restore_interactive()
         self._load_ahead(short)
         self._when_idle()
+
+    def _begin(self, entry: Entry, ticket: Ticket | Away, notes: list[Entry]) -> None:
+        """Start an admitted job on this PC, or (``Away``) on another one."""
+        with self._lock:
+            if self._entries.get(entry.key) is not entry or self._stopping:
+                ticket.release()  # Cancelled (or stopping) while admission ran.
+                return
+            del self._entries[entry.key]
+            self._running[entry.key] = entry
+            if isinstance(ticket, Away):
+                entry.place = ticket.place.name
+                self._away.setdefault(entry.place, {})[entry.key] = entry.role
+            else:
+                entry.place = None
+                self._busy.setdefault(entry.role, set()).add(entry.key)
+                self._restore = [r for r in self._restore if r != entry.role]
+                for role in ticket.evicted:
+                    if role in self.interactive and role not in self._restore:
+                        self._restore.append(role)
+            if entry.group is not None:
+                self._groups.pop(entry.group, None)
+                self._groups[entry.group] = entry.place
+                if len(self._groups) > GROUPS_LIMIT:
+                    del self._groups[next(iter(self._groups))]
+            entry.started_at, entry.short_since = self._clock(), None
+            self._set(entry, "running", None, notes)
+            self.started.append((entry.key, entry.role, entry.priority))
+        try:
+            self._start(entry, ticket)
+        except Exception as error:  # noqa: BLE001 - the job fails, scheduling goes on
+            ticket.release()
+            with self._lock:
+                self._running.pop(entry.key, None)
+                self._leave(entry)
+            self._fail(entry, error)
 
     def _reject(self, entry: Entry, error: BaseException) -> None:
         with self._lock:
@@ -506,7 +664,7 @@ class Scheduler:
         with self._lock:
             if self._stopping or not (interactive_short or self._restore):
                 return
-            targets = [e for e in self._running.values()
+            targets = [e for e in self._running_here()
                        if e.priority == "background" and e.role not in self.interactive
                        and not e.preempted and not e.cancelled]
         for entry in targets:
@@ -524,7 +682,7 @@ class Scheduler:
         Running background work does not block: it cannot evict the model, and if it
         holds the memory the restore admission fails and is retried on a later pass.
         """
-        if any(e.priority == "blocking" for e in self._running.values()):
+        if any(e.priority == "blocking" for e in self._running_here()):
             return True
         for entry in self._entries.values():
             if entry.priority == "interactive" or (
@@ -568,7 +726,9 @@ class Scheduler:
             for entry in self._ordered():
                 if (entry.pending and entry.pending <= self._running.keys()
                         and entry.role not in self._busy
-                        and entry.role not in self.interactive):
+                        and entry.role not in self.interactive
+                        and not any(place.loaded(entry.role) and self._has_slot(place, entry)
+                                    for place in self._offering(entry))):
                     coming.setdefault(entry.role, entry)
             needed = {e.role for e in (*self._entries.values(), *self._running.values())}
             evicting = {role for role, entry in coming.items()

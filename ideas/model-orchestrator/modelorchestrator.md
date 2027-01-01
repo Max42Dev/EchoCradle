@@ -3,7 +3,7 @@
 **Status:** exploring
 **Last updated:** 2026-09-30
 **Related:** [`text.md`](text.md), [`image.md`](image.md), [`three-d.md`](three-d.md),
-[`audio.md`](audio.md), [`catalog.md`](catalog.md)
+[`audio.md`](audio.md), [`catalog.md`](catalog.md), [`multiplayer.md`](multiplayer.md)
 
 > This is the **main** document for the Model Orchestrator. It covers the shared
 > architecture, task model, scheduling, probe and interfaces. Modality-specific model

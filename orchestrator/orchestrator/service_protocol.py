@@ -325,7 +325,10 @@ class JobSpec:
     or ``button``, see ``FRAMES``) asks for a menu frame instead: its outside and its middle,
     where the text goes, are transparent.
     ``image_to_3d`` jobs name their ``subject`` (``object`` or ``living``, see
-    ``SUBJECTS``); only a ``living`` model can be the input of an ``animate_3d`` job."""
+    ``SUBJECTS``); only a ``living`` model can be the input of an ``animate_3d`` job.
+
+    ``local_only``: this service runs the job itself and never passes it on to a peer
+    (see ``peers.py``, which sets it, so a job travels one step at most)."""
 
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
     priority: str = "interactive"
@@ -356,6 +359,20 @@ class JobSpec:
     depends_on: tuple[str, ...] = ()
     input_job: str | None = None
     ref: str | None = None
+    local_only: bool = False
+
+    def wire(self) -> dict[str, Any]:
+        """The job as JSON for another service: what to do, without this service's IDs
+        (session, inputs, dependencies), which the sender replaces."""
+        names = (set(self.__dataclass_fields__)
+                 - {"session_id", "turn_id", "input_artifact_id", "input_job", "depends_on",
+                    "ref", "idempotency_key", "streaming", "local_only"})
+        default = JobSpec(kind=self.kind)
+        # Fields that do not belong to the kind keep their default and are left out.
+        changed = {name: getattr(self, name) for name in names
+                   if getattr(self, name) != getattr(default, name)}
+        return {**changed, "kind": self.kind, "priority": self.priority,
+                "deadline_ms": self.deadline_ms}
 
     @classmethod
     def parse(cls, data: dict[str, Any], *, batch: bool = False) -> JobSpec:
@@ -363,7 +380,9 @@ class JobSpec:
         (resolved by the service) and forbids sessions and per-job idempotency."""
         if not isinstance(data, dict):
             raise ServiceError("INVALID_SPEC", "Expected a job object.")
-        common = {"priority", "depends_on"} | ({"ref"} if batch else set())
+        common = {"priority", "depends_on", "local_only"} | ({"ref"} if batch else set())
+        if type(data.get("local_only", False)) is not bool:
+            raise ServiceError("INVALID_SPEC", "local_only must be boolean.")
         if data.get("priority") not in PRIORITIES:
             raise ServiceError("INVALID_SPEC", "Priority must be interactive, blocking or "
                                                "background.")
@@ -373,11 +392,12 @@ class JobSpec:
                                                "[A-Za-z0-9_.-] characters.")
         depends_on, input_job = _references(data, batch)
         meta = dict(priority=data["priority"], depends_on=depends_on,
-                    ref=data["ref"] if batch else None)
+                    ref=data["ref"] if batch else None,
+                    local_only=data.get("local_only", False))
         if isinstance(data.get("kind"), str) and data["kind"] in VISUAL_KINDS:
             kind = data["kind"]
             allowed = {"kind", "seed", "deadline_ms", *common}
-            required = {"kind", "seed", *common - {"depends_on"}}
+            required = {"kind", "seed", *common - {"depends_on", "local_only"}}
             if not batch:
                 allowed.add("idempotency_key")
             if kind == "image":
