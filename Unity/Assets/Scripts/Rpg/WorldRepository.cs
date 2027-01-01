@@ -577,6 +577,9 @@ namespace EchoCradle.Rpg
         /// </summary>
         public float PlayerFloor { get; set; }
 
+        /// <summary>How often the player was knocked out since the game started: the game lets the body fall. Not saved.</summary>
+        public int PlayerKnockouts { get; set; }
+
         /// <summary>The computed ground of a place. The first call takes about 0.2 s: make it on a worker thread.</summary>
         public PlaceGround GroundOf(RegionRecord region)
         {

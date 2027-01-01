@@ -226,6 +226,7 @@ namespace EchoCradle.Rpg
                     if (fighter.Progression.Resources.TryGetValue(integrityId, out ResourcePoolState pool))
                         pool.Current = Math.Max(1, pool.Maximum / 3);
                     fighter.IsDefeated = false;
+                    repo.PlayerKnockouts++;
                     repo.AdvanceTime(60);
                     msgParts.Add($"{fighter.Name} was knocked out, losing an hour before staggering back up.");
                 }

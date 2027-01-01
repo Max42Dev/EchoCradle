@@ -20,6 +20,8 @@ namespace EchoCradle.Rpg
         private const int GroundLayer = 8, StructureLayer = 9, SmallLayer = 10, MediumLayer = 11;
         private const float Place = WorldAtlas.PlaceSize;
         private const int MaxModelTries = 2;
+        /// <summary>Metres; fixed things smaller than this do not stop the player.</summary>
+        private const float WalkThrough = 1.2f;
 
         private sealed class ShownPlace
         {
@@ -28,6 +30,8 @@ namespace EchoCradle.Rpg
             /// <summary>Plants, rocks and other things of the map; null until built.</summary>
             public GameObject Things;
             public bool ThingsComplete;
+            /// <summary>Those of them that can be pushed; null until built.</summary>
+            public LooseThings Loose;
             /// <summary>People and objects as seen from the neighbouring place (not touchable).</summary>
             public GameObject Entities;
             public bool Gone;
@@ -124,7 +128,9 @@ namespace EchoCradle.Rpg
         {
             if (!_places.TryGetValue(key, out ShownPlace place)) return;
             place.Gone = true;
+            StoreLoose(place);
             place.View.Dispose();
+            place.Loose?.Dispose();
             _places.Remove(key);
         }
 
@@ -150,8 +156,12 @@ namespace EchoCradle.Rpg
             var patterns = new Dictionary<MapAsset, ThingPattern>();
             bool complete = true;
             int count = 0;
-            foreach (PlacedThing thing in place.View.Ground.Things)
+            List<PlacedThing> things = place.View.Ground.Things;
+            var loose = new List<(GameObject copy, int index)>();
+            bool anyLoose = things.Any(t => t.Loose);
+            for (int i = 0; i < things.Count; i++)
             {
+                PlacedThing thing = things[i];
                 if (thing.Asset.IsBuilding) continue;
                 if (!patterns.TryGetValue(thing.Asset, out ThingPattern pattern))
                 {
@@ -165,12 +175,45 @@ namespace EchoCradle.Rpg
                 copy.transform.localPosition = new Vector3(at.x, thing.Height - (thing.Grown ? 0.03f * thing.Asset.Height : 0f), at.y);
                 copy.transform.localRotation = Quaternion.Euler(0f, thing.Box.Facing, 0f) * Quaternion.Euler(0f, 0f, thing.Pitch);
                 copy.transform.localScale = Vector3.Scale(pattern.Scale, new Vector3(thing.Stretch, 1f, 1f)) * thing.Scale;
+                if (thing.Loose) loose.Add((copy, i));
+                else if (anyLoose && !thing.Grown && thing.Asset.Longest < WalkThrough) AddSupport(copy, thing.Asset);
                 if (++count % 80 == 0) await Awaitable.NextFrameAsync(token);
                 if (place.Gone) return;
             }
-            if (place.Things != null) Destroy(place.Things);
+            // All at once, so that the old ones cannot bump into the new ones.
+            StoreLoose(place);
+            if (place.Things != null)
+            {
+                place.Things.SetActive(false);
+                Destroy(place.Things);
+            }
+            place.Loose?.Dispose();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            place.Loose = new LooseThings(place.View.Ground, place.Region);
+            foreach ((GameObject copy, int index) in loose)
+            {
+                Transform body = copy.transform.Find("Body"); // The wall it would be if it was fixed.
+                if (body != null) body.gameObject.SetActive(false);
+                place.Loose.Add(copy, index);
+            }
+            place.Loose.Continue();
+            if (loose.Count > 0) Debug.Log($"LOOSE_THINGS place=\"{place.Region.Name}\" count={loose.Count} ms={clock.ElapsedMilliseconds}");
             place.Things = root;
             place.ThingsComplete = complete;
+        }
+
+        /// <summary>People walk through a small fixed thing, but a cup on a low table must not fall through it.</summary>
+        private static void AddSupport(GameObject copy, MapAsset asset)
+        {
+            foreach (MeshFilter filter in copy.GetComponentsInChildren<MeshFilter>())
+            {
+                if (filter.sharedMesh == null) continue;
+                var support = new GameObject("Support") { layer = LooseThing.HelperLayer };
+                support.transform.SetParent(filter.transform, false);
+                BoxCollider box = support.AddComponent<BoxCollider>();
+                box.center = filter.sharedMesh.bounds.center;
+                box.size = filter.sharedMesh.bounds.size;
+            }
         }
 
         private ThingPattern MakePattern(RegionAppearancePlan plan, MapAsset asset, Transform holder)
@@ -202,7 +245,7 @@ namespace EchoCradle.Rpg
                 if (longest < 1.2f) renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
             ThingLook.Dress(model, asset, full.y);
-            if (longest >= 1.2f)
+            if (longest >= WalkThrough)
             {
                 var body = new GameObject("Body") { layer = StructureLayer };
                 body.transform.SetParent(model.transform, false);
@@ -221,6 +264,7 @@ namespace EchoCradle.Rpg
             RegionRecord here = _repo.CurrentRegion;
             foreach ((int, int) key in _places.Keys.ToList())
                 if (Mathf.Abs(key.Item1 - here.PlaceX) > 1 || Mathf.Abs(key.Item2 - here.PlaceY) > 1) Forget(key);
+            foreach (ShownPlace place in _places.Values) place.Loose?.Smooth(false);
             foreach (ShownPlace place in _places.Values)
             {
                 PutPlace(place);
@@ -229,6 +273,7 @@ namespace EchoCradle.Rpg
                 place.Entities = null;
             }
             Physics.SyncTransforms();
+            foreach (ShownPlace place in _places.Values) place.Loose?.Smooth(true);
             GridMap map = here.Map;
             if (map == null || map.Sky == _skyTo) return;
             bool opening = _skyTo == null;
@@ -533,6 +578,7 @@ namespace EchoCradle.Rpg
             float rise = (ground.HeightAt(from.x + direction.x * 0.5f, from.z + direction.z * 0.5f) - height) * 2f;
             if (onLand && rise > 0f) speed /= 1f + 1.4f * rise;
             if (onLand && ground.WaterAt(from.x, from.z) > height + 1f) speed *= 0.45f;
+            speed *= Push.Push(from, direction);
             Vector3 step = direction * (speed * Time.deltaTime);
             return TryStep(ground, from, step, onLand) || TryStep(ground, from, new Vector3(step.x, 0f, 0f), onLand) ||
                    TryStep(ground, from, new Vector3(0f, 0f, step.z), onLand);
@@ -544,14 +590,17 @@ namespace EchoCradle.Rpg
             Vector3 position = CrossBorder(from + step);
             _playerObject.transform.position = position;
             StandOnGround();
-            Vec3Data stored = _repo.Player?.Position;
-            if (stored != null)
-            {
-                stored.X = position.x; // The height comes from the ground.
-                stored.Y = 0f;
-                stored.Z = position.z;
-            }
+            StorePlayerPosition(position);
             return true;
+        }
+
+        private void StorePlayerPosition(Vector3 position)
+        {
+            Vec3Data stored = _repo.Player?.Position;
+            if (stored == null) return;
+            stored.X = position.x; // The height comes from the ground.
+            stored.Y = 0f;
+            stored.Z = position.z;
         }
 
         private bool CanStand(PlaceGround ground, Vector3 from, Vector3 to, bool onLand)
@@ -559,6 +608,7 @@ namespace EchoCradle.Rpg
             Vector3 way = (to - from).normalized * 0.5f;
             if (onLand && (ground.HeightAt(from.x + way.x, from.z + way.z) - ground.HeightAt(from.x, from.z)) * 2f > 1.8f) return false; // A cliff.
             if (WouldCollideWithSolidProp(_repo.CurrentRegion, to, 0.55f)) return false;
+            if (Push.Blocks(to, to - from)) return false;
             return !TouchesStructure(to) || TouchesStructure(from); // Never stuck inside something.
         }
 
@@ -579,7 +629,7 @@ namespace EchoCradle.Rpg
             if (water > height + 1.2f) height = water - 1.2f; // Swimming.
             float floor = 0f;
             if (Physics.Raycast(new Vector3(at.x, _groundY + _jumpOffset + 0.75f, at.z), Vector3.down, out RaycastHit hit, 60f,
-                    1 << StructureLayer, QueryTriggerInteraction.Ignore) && hit.point.y > height)
+                    1 << StructureLayer | 1 << LooseThing.Layer, QueryTriggerInteraction.Ignore) && hit.point.y > height)
             {
                 height = hit.point.y;
                 floor = height - ground.HeightAt(at.x, at.z);
@@ -624,6 +674,24 @@ namespace EchoCradle.Rpg
         }
 
         // ---------------- Play-tests ----------------
+
+        public Vector3 PlayerPosition => _playerObject != null ? _playerObject.transform.position : Vector3.zero;
+
+        public void PlacePlayerForTest(Vector3 position)
+        {
+            _groundY = position.y + 0.5f;
+            _playerObject.transform.position = position;
+            StandOnGround();
+            _jumpOffset = _jumpVelocity = 0f;
+            StorePlayerPosition(position);
+        }
+
+        public void ResumePlacesForTest()
+        {
+            _placesSuspended = false;
+            _placesCts = null;
+            StartPlacesWork();
+        }
 
         /// <summary>Walks to a border and over it as soon as the place behind it is ready.</summary>
         public IEnumerator WalkToNextPlaceForTest(float timeoutSeconds)

@@ -370,6 +370,8 @@ namespace EchoCradle.Rpg
         /// <summary>Metres from the middle of the place, like all positions here; Y counts from the ground.</summary>
         public Vec3Data SpawnPoint { get; set; } = new Vec3Data();
         public List<PropRecord> Props { get; set; } = new List<PropRecord>();
+        /// <summary>Things of the map that do not stand any more where the place was built.</summary>
+        public List<MovedThing> MovedThings { get; set; } = new List<MovedThing>();
         /// <summary>
         /// Written ahead of time (the squares around the player) and not entered yet. Such a region, its people, items and situations are hidden from
         /// everything player-facing (journal, narrator, prompts, God Mode) until the first visit.

@@ -15,5 +15,7 @@ namespace EchoCradle.Rpg
         public float Stretch;
         public float Scale;
         public bool Grown;
+        /// <summary>Can be pushed and falls; never something grown or a piece of a fence.</summary>
+        public bool Loose;
     }
 }

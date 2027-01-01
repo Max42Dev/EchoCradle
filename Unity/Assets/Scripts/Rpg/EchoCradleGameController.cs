@@ -448,6 +448,7 @@ namespace EchoCradle.Rpg
             if (_phase != GamePhase.Exploring) return;
 
             HandleExplorationMovementAndHotkeys();
+            UpdatePlayerDown();
             UpdateNpcs();
             UpdateFeel();
         }
@@ -535,10 +536,10 @@ namespace EchoCradle.Rpg
             // the view. Entity colliders of non-solid things, the player included, are triggers.
             float dt = Time.deltaTime;
             // Follow only half of a jump so the view does not bounce with it.
-            Vector3 pivot = _camera.UpdatePivot(_playerObject.transform.position - Vector3.up * (_jumpOffset * 0.5f), dt);
+            Vector3 pivot = _camera.UpdatePivot(PlayerFocus, dt);
             float freeDistance = float.PositiveInfinity;
             if (Physics.SphereCast(pivot, _cameraTuning.CollisionRadius, _camera.BackDirection, out RaycastHit hit,
-                    _camera.Distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                    _camera.Distance, Physics.DefaultRaycastLayers & ~(1 << LooseThing.Layer), QueryTriggerInteraction.Ignore))
                 freeDistance = hit.distance;
             cam.position = _camera.PlaceCamera(freeDistance, dt);
             cam.rotation = _camera.Rotation;
@@ -615,7 +616,7 @@ namespace EchoCradle.Rpg
                 }
             }
 
-            if (_playerObject == null) return;
+            if (_playerObject == null || PlayerDown) return;
             // No walking while an action runs or while typing in a text field.
             bool canAct = !_busy && !typing;
 
@@ -677,7 +678,7 @@ namespace EchoCradle.Rpg
         /// <summary>Starts a jump (Space) when the player stands on the ground or just left it; also used by play-tests.</summary>
         public bool TryJump()
         {
-            if (_playerObject == null || !CanJump || _phase != GamePhase.Exploring) return false;
+            if (_playerObject == null || PlayerDown || !CanJump || _phase != GamePhase.Exploring) return false;
             _jumpVelocity = _cameraTuning.JumpSpeed;
             _jumped = true;
             _playerSquash.Push(0.6f);
@@ -1181,6 +1182,11 @@ namespace EchoCradle.Rpg
             if (_repo == null || IsPreparingRegion) return;
             RegionRecord reg = _repo.CurrentRegion;
             if (reg == null) return;
+            if (PlayerDown && _renderedRegionId == reg.Id) // A new scene has a new, standing player: after getting up.
+            {
+                _renderedSceneVersion = -1;
+                return;
+            }
             RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, reg.Id);
             bool landShown = reg.Map == null || IsPlaceShown(reg); // God Mode can put the player anywhere.
             if (landShown && _sceneAssets.IsReady(plan) && Rebuild3DRegionScene(plan)) return;

@@ -124,7 +124,8 @@ namespace EchoCradle.Rpg
         private void Stand(PlaceThing t)
         {
             PlaceBox box = t.Box();
-            var placed = new PlacedThing { Asset = t.Asset, Box = box, Stretch = t.Stretch, Scale = t.Scale, Grown = t.Grown };
+            var placed = new PlacedThing { Asset = t.Asset, Box = box, Stretch = t.Stretch, Scale = t.Scale, Grown = t.Grown,
+                Loose = t.Asset.Movable && !t.Asset.IsBuilding && !t.Grown && !t.Joined };
             if (t.Joined) // Fence pieces follow the slope.
             {
                 Vector2 left = box.At(-0.5f, 0f), right = box.At(0.5f, 0f);
