@@ -19,27 +19,31 @@ namespace EchoCradle.Orchestration
         public JObject Fields { get; }
         public string InputJob { get; }
         public IReadOnlyList<string> DependsOn { get; }
+        /// <summary>The announced task it belongs to (<see cref="JobPlan"/>), or null.</summary>
+        public string Task { get; }
 
         public OrchestratorBatchJob(string reference, string kind, OrchestratorPriority priority, JObject fields,
-            string inputJob = null, IReadOnlyList<string> dependsOn = null)
+            string inputJob = null, IReadOnlyList<string> dependsOn = null, string task = null)
         {
             Ref = reference ?? throw new ArgumentNullException(nameof(reference));
             Kind = kind ?? throw new ArgumentNullException(nameof(kind));
             Priority = priority;
             Fields = (JObject)(fields ?? new JObject()).DeepClone();
             InputJob = inputJob;
+            Task = task;
             DependsOn = new List<string>(dependsOn ?? Array.Empty<string>()).AsReadOnly();
         }
 
         internal JObject ToWire()
         {
             var spec = (JObject)Fields.DeepClone();
-            foreach (string reserved in new[] { "ref", "kind", "priority", "input_job", "depends_on" })
+            foreach (string reserved in new[] { "ref", "kind", "priority", "input_job", "depends_on", "task" })
                 if (spec[reserved] != null) throw new OrchestratorException("INVALID_SPEC");
             spec["ref"] = Ref;
             spec["kind"] = Kind;
             spec["priority"] = OrchestratorPriorities.Wire(Priority);
             if (InputJob != null) spec["input_job"] = InputJob;
+            if (Task != null) spec["task"] = Task;
             if (DependsOn.Count > 0) spec["depends_on"] = new JArray(DependsOn);
             return spec;
         }

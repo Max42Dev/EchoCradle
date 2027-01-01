@@ -5,7 +5,8 @@ Each line of the player starts with a mark: [game day and time, place]. Use it t
 
 The world: {world.style.long}
 Campaign premise: {story.premise}
-The player: {player.name}, {player.concept}
+The player who acts, whom you call "you": {player.name}, {player.concept}
+Other players in this world. Call them by their names, and never decide what they do, say or feel:{players.others}
 Why the player is here: {player.story}
 Skills (ID: name):{world.skills}
 The story so far: {story.short}

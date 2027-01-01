@@ -849,9 +849,20 @@ namespace EchoCradle.Rpg
                 string slotFolder = Path.Combine(savesRoot,
                     DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6));
 
-                _repo = await _worldArchitect.BuildCampaignWorldAsync(
-                    playerName, worldTheme, companionName, characterConcept, "adaptive adventure",
-                    seed, slotFolder, msg => _busyMessage = msg, _appCts.Token);
+                var plan = new PlaceJobs(_owner?.Client, OrchestratorPriority.Blocking, newArea: true, newWorld: true);
+                await plan.TellAsync();
+                var start = (WorldGenerationCoordinator.StartPlace, WorldGenerationCoordinator.StartPlace);
+                _plans[start] = plan;
+                using (var early = CancellationTokenSource.CreateLinkedTokenSource(_appCts.Token))
+                {
+                    try
+                    {
+                        _repo = await _worldArchitect.BuildCampaignWorldAsync(
+                            playerName, worldTheme, companionName, characterConcept, "adaptive adventure",
+                            seed, slotFolder, msg => _busyMessage = msg, _appCts.Token, plan, (repo, map) => _ = MakeEarlyAsync(repo, map, plan, early.Token));
+                    }
+                    catch { early.Cancel(); throw; }
+                }
                 foreach (JToken message in _interviewHistory)
                     _repo.AppendTurn(ConversationRecord.InterviewId, new ConversationTurn
                     {
@@ -1053,7 +1064,7 @@ namespace EchoCradle.Rpg
                     PreparationResult result;
                     try
                     {
-                        result = await _sceneAssets.PrepareRegionAsync(plan, _appCts.Token);
+                        using (PlanOf(regionId, plan)?.Doing()) result = await _sceneAssets.PrepareRegionAsync(plan, _appCts.Token);
                     }
                     catch (OperationCanceledException) when (_appCts.IsCancellationRequested)
                     {
@@ -1080,6 +1091,7 @@ namespace EchoCradle.Rpg
                               (result.Ok ? "" : " failure=\"" + result.Failure.Request?.DisplayName + ": " + result.Failure.Error + "\""));
                     if (result.Ok)
                     {
+                        ClosePlan(regionId);
                         await WakeStorytellerAsync();
                         done.TrySetResult(_repo == repo);
                         return _repo == repo;

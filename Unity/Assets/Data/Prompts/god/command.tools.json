@@ -39,7 +39,7 @@
         "properties": {
           "target_id": {
             "type": "string",
-            "description": "Entity/prop/item ID or 'player'",
+            "description": "Entity/prop/item ID, or 'player' for the one who gives the command",
             "minLength": 2,
             "maxLength": 64
           },
@@ -322,7 +322,7 @@
         "properties": {
           "character_id": {
             "type": "string",
-            "description": "Character ID or 'player'",
+            "description": "Character ID, or 'player' for the one who gives the command",
             "minLength": 2,
             "maxLength": 64
           },

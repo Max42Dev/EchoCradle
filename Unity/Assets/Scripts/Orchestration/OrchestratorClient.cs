@@ -476,7 +476,8 @@ namespace EchoCradle.Orchestration
             JObject latest = null;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             bool started = false;
-            string kind = (string)spec["kind"];
+            string kind = (string)spec["kind"], task = kind == "text" ? JobPlan.TextTag : null;
+            if (task != null) spec["task"] = task;
             bool visual = kind == "image" || kind == "image_to_3d" || kind == "animate_3d";
             int deadlineMs = OrchestratorWire.Integer(spec["deadline_ms"], 1000, visual ? 3600000 :
                 kind == "text" ? OrchestratorTextOptions.DeadlineLimitMs : 120000);

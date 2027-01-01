@@ -384,5 +384,39 @@ namespace EchoCradle.Tests
             Assert.That(file.IsCompleted, Is.False);
             Assert.That((await file).Length, Is.EqualTo(bytes.Length));
         });
+
+        [Test]
+        public void Prompts_NameThePlayerWhoIsMeant_AndCharactersRememberTheOthers() => Play(async () =>
+        {
+            (FriendSession annas, _) = await Join("Anna");
+            string npc = Npc.Id;
+            Assert.That((await annas.DoAsync(new PlayerCommand { Kind = CommandKind.Talk, Target = npc, Text = "I lost my red boots." })).Ok, Is.True);
+
+            string Value(string name, string player)
+            {
+                using (_world.ActAs(player))
+                    return new GameStore(_world).Values(PromptAudience.PlayerFacing, npc).TryGet(name, out string value) ? value : null;
+            }
+            Assert.That(Value("player.name", "player.anna"), Is.EqualTo("Anna"));
+            Assert.That(Value("player.name", "player.main"), Is.EqualTo("Max"));
+            Assert.That(Value("players.names", "player.main"), Does.Contain("Max").And.Contains("Anna").And.Contains(" and "));
+            Assert.That(Value("players.others", "player.main"), Does.Contain("Anna").And.Not.Contains("Max"));
+            Assert.That(Value("talks.others", "player.main"), Is.Null);
+            Assert.That(Value("self.talks.others", "player.main"), Does.Contain("Anna: \"I lost my red boots.\""), "Max talks to somebody who knows it from Anna.");
+            Assert.That(Value("self.talks.others", "player.anna"), Is.Empty, "Her own talk is in the conversation.");
+
+            annas.Dispose();
+            await OneThread.Until(() => _host.FriendCount == 0, "Anna left");
+            Assert.That(Value("players.names", "player.main"), Is.EqualTo("Max"));
+            Assert.That(Value("self.nearby", "player.main"), Does.Not.Contain("Anna"), "She is not there any more.");
+        });
+
+        [Test]
+        public void PeopleWhoTalkAboutAHouseWithoutRoom_AreFound()
+        {
+            var people = new JObject { ["npcs"] = new JArray(new JObject { ["goal"] = "She wants to sell the Old Mill." }) };
+            Assert.That(WorldGenerationCoordinator.TalksAbout(people, new[] { "old mill" }), Is.True);
+            Assert.That(WorldGenerationCoordinator.TalksAbout(people, new[] { "barn", "" }), Is.False);
+        }
     }
 }

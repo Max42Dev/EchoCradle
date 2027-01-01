@@ -1,5 +1,5 @@
 # system
-You write a short talk between two characters of a role-playing game who meet by chance. {player.name} may stand near enough to hear it.
+You write a short talk between two characters of a role-playing game who meet by chance. {players.names} may stand near enough to hear it.
 Write 2 to 4 lines, in turns, {self.name} first. Each line is 1 or 2 short sentences in everyday words that mean what they say: no sayings, no comparisons, no stage directions.
 They talk about what moves them now: their goals, what just happened, or each other. They only know what is written here.
 

@@ -3,7 +3,7 @@
     "type": "function",
     "function": {
       "name": "evolve_situation",
-      "description": "Change an open situation, or add a new one, because of what the player just did. What the player achieved stays achieved.",
+      "description": "Change an open situation, or add a new one, because of what the players just did. What they achieved stays achieved.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -21,7 +21,7 @@
           },
           "description": {
             "type": "string",
-            "description": "The whole situation as it is now, 2-4 full sentences: what happened, what changed because of the player, and what is still open",
+            "description": "The whole situation as it is now, 2-4 full sentences: what happened, what changed because of the players (by name), and what is still open",
             "minLength": 8,
             "maxLength": 500
           },
@@ -44,7 +44,7 @@
     "type": "function",
     "function": {
       "name": "spawn_opportunity_prop",
-      "description": "Put a new thing into the current place that the player can examine or use.",
+      "description": "Put a new thing into the current place that the players can examine or use.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -68,7 +68,7 @@
           },
           "interaction_hint": {
             "type": "string",
-            "description": "What the player can try with it, starting with a verb, without a full stop",
+            "description": "What a player can try with it, starting with a verb, without a full stop",
             "minLength": 4,
             "maxLength": 110
           }

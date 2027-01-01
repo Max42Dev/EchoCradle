@@ -3,7 +3,7 @@
     "type": "function",
     "function": {
       "name": "update_my_attitude",
-      "description": "Adjust your trust/mood toward the player and record what you remember.",
+      "description": "Adjust your trust/mood toward the one you are talking to and record what you remember.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -50,7 +50,7 @@
         "properties": {
           "approach": {
             "type": "string",
-            "description": "What the player is asking or proposing",
+            "description": "What the one you are talking to asks or proposes",
             "minLength": 3,
             "maxLength": 80
           },
@@ -68,7 +68,7 @@
     "type": "function",
     "function": {
       "name": "give_item_to_player",
-      "description": "Hand one of YOUR inventory items to the player if genuinely convinced.",
+      "description": "Hand one of YOUR inventory items to the one you are talking to if genuinely convinced.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -90,7 +90,7 @@
     "type": "function",
     "function": {
       "name": "teach_skill",
-      "description": "Spend 2 world-hours instructing the player in a skill if friendly/willing.",
+      "description": "Spend 2 world-hours instructing the one you are talking to in a skill if friendly/willing.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

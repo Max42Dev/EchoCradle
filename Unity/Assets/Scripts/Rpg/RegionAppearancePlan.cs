@@ -64,6 +64,15 @@ namespace EchoCradle.Rpg
             return plan;
         }
 
+        /// <summary>The things of a map, before the place itself is built.</summary>
+        public static RegionAppearancePlan OfMap(GridMap map, CampaignData campaign)
+        {
+            var plan = new RegionAppearancePlan("");
+            foreach (MapAsset thing in map.Assets)
+                if (!thing.IsBuilding) plan.Add(ThingId(thing.Name), SceneAppearance.ForThing(thing.Name, thing.Look, campaign));
+            return plan;
+        }
+
         /// <summary>What the player carries. The place does not wait for these models; the bag shows a placeholder.</summary>
         public static RegionAppearancePlan Carried(WorldRepository repo)
         {

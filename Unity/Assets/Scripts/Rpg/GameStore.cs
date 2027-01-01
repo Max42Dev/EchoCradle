@@ -17,7 +17,7 @@ namespace EchoCradle.Rpg
 
     /// <summary>
     /// All values prompt files may use, read from the saved world when a prompt asks for them. Global
-    /// values are <c>player.*</c>, <c>companion.*</c>, <c>date</c>, <c>world.*</c>, <c>story.*</c> and
+    /// values are <c>player.*</c>, <c>players.*</c>, <c>companion.*</c>, <c>date</c>, <c>world.*</c>, <c>story.*</c> and
     /// <c>region.*</c>; <c>self.*</c> belongs to the character a prompt is about. The list with
     /// explanations is in <c>Assets/Data/Prompts/README.md</c>.
     /// </summary>
@@ -48,6 +48,12 @@ namespace EchoCradle.Rpg
             Add("player.story", () => first ? campaign.PlayerStory : player.Description);
             Add("player.items", () => PromptValues.List(_repo.Items.Values
                 .Where(i => Same(i.OwnerEntityId, player?.Id)).Select(i => $"{i.Id}: {i.Name}")));
+            string About(CharacterRecord p) => Same(p.Id, campaign.PlayerEntityId)
+                ? $"{campaign.PlayerName}, {campaign.PlayerConcept}. {campaign.PlayerStory}" : $"{p.Name}, {p.Role}. {p.Description}";
+            Add("players.names", () => Together(_repo.PlayersHere().Select(p => p.Name).ToList()));
+            Add("players.about", () => PromptValues.List(_repo.PlayersHere().Select(p => About(p).Trim())));
+            Add("players.others", () => PromptValues.List(_repo.PlayersHere().Where(p => !Same(p.Id, player?.Id))
+                .Select(p => $"{p.Name}, {p.Role}, in {PlaceName(_repo, p.RegionId)}")));
             Add("companion.name", () => campaign.CompanionName);
             Add("date", () => WorldRepository.FormatWorldTime(campaign.WorldMinutes));
 
@@ -107,7 +113,24 @@ namespace EchoCradle.Rpg
             Add("memories.summary", self => KnowledgeOf(self.Id).Summary.Text);
             Add("memories.recent", self => Recent(MemoryLines(_repo, self.Id), KnowledgeOf(self.Id).Summary, RecentMemories));
             Add("conversation.summary", self => ConversationSummary(self.Id));
+            string listener = _repo.PlayerId;
+            Add("talks.others", self => PromptValues.List(TalksWithOthers(self, listener)));
         }
+
+        /// <summary>What a character and the other players said to each other: a character knows all its talks.</summary>
+        private IEnumerable<string> TalksWithOthers(CharacterRecord self, string listener)
+        {
+            const int latest = 4;
+            foreach (CharacterRecord other in _repo.Characters.Values.Where(c => c.Kind == EntityKind.Player && !Same(c.Id, listener)))
+            {
+                if (!_repo.Conversations.TryGetValue(_repo.TalkId(self.Id, other.Id), out ConversationRecord talk) || talk.Turns.Count == 0) continue;
+                IEnumerable<string> said = talk.Turns.Skip(Math.Max(0, talk.Turns.Count - latest)).Select(t => $"{(t.FromPlayer ? other.Name : self.Name)}: \"{t.Text}\"");
+                yield return $"{other.Name}, last at {Mark(talk.Turns[talk.Turns.Count - 1].WorldMinute, talk.Turns[talk.Turns.Count - 1].Place)}. {talk.Summary.Text} {string.Join(" ", said)}";
+            }
+        }
+
+        private static string Together(List<string> names) =>
+            names.Count < 2 ? names.FirstOrDefault() ?? "" : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[names.Count - 1];
 
         /// <summary>Short version of the turns no longer sent word for word; empty when all are sent.</summary>
         public string ConversationSummary(string partnerId)
@@ -170,7 +193,7 @@ namespace EchoCradle.Rpg
 
         /// <summary>
         /// Everything a character learned, oldest first. God Mode edits are left out, and so are its own
-        /// talks with the player: they are in the conversation, word for word.
+        /// talks with players: they are in the conversations, word for word.
         /// </summary>
         public static List<string> MemoryLines(WorldRepository repo, string characterId)
         {
@@ -178,7 +201,7 @@ namespace EchoCradle.Rpg
             {
                 if (!repo.Knowledge.TryGetValue(characterId, out CharacterKnowledge knowledge)) return new List<string>();
                 var leftOut = new HashSet<string>(repo.Events
-                    .Where(e => IsGodEdit(e) || (e.Kind == GameplayAgentService.DialogueEvent && Same(e.TargetId, characterId))).Select(e => e.Id));
+                    .Where(e => IsGodEdit(e) || (e.Kind == GameplayAgentService.DialogueEvent && Same(e.TargetId, characterId) && repo.IsPlayer(e.ActorId))).Select(e => e.Id));
                 return knowledge.Entries.Where(e => !leftOut.Contains(e.EventId))
                     .Select(e => $"{Mark(e.WorldMinute, PlaceName(repo, e.RegionId))}, {(e.IsBelief ? "belief" : e.Source)}: {e.Summary}")
                     .ToList();
@@ -202,7 +225,7 @@ namespace EchoCradle.Rpg
             PromptValues.List(lines.Skip(Math.Max(summary.Covered, lines.Count - most)));
 
         private IEnumerable<CharacterRecord> PeopleIn(string regionId, string exceptId) =>
-            _repo.Characters.Values.Where(c => !Same(c.Id, exceptId) && Same(c.RegionId, regionId));
+            _repo.Characters.Values.Where(c => !Same(c.Id, exceptId) && Same(c.RegionId, regionId) && !_repo.IsAway(c));
 
         private RegionRecord RegionOf(CharacterRecord self) =>
             _repo.Regions.TryGetValue(self.RegionId ?? "", out RegionRecord region) ? region : null;

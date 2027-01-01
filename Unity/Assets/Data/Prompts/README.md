@@ -48,8 +48,11 @@ Read from the save when used (`Scripts/Rpg/GameStore.cs`).
 
 | Name | Meaning |
 | --- | --- |
-| `player.name`, `player.concept`, `player.items` | The player |
+| `player.name`, `player.concept`, `player.items` | The player this is about: who talks, acts or is walked up to. With friends in the game it is not always the same one, so write `{player.name}`, not "the player" |
 | `player.story` | Why the player is here and what they carry. Characters do not know it: not for `npc/*` |
+| `players.names` | Everybody who plays now: "Aldric and Mira" |
+| `players.about` | The same as a list, with who they are and why they are here. Only for texts characters do not read |
+| `players.others` | The others who play now, and where they are; empty when alone |
 | `companion.name` | The narrator's name |
 | `date` | Date and time in the game (`../World.json` sets how many real minutes a day has) |
 | `world.style` | The requested world in the player's words |
@@ -66,7 +69,7 @@ Read from the save when used (`Scripts/Rpg/GameStore.cs`).
 
 `self.*` is the character the prompt is about: `name`, `role`, `description`, `personality`, `goals`,
 `mood`, `inventory`, `relationships`, `nearby`, `region.name`, `region.summary`, `memories.summary`,
-`memories.recent`, `conversation.summary`. For pictures it is the thing shown: `name`, `appearance`.
+`memories.recent`, `conversation.summary` (with this player), `talks.others` (with other players; empty when there are none). For pictures it is the thing shown: `name`, `appearance`.
 
 Some files get extra values from their caller: `npc.*` (what an NPC sees, does and noticed just now), `other.*` (whom it talks with), `input`, `events.new`, `god.world`, `area.*`, `place.*`, `builder.notes`, `world.heavens`, `retry`,
 `recorded`, `missing`, `question`, `opening`, `text`, `words`.

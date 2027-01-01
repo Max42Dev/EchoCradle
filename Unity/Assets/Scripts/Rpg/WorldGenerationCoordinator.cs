@@ -48,7 +48,9 @@ namespace EchoCradle.Rpg
             uint seed,
             string saveFolder,
             Action<string> onProgress = null,
-            CancellationToken token = default)
+            CancellationToken token = default,
+            PlaceJobs plan = null,
+            Action<WorldRepository, GridMap> mapWritten = null)
         {
             string cleanPlayer = string.IsNullOrWhiteSpace(playerName) ? "Traveler" : playerName.Trim();
             string cleanCompanion = string.IsNullOrWhiteSpace(companionName) ? "Echo" : companionName.Trim();
@@ -57,7 +59,8 @@ namespace EchoCradle.Rpg
             string cleanTone = string.IsNullOrWhiteSpace(tone) ? "grounded adventure" : tone.Trim();
 
             onProgress?.Invoke("Authoring campaign plot, custom attributes, skills, and survival pool…");
-            CampaignFoundation foundation = await AuthorCampaignFoundationAsync(cleanTheme, cleanPlayer, cleanConcept, cleanTone, seed, token);
+            CampaignFoundation foundation;
+            using (plan?.Doing(PlaceJobs.World)) foundation = await AuthorCampaignFoundationAsync(cleanTheme, cleanPlayer, cleanConcept, cleanTone, seed, token);
             RulesManifest manifest = foundation.Manifest;
 
             var campaign = new CampaignData
@@ -94,12 +97,16 @@ namespace EchoCradle.Rpg
 
             onProgress?.Invoke("Drawing the world map…");
             repo.Atlas.Seed = seed;
-            GridMap world = await WriteMapAsync("map", "world", new GameStore(repo).Values(PromptAudience.Author)
-                .Set("area.opening", foundation.OpeningBrief), seed, token, OrchestratorPriority.Blocking);
-            repo.Atlas.World = world;
-            onProgress?.Invoke("Hanging the sun and the moons…");
-            repo.Atlas.Heavens = await WriteHeavensAsync(new GameStore(repo).Values(PromptAudience.Author), token);
-            RegionRecord startRegion = await AuthorPlaceAsync(repo, StartPlace, StartPlace, foundation.OpeningBrief, onProgress, token);
+            using (plan?.Doing(PlaceJobs.World))
+            {
+                repo.Atlas.World = await WriteMapAsync("map", "world", new GameStore(repo).Values(PromptAudience.Author)
+                    .Set("area.opening", foundation.OpeningBrief), seed, token, OrchestratorPriority.Blocking);
+                onProgress?.Invoke("Hanging the sun and the moons…");
+                repo.Atlas.Heavens = await WriteHeavensAsync(new GameStore(repo).Values(PromptAudience.Author), token);
+            }
+            plan?.Finished(PlaceJobs.World);
+            RegionRecord startRegion = await AuthorPlaceAsync(repo, StartPlace, StartPlace, foundation.OpeningBrief, onProgress, token,
+                plan: plan, mapWritten: map => mapWritten?.Invoke(repo, map));
 
             repo.Campaign.CurrentRegionId = startRegion.Id;
             player.RegionId = startRegion.Id;
@@ -126,8 +133,11 @@ namespace EchoCradle.Rpg
         /// ahead of time. Only a cancelled call fails: a missing answer is replaced by a neutral map.
         /// </summary>
         /// <param name="opening">Where the story begins; empty for every other place.</param>
+        /// <param name="plan">Hears how far it is.</param>
+        /// <param name="mapWritten">Called as soon as it is known which things will stand there.</param>
         public async Task<RegionRecord> AuthorPlaceAsync(WorldRepository repo, int x, int y, string opening = "",
-            Action<string> onProgress = null, CancellationToken token = default, OrchestratorPriority priority = OrchestratorPriority.Blocking)
+            Action<string> onProgress = null, CancellationToken token = default, OrchestratorPriority priority = OrchestratorPriority.Blocking,
+            PlaceJobs plan = null, Action<GridMap> mapWritten = null)
         {
             if (!WorldAtlas.Inside(x, y)) throw new ArgumentOutOfRangeException(nameof(x));
             RegionRecord existing = repo.RegionAt(x, y);
@@ -145,8 +155,10 @@ namespace EchoCradle.Rpg
                     .Set("area.north", WorldSquare(areaX, areaY + 1)).Set("area.south", WorldSquare(areaX, areaY - 1))
                     .Set("area.east", WorldSquare(areaX + 1, areaY)).Set("area.west", WorldSquare(areaX - 1, areaY))
                     .Set("area.names", string.Join(", ", atlas.Areas.Values.Select(a => a.Name)));
-                GridMap area = await WriteMapAsync("area", "area",
-                    about, SceneAppearance.DeriveSeed(repo.Campaign.Seed, "area|" + WorldAtlas.Key(areaX, areaY)), token, priority);
+                GridMap area;
+                using (plan?.Doing(PlaceJobs.Area))
+                    area = await WriteMapAsync("area", "area",
+                        about, SceneAppearance.DeriveSeed(repo.Campaign.Seed, "area|" + WorldAtlas.Key(areaX, areaY)), token, priority);
                 lock (repo.SyncRoot) atlas.AddArea(areaX, areaY, area);
             }
 
@@ -162,7 +174,8 @@ namespace EchoCradle.Rpg
             List<AssetOrigin> surfaces = atlas.Surfaces.Where(s => goOn.Contains(s.Name)).Concat(atlas.OfferedAt(x, y, atlas.Surfaces, 10)).Distinct().ToList();
             List<RegionRecord> near = WorldAtlas.Sides.Select(s => repo.RegionAt(x + s.dx, y + s.dy)).Where(r => r != null).ToList();
             SkyRecipe sky = near.FirstOrDefault()?.Map?.Sky;
-            GridMap map = await WriteMapAsync("place", "place", new GameStore(repo).Values(PromptAudience.Author)
+            GridMap map;
+            using (plan?.Doing(PlaceJobs.Map)) map = await WriteMapAsync("place", "place", new GameStore(repo).Values(PromptAudience.Author)
                 .Set("area.opening", opening).Set("area.name", atlas.Areas[WorldAtlas.AreaKeyOf(x, y)].Name)
                 .Set("place.description", square.Description)
                 .Set("place.north", Neighbour(repo, x, y + 1)).Set("place.south", Neighbour(repo, x, y - 1))
@@ -203,10 +216,24 @@ namespace EchoCradle.Rpg
                 (asset.Width, asset.Depth, asset.Height, asset.Foot, asset.Look) = (made.Width, made.Depth, made.Height, made.Foot, made.Look);
             }
             PlaceGround land = await Task.Run(() => PlaceGroundBuilder.Land(atlas, x, y, map), token);
+            // The people need only the map, not the finished buildings: both are written at once if a PC has room for it.
+            bool hasPeople = !WithoutPeople && (!string.IsNullOrEmpty(opening) || (map.People ?? square.People));
+            var region = new RegionRecord
+            {
+                Id = "region.draft", Seed = seed, PlaceX = x, PlaceY = y, Map = map, Name = UnusedName(map.Name, x, y, repo),
+                Summary = map.Summary.Length > 0 ? map.Summary : square.Description, Unvisited = true
+            };
+            mapWritten?.Invoke(map);
+            plan?.MapIsWritten(map.Assets.Count(a => !a.IsBuilding), hasPeople);
+            Task<JObject> people = null;
+            if (hasPeople && _client != null)
+                using (plan?.Doing(PlaceJobs.People)) people = RequestPeopleAsync(repo, region, square, opening, token, priority, map.Steps.Count == 0);
             // A map from the program's own files brings its steps with it.
             if (_client != null && map.Steps.Count == 0 && map.Assets.Count + map.Brief.Length > 0)
-                atlas.BuilderNotes = await new PlaceBuildingAgent(_client, _prompts).BuildAsync(land,
-                    new GameStore(repo).Values(PromptAudience.Author), atlas.BuilderNotes, onProgress, token, priority);
+                using (plan?.Doing(PlaceJobs.Build))
+                    atlas.BuilderNotes = await new PlaceBuildingAgent(_client, _prompts).BuildAsync(land,
+                        new GameStore(repo).Values(PromptAudience.Author), atlas.BuilderNotes, onProgress, token, priority);
+            plan?.Finished(PlaceJobs.Build);
             PlaceGround ground = await Task.Run(() =>
             {
                 string missing = PlaceExits.Complete(PlaceBuilder.Rebuild(land));
@@ -219,7 +246,14 @@ namespace EchoCradle.Rpg
             }, token);
 
             onProgress?.Invoke("Authoring inhabitants, landmarks, items, and plot situation…");
-            return await AuthorRegionBundleAsync(repo, x, y, seed, map, ground, square, opening, token, priority);
+            JObject blueprint = people == null ? null : await people;
+            List<string> missingHouses = map.Assets.Where(a => a.Placed == 0).Select(a => a.Name).ToList();
+            if (blueprint != null && TalksAbout(blueprint, missingHouses))
+            {
+                Debug.Log($"PLACE_PEOPLE at={x},{y} written again: they talked about {string.Join(", ", missingHouses)}, which found no room");
+                using (plan?.Doing(PlaceJobs.People)) blueprint = await RequestPeopleAsync(repo, region, square, opening, token, priority, planned: false);
+            }
+            return CommitRegion(repo, region, ground, square, opening, hasPeople, blueprint, token);
         }
 
         private static string Neighbour(WorldRepository repo, int x, int y)
@@ -453,40 +487,43 @@ namespace EchoCradle.Rpg
             return $"{name} {char.ToUpperInvariant(side[0])}{side.Substring(1)}";
         }
 
-        private async Task<RegionRecord> AuthorRegionBundleAsync(WorldRepository repo, int x, int y, uint seed, GridMap map,
-            PlaceGround ground, MapLegend square, string opening, CancellationToken token, OrchestratorPriority priority)
+        /// <summary>The people and their story; null when no usable answer came for a place nobody waits for.</summary>
+        private async Task<JObject> RequestPeopleAsync(WorldRepository repo, RegionRecord region, MapLegend square, string opening,
+            CancellationToken token, OrchestratorPriority priority, bool planned)
+        {
+            try { return await RequestLlmRegionBlueprintAsync(repo, region, square, opening, token, priority, planned); }
+            catch (InvalidOperationException error) when (string.IsNullOrEmpty(opening))
+            {
+                Debug.LogWarning("Place without people: " + error.Message);
+                return null;
+            }
+        }
+
+        /// <summary>Is one of these things named in it? They were planned, but found no room.</summary>
+        public static bool TalksAbout(JObject blueprint, IEnumerable<string> things)
+        {
+            string text = string.Join("\n", blueprint.Descendants().OfType<JValue>().Where(v => v.Type == JTokenType.String).Select(v => (string)v));
+            return things.Any(t => t.Length > 0 && text.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        // Runs on the caller's context (Unity's main thread), so authoring ahead of time never changes the world under its readers.
+        private RegionRecord CommitRegion(WorldRepository repo, RegionRecord region, PlaceGround ground, MapLegend square, string opening,
+            bool hasPeople, JObject blueprint, CancellationToken token)
         {
             bool isStart = !string.IsNullOrEmpty(opening);
-            var region = new RegionRecord
-            {
-                Id = "region.draft",
-                Seed = seed,
-                PlaceX = x,
-                PlaceY = y,
-                Map = map,
-                Name = UnusedName(map.Name, x, y, repo),
-                Summary = map.Summary.Length > 0 ? map.Summary : square.Description,
-                Unvisited = true
-            };
+            GridMap map = region.Map;
+            (int x, int y) = (region.PlaceX, region.PlaceY);
             var createdChars = new List<CharacterRecord>();
             var createdItems = new List<ItemRecord>();
             var createdSits = new List<SituationRecord>();
 
             // Only where somebody lives there are people and a story; the wild is just the wild.
-            if (!WithoutPeople && (isStart || (map.People ?? square.People)))
+            if (hasPeople)
             {
                 if (_client == null)
                     PopulateOfflineDeterministicRegion(repo, region, isStart ? opening : square.Description, isStart, createdChars, createdItems, createdSits);
                 else
                 {
-                    // No ConfigureAwait(false): the commit below runs on the caller's context (Unity's main
-                    // thread), so authoring ahead of time never mutates the world under main-thread readers.
-                    JObject blueprint = null;
-                    try { blueprint = await RequestLlmRegionBlueprintAsync(repo, region, square, opening, token, priority); }
-                    catch (InvalidOperationException error) when (!isStart)
-                    {
-                        Debug.LogWarning("Place without people: " + error.Message);
-                    }
                     if (blueprint != null) ApplyRegionBlueprint(repo, region, blueprint, createdChars, createdItems, createdSits);
                     if (map.Name.Length > 0) region.Name = UnusedName(map.Name, x, y, repo);
                     if (map.Summary.Length > 0) region.Summary = map.Summary;
@@ -536,7 +573,8 @@ namespace EchoCradle.Rpg
             MapLegend square,
             string opening,
             CancellationToken token,
-            OrchestratorPriority priority)
+            OrchestratorPriority priority,
+            bool planned)
         {
             JObject schema = _prompts.Json<JObject>("world/region.schema");
 
@@ -548,7 +586,7 @@ namespace EchoCradle.Rpg
                     JArray messages = _prompts.Load("world/region").Render(new GameStore(repo).Values(PromptAudience.Author)
                         .Set("area.opening", opening)
                         .Set("place.name", region.Name).Set("place.description", square.Description).Set("place.summary", region.Map.Summary)
-                        .Set("place.buildings", string.Join("; ", region.Map.Assets.Where(a => a.Placed > 0).Select(a => a.Placed + " " + a.Name)))
+                        .Set("place.buildings", string.Join("; ", region.Map.Assets.Where(a => planned || a.Placed > 0).Select(a => planned ? a.Name : a.Placed + " " + a.Name)))
                         .Set("retry", RetryText("world/region_retry", attempt)));
 
                     return await _client.StructuredJsonAsync(

@@ -323,6 +323,9 @@ namespace EchoCradle.Rpg
             _placesCts = null;
             foreach ((int, int) key in _places.Keys.ToList()) Forget(key);
             _modelTries.Clear();
+            foreach (PlaceJobs plan in _plans.Values) _ = plan.CloseAsync();
+            _plans.Clear();
+            _sketch = null;
             _surfaces.Clear();
             _map.Dispose();
             ForgetFeel();
@@ -436,7 +439,19 @@ namespace EchoCradle.Rpg
                 if (repo.RegionAt(x, y) != null) continue;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 _writing.Begin(x, y, "inventing and building it");
-                RegionRecord region = await _worldArchitect.AuthorPlaceAsync(repo, x, y, "", null, token, OrchestratorPriority.Background);
+                foreach ((int x, int y) ahead in squares.Where(p => repo.RegionAt(p.x, p.y) == null).Take(PlansAhead))
+                    if (!_plans.ContainsKey(ahead))
+                        _ = (_plans[ahead] = new PlaceJobs(_owner?.Client, OrchestratorPriority.Background, newArea: false)).TellAsync();
+                PlaceJobs plan = _plans[(x, y)];
+                await plan.TellAsync(); // Again: it may have been forgotten in the meantime.
+                RegionRecord region;
+                try
+                {
+                    region = await _worldArchitect.AuthorPlaceAsync(repo, x, y, "", null, token, OrchestratorPriority.Background, plan,
+                        map => _sketch = (x, y, map));
+                }
+                finally { _sketch = null; }
+                plan.IsWritten(MissingModels(RegionAppearancePlan.Build(repo, region.Id)));
                 Debug.Log($"PLACE_WRITTEN at={x},{y} name=\"{region.Name}\" seconds={clock.Elapsed.TotalSeconds:F1}");
                 return true;
             }
@@ -488,7 +503,7 @@ namespace EchoCradle.Rpg
                 return true;
             }
             int next = PlaceOrder.NextModels(needs, !noneWanted);
-            if (next < 0) return false;
+            if (next < 0) return await MakeSketchedAsync(repo, token);
             (int nx, int ny) = squares[next];
             bool thingsOnly = needs[next].Things && noneWanted && !needs[next].Stored;
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -518,10 +533,12 @@ namespace EchoCradle.Rpg
                     RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, region.Id);
                     _makingPeople = !thingsOnly && _sceneAssets.IsReady(plan.Things());
                     if (thingsOnly) plan = plan.Things();
-                    Task<PreparationResult> preparing = _sceneAssets.PrepareRegionAsync(plan, stop.Token, background: true);
+                    Task<PreparationResult> preparing;
+                    using (PlanOf(region.Id, null)?.Doing()) preparing = _sceneAssets.PrepareRegionAsync(plan, stop.Token, background: true);
                     if (IsUrgent(region)) await RaiseModelsAsync(token);
                     PreparationResult result = await preparing;
                     // Without the AI service a stored animation cannot be shown: that is a failed try too, or it would be tried forever.
+                    if (!thingsOnly) ClosePlan(region.Id);
                     if (result.Ok && _sceneAssets.IsReady(plan)) _modelTries.Remove(region.Id);
                     else _modelTries[region.Id] = ModelTries(region) + 1;
                     return result;
@@ -535,6 +552,66 @@ namespace EchoCradle.Rpg
                     if (IsUrgent(region) && (PendingAppearances == 0 || region == _repo?.CurrentRegion)) _ = WakeStorytellerAsync();
                 }
             }
+        }
+
+        // ---------------- The job list ----------------
+
+        /// <summary>So many unwritten places are announced to the orchestrator.</summary>
+        private const int PlansAhead = 4;
+
+        private readonly Dictionary<(int x, int y), PlaceJobs> _plans = new Dictionary<(int x, int y), PlaceJobs>();
+        /// <summary>The map of the place that is being built.</summary>
+        private (int x, int y, GridMap map)? _sketch;
+        private GridMap _sketchMade;
+
+        /// <param name="corrected">What the place needs, if that became known just now.</param>
+        private PlaceJobs PlanOf(string regionId, RegionAppearancePlan corrected)
+        {
+            if (!_repo.Regions.TryGetValue(regionId, out RegionRecord region) || !_plans.TryGetValue((region.PlaceX, region.PlaceY), out PlaceJobs plan)) return null;
+            if (corrected != null) plan.IsWritten(MissingModels(corrected));
+            return plan;
+        }
+
+        private void ClosePlan(string regionId)
+        {
+            if (PlanOf(regionId, null) is not PlaceJobs plan) return;
+            _ = plan.CloseAsync();
+            RegionRecord region = _repo.Regions[regionId];
+            _plans.Remove((region.PlaceX, region.PlaceY));
+        }
+
+        private List<AppearanceRequest> MissingModels(RegionAppearancePlan plan) =>
+            plan.Unique.Where(r => _sceneAssets.FinishedModel(r.Key, r.Kind == AppearanceKind.Character) == null).ToList();
+
+        /// <summary>While the place is still being built: its things are known from the map. Each map is tried once.</summary>
+        private async Task<bool> MakeSketchedAsync(WorldRepository repo, CancellationToken token)
+        {
+            if (!(_sketch is (int x, int y, GridMap map)) || map == _sketchMade || _sceneAssets.IsPreparingBackground || _bagIsWaiting) return false;
+            _sketchMade = map;
+            _making.Begin(x, y, "making its things");
+            using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                _modelsCts = stop;
+                try { await MakeEarlyAsync(repo, map, _plans[(x, y)], stop.Token); }
+                finally { _modelsCts = null; }
+            }
+            return true;
+        }
+
+        /// <summary>Makes the things of a map before the place is finished. What does not work out is made again later.</summary>
+        private async Task MakeEarlyAsync(WorldRepository repo, GridMap map, PlaceJobs plan, CancellationToken token)
+        {
+            try
+            {
+                _sceneAssets.BindWorld(repo);
+                await ArtDirector.EnsureAsync(_owner?.Client, repo.Campaign, token); // Every picture needs it.
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                PreparationResult result;
+                using (plan.Doing()) result = await _sceneAssets.PrepareRegionAsync(RegionAppearancePlan.OfMap(map, repo.Campaign), token, background: true);
+                Debug.Log($"PLACE_MODELS early place=\"{map.Name}\" ok={result.Ok} cached={result.Cached} generated={result.Timings.Count} seconds={clock.Elapsed.TotalSeconds:F1}");
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Debug.LogWarning("PLACE_MODELS early failed: " + error.Message); }
         }
 
         /// <summary>The wanted place; and while the language model has made room anyway, new things right here.</summary>

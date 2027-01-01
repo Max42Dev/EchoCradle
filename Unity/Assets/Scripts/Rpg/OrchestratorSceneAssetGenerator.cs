@@ -117,23 +117,25 @@ namespace EchoCradle.Rpg
                         graph.Add(new OrchestratorBatchJob(item.AnimationRef, "animate_3d", priority, new JObject
                         {
                             ["seed"] = job.Seed, ["deadline_ms"] = AnimationDeadlineMs, ["input_artifact_id"] = uploaded
-                        }));
+                        }, task: JobPlan.Tag(PlaceJobs.Motions)));
                         continue;
                     }
                     item.ImageRef = name + "-picture";
                     item.MeshRef = name + "-mesh";
-                    graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, PictureSpec(job)));
+                    bool isThing = job.Request.Kind == AppearanceKind.Object;
+                    graph.Add(new OrchestratorBatchJob(item.ImageRef, "image", priority, PictureSpec(job),
+                        task: JobPlan.Tag(isThing ? PlaceJobs.ThingPictures : PlaceJobs.BodyPictures)));
                     graph.Add(new OrchestratorBatchJob(item.MeshRef, "image_to_3d", priority, new JObject
                     {
                         ["seed"] = job.Seed, ["deadline_ms"] = MeshDeadlineMs,
                         ["subject"] = OrchestratorSubjects.Wire(SubjectOf(job.Request.Kind))
-                    }, inputJob: item.ImageRef));
+                    }, inputJob: item.ImageRef, task: JobPlan.Tag(isThing ? PlaceJobs.Things : PlaceJobs.Bodies)));
                     if (!job.Animate) continue;
                     item.AnimationRef = name + "-animation";
                     graph.Add(new OrchestratorBatchJob(item.AnimationRef, "animate_3d", priority, new JObject
                     {
                         ["seed"] = job.Seed, ["deadline_ms"] = AnimationDeadlineMs
-                    }, inputJob: item.MeshRef));
+                    }, inputJob: item.MeshRef, task: JobPlan.Tag(PlaceJobs.Motions)));
                 }
                 batch = await _client.SubmitBatchAsync(graph, token);
             }

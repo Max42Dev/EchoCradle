@@ -117,7 +117,7 @@ public sealed class GameStoreTests
             store.Values(PromptAudience.PlayerFacing, npc.Id).Set("input", GameStore.Marked(repo.Say(true, "Why?"))), store.ConversationHistory(npc.Id));
         Assert.That(messages.Select(m => (string)m["role"]), Is.EqualTo(new[] { "system", "user", "assistant", "system", "user" }));
         Assert.That((string)messages[0]["content"], Does.Contain(npc.Name).And.Contain("Clockwork Fen").And.Contain(npc.Goals[0]));
-        Assert.That((string)messages[0]["content"], Does.Not.Contain("talked about earlier"), "No summary yet: the line is left out.");
+        Assert.That((string)messages[0]["content"], Does.Not.Contain("earlier talks"), "No summary yet: the line is left out.");
         Assert.That((string)messages[2]["content"], Is.EqualTo("Leave it alone."));
         Assert.That((string)messages[3]["content"], Does.Contain("Day 1, 08:00").And.Contain(repo.CurrentRegion.Name));
         Assert.That((string)messages[4]["content"], Is.EqualTo($"[Day 1, 08:00, {repo.CurrentRegion.Name}] Why?"));

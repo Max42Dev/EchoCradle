@@ -12,7 +12,7 @@ What to write:
 - Fill "plan" first: one simple event with one cause. All other texts must agree with it, and none of them may give it away.
 - The situation is a small, concrete part of the bigger trouble: something that happened in this place to the people you add. It has one open question, and it makes sense to somebody who knows only this place.
 - The opponent can be any being of this world that is dangerous to people here: an animal, a monster, a person, a machine or something else. Choose what fits the event, not what comes to mind first.
-- The people, the opponent and the things all have a part in it, so that the player finds out more by talking, by looking and by trying things.
+- The people, the opponent and the things all have a part in it, so that players find out more by talking, by looking and by trying things.
 - Everything belongs to this world: its materials, creatures, jobs and tools.
 {retry}
 
@@ -21,14 +21,13 @@ World setting: {world.style}
 World style: {world.style.long}
 Tone: {world.tone}
 Campaign premise: {story.premise}
-Player: {player.name} ({player.concept})
-Why the player is here, known to a character only if the plot needs it: {player.story}
+The players, and why they are here. A character knows it only if the plot needs it:{players.about}
 World skills:{world.skills}
 Survival pool: {world.survival_pool}
 Already visited locales: {world.visited}
 The story so far: {story.short}
 What happened recently:{story.recent}
-Secret background, unknown to the player and to every character. Hint at it only through traces on props and items. Never let a name, description, goal, trait or situation state it, name a culprit, or show that a character knows of it:{story.hidden}
+Secret background, unknown to the players and to every character. Hint at it only through traces on props and items. Never let a name, description, goal, trait or situation state it, name a culprit, or show that a character knows of it:{story.hidden}
 Area role: Opening hub locale. {area.opening}
 The place is already built. Everybody and everything you add belongs into it: {place.name}. {place.description}
 What a visitor notices there: {place.summary}
