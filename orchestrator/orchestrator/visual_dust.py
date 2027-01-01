@@ -20,21 +20,19 @@ from __future__ import annotations
 import base64
 import http.client
 import json
-import os
 import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
 from . import prompts
-from .visual import ResidentWorker, Stop, VisualError, _WindowsJob, _start_resident, _stop
+from .hosts.base import HostError
+from .llama_server import LlamaServer
+from .visual import ResidentWorker, Stop, VisualError, _start_resident, _stop
 from .visual_workers import dust_program
 
 #: Parallel sequences of the model server (= jobs the role runs at once).
@@ -53,40 +51,29 @@ class DustError(VisualError):
     """The model produced no usable program (empty, outside the language, or cut off)."""
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 class DustWorker:
     """Resident ``object_3d`` worker; ``generate`` is safe to call from ``SLOTS`` threads."""
 
     def __init__(self, *, server: list[str], builder: list[str], cwd: Path,
                  env: dict[str, str], scratch: Path, log_dir: Path | None = None,
                  slots: int = SLOTS) -> None:
-        self.server_command = list(server)
+        log = log_dir / "llama-server.log" if log_dir is not None else None
+        self.server = LlamaServer(server, cwd=cwd, env=env, log=log)
         self.builder_command = list(builder)
         self.cwd, self.env, self.scratch, self.log_dir = cwd, env, scratch, log_dir
         self.slots = slots
-        self.port = 0
         self.load_seconds: float | None = None
         self.jobs = 0
         self.builds = 0
-        self._process: subprocess.Popen[bytes] | None = None
-        self._job: _WindowsJob | None = None
-        self._log: Any = None
         self._builder: ResidentWorker | None = None
         self._builder_lock = threading.Lock()
-        self._state = threading.Lock()
         self._timeout = 600.0
 
     # -- lifecycle -------------------------------------------------------------
 
     @property
     def alive(self) -> bool:
-        process = self._process
-        return process is not None and process.poll() is None
+        return self.server.alive
 
     @property
     def memory(self) -> dict[str, int]:
@@ -107,41 +94,11 @@ class DustWorker:
 
     def _start_server(self, timeout: float, should_stop: Stop) -> None:
         _stop(should_stop)
-        self.port = _free_port()
-        command = [*self.server_command, "--port", str(self.port)]
-        launcher = Path(__file__).with_name("visual_workers") / "launch.py"
-        args = [self.env["ECHOCRADLE_VISUAL_PYTHON"], str(launcher), *command]
-        flags = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-                 else {"start_new_session": True})
-        with self._state:
-            if self.log_dir is not None:
-                self._log = (self.log_dir / "llama-server.log").open("wb")
-            self._process = subprocess.Popen(
-                args, cwd=self.cwd, env=self.env, stdin=subprocess.PIPE,
-                stdout=self._log if self._log is not None else subprocess.DEVNULL,
-                stderr=subprocess.STDOUT if self._log is not None else subprocess.DEVNULL,
-                **flags)
-        if os.name == "nt":
-            self._job = _WindowsJob(self._process.pid)
-        assert self._process.stdin is not None
-        self._process.stdin.write(b"go\n")
-        self._process.stdin.flush()
-        self._process.stdin.close()
-        deadline = time.monotonic() + timeout
-        while True:
+        try:
+            self.server.start(timeout=timeout, should_stop=should_stop)
+        except HostError as exc:
             _stop(should_stop)
-            if not self.alive:
-                raise VisualError("Dust model server exited during startup")
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health",
-                                            timeout=2) as response:
-                    if response.status == 200:
-                        return
-            except (urllib.error.URLError, OSError, http.client.HTTPException):
-                pass
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Dust model server did not become ready")
-            time.sleep(0.2)
+            raise VisualError(f"Dust: {exc}") from exc
 
     def _start_builder(self, timeout: float, should_stop: Stop) -> None:
         """(Re)start the Blender builder (caller holds ``_builder_lock`` or is ``start``)."""
@@ -159,22 +116,11 @@ class DustWorker:
             if builder is not None:
                 builder.kill()
         finally:
-            with self._state:
-                process, job, log = self._process, self._job, self._log
-                self._process = self._job = self._log = None
             try:
-                if job is not None:
-                    job.close()
-                elif process is not None and process.poll() is None:
-                    process.kill()
-                if process is not None:
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired as exc:
-                        raise VisualError("Dust model server did not terminate") from exc
+                self.server.close()
+            except HostError as exc:
+                raise VisualError(f"Dust: {exc}") from exc
             finally:
-                if log is not None:
-                    log.close()
                 shutil.rmtree(self.scratch, ignore_errors=True)
 
     # -- jobs --------------------------------------------------------------------
@@ -218,7 +164,7 @@ class DustWorker:
             "cache_prompt": False, "timings_per_token": False,
         }
         body = json.dumps(payload).encode("utf-8")
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=30)
         stopped = threading.Event()
         finished = threading.Event()
 
