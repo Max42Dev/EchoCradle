@@ -40,6 +40,12 @@ locked cursor stops turning once the viewer's pointer reaches its screen edge.
 Such a pointer is detected (it jumps back after a recentre) and holding it at
 the left or right edge keeps turning (`MouseLookPointer`).
 
+Esc or Tab frees the cursor; Esc or Tab again, or a left click into the 3D world,
+takes the mouse back, and that click selects nothing (`MouseLookMode`). Holding
+Alt frees it for as long as it is held, and a click then selects what is under
+the cursor. Esc in a text field only leaves the field; with a panel open it
+closes the panel and returns to mouse look.
+
 ## Local prerequisites
 
 - Activate a Unity Editor license in Unity Hub.

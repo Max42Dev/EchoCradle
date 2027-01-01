@@ -275,6 +275,21 @@ namespace EchoCradle.Tests
         }
 
         [Test]
+        public void MinimisingTheWindowIsNotARemotePointer()
+        {
+            var pointer = new MouseLookPointer();
+            var minimised = new Vector2(32001f, -31312f); // what Unity reports for a minimised window
+            pointer.Step(Window * 0.5f, Window, 0f);
+            Assert.That(pointer.Step(minimised, Window, 0.02f), Is.False);
+            Assert.That(pointer.Step(minimised, Window, 0.04f), Is.False);
+            Assert.That(pointer.IsAbsolute, Is.False);
+            // Restored with the cursor in a corner: pulled back to the centre, and no turning by itself.
+            Assert.That(pointer.Step(new Vector2(0f, 719f), Window, 0.06f), Is.True);
+            Assert.That(pointer.Step(Window * 0.5f, Window, 0.08f), Is.False);
+            Assert.That(pointer.EdgeTurn(new Vector2(0f, 719f), Window), Is.EqualTo(0f));
+        }
+
+        [Test]
         public void AJumpBackLongAfterTheRecentreIsJustMovement()
         {
             var pointer = new MouseLookPointer();
