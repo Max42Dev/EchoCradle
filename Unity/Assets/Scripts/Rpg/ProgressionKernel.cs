@@ -91,6 +91,18 @@ namespace EchoCradle.Rpg
             }
         }
 
+        /// <summary>
+        /// Kilograms somebody can just push over the ground, from their rating in the world's strength attribute:
+        /// 1 = 59, 2 (average) = 80, 3 = 109, 4 = 148, 5 = 201. Average in a world without such an attribute.
+        /// </summary>
+        public static float PushStrength(CharacterRecord person, RulesManifest manifest)
+        {
+            int rating = 2;
+            if (!string.IsNullOrEmpty(manifest?.StrengthAttributeId) && person != null &&
+                person.Progression.Attributes.TryGetValue(manifest.StrengthAttributeId, out int own)) rating = Math.Max(0, Math.Min(MaxAttributeRating, own));
+            return 80f * (float)Math.Pow(1.36, rating - 2);
+        }
+
         public static int CalculateResourceMax(int governingAttributeRating)
         {
             int clamped = Math.Max(0, Math.Min(MaxAttributeRating, governingAttributeRating));

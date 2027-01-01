@@ -19,6 +19,9 @@ namespace EchoCradle.Rpg
         private bool _looseUnsaved;
         private float _storeLooseAt;
 
+        /// <summary>Kilograms the player can push.</summary>
+        public float PlayerStrength => ProgressionKernel.PushStrength(_repo?.Player, _repo?.Manifest);
+
         private PlayerPush Push => _push ??= new PlayerPush();
 
         /// <summary>The player lies on the ground or is just getting up: no walking, no jumping.</summary>
@@ -34,10 +37,11 @@ namespace EchoCradle.Rpg
         {
             if (_phase != GamePhase.Exploring || _repo == null || _playerObject == null) return;
             Vector3 feet = _playerObject.transform.position;
+            Push.Strength = PlayerStrength;
             Push.Follow(feet, !PlayerDown);
             if (PlayerDown)
             {
-                if (_ragdoll.IsDown) LooseThing.WakeAround(new Bounds(_ragdoll.Hips, Vector3.one * 1.2f), 0f, PlayerPush.Strongest);
+                if (_ragdoll.IsDown) LooseThing.WakeAround(new Bounds(_ragdoll.Hips, Vector3.one * 1.2f), 0f, Push.Strength);
             }
             else
             {

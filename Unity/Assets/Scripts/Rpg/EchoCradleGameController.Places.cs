@@ -574,7 +574,7 @@ namespace EchoCradle.Rpg
             float rise = (ground.HeightAt(from.x + direction.x * 0.5f, from.z + direction.z * 0.5f) - height) * 2f;
             if (onLand && rise > 0f) speed /= 1f + 1.4f * rise;
             if (onLand && ground.WaterAt(from.x, from.z) > height + 1f) speed *= 0.45f;
-            speed *= Push.Push(from, direction);
+            speed = Push.Push(from, direction, speed);
             Vector3 step = direction * (speed * Time.deltaTime);
             return TryStep(ground, from, step, onLand) || TryStep(ground, from, new Vector3(step.x, 0f, 0f), onLand) ||
                    TryStep(ground, from, new Vector3(0f, 0f, step.z), onLand);

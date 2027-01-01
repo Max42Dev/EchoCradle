@@ -32,8 +32,7 @@ namespace EchoCradle.Tests
             Physics.simulationMode = _mode;
             foreach (GameObject o in _made) if (o != null) Object.DestroyImmediate(o);
             _made.Clear();
-            GameObject push = GameObject.Find("PlayerPush");
-            if (push != null) Object.DestroyImmediate(push);
+            for (GameObject push; (push = GameObject.Find("PlayerPush")) != null;) Object.DestroyImmediate(push); // Some tests make several.
         }
 
         private GameObject Box(string name, Vector3 at, Vector3 size)
@@ -60,7 +59,7 @@ namespace EchoCradle.Tests
         {
             for (float t = 0f; t < seconds; t += Step)
             {
-                float speed = pace * push.Push(feet, direction);
+                float speed = push.Push(feet, direction, pace);
                 Vector3 to = feet + direction * (speed * Step);
                 if (!push.Blocks(to, direction)) feet = to;
                 push.Follow(feet, true);
@@ -110,9 +109,9 @@ namespace EchoCradle.Tests
         public void LowWideThing_IsPushed_AlsoWhenItWasBuiltIntoTheGround(float sunk)
         {
             var things = new LooseThings(_ground, _region);
-            LooseThing bowl = Loose(things, new Vector3(0f, 0.3f - sunk, 2f), 60f, new Vector3(1.5f, 0.6f, 1.5f));
+            LooseThing bowl = Loose(things, new Vector3(0f, 0.3f - sunk, 2f), 25f, new Vector3(1.5f, 0.6f, 1.5f));
             Physics.SyncTransforms();
-            Vector3 feet = Walk(new PlayerPush(), things, Vector3.zero, Vector3.forward, 1.5f, 7.5f);
+            Vector3 feet = Walk(new PlayerPush(), things, Vector3.zero, Vector3.forward, 2.5f, 7.5f);
             Assert.That(bowl.transform.position.z, Is.GreaterThan(3f), "feet " + feet);
             Assert.That(feet.z, Is.LessThan(bowl.transform.position.z - 0.5f));
         }
@@ -137,13 +136,13 @@ namespace EchoCradle.Tests
             Assert.That((hull.bounds.size - model.bounds.size).magnitude, Is.LessThan(0.01f));
 
             var things = new LooseThings(_ground, _region);
-            _ground.Things.Add(new PlacedThing { Asset = new MapAsset { Name = "bowl", Weight = 60f, Movable = true }, Loose = true });
+            _ground.Things.Add(new PlacedThing { Asset = new MapAsset { Name = "bowl", Weight = 25f, Movable = true }, Loose = true });
             GameObject bowl = Box("bowl", new Vector3(0f, 0f, 2f), Vector3.one);
             bowl.GetComponent<MeshFilter>().sharedMesh = model;
             LooseThing thing = things.Add(bowl, 0);
             Physics.SyncTransforms();
             Assert.That((thing.Bounds.size - model.bounds.size).magnitude, Is.LessThan(0.1f));
-            Walk(new PlayerPush(), things, Vector3.zero, Vector3.forward, 1.5f, 7.5f);
+            Walk(new PlayerPush(), things, Vector3.zero, Vector3.forward, 2.5f, 7.5f);
             Assert.That(bowl.transform.position.z, Is.GreaterThan(3f));
         }
 
@@ -167,7 +166,7 @@ namespace EchoCradle.Tests
         }
 
         [Test]
-        public void FullBarrelAndCart_GiveWay_TheHeavierTheSlower()
+        public void HeavierThings_GoSlower_AndAFullBarrelStays()
         {
             float Pushed(float kilograms, float x)
             {
@@ -177,10 +176,59 @@ namespace EchoCradle.Tests
                 Walk(new PlayerPush(), things, new Vector3(x, 0f, 0f), Vector3.forward, 2.5f);
                 return thing.transform.position.z - 2f;
             }
-            float light = Pushed(20f, -6f), barrel = Pushed(180f, 0f), cart = Pushed(250f, 6f);
-            Assert.That(cart, Is.GreaterThan(0.3f));
-            Assert.That(barrel, Is.GreaterThan(cart));
-            Assert.That(light, Is.GreaterThan(barrel));
+            float light = Pushed(10f, -9f), middle = Pushed(40f, -3f), heavy = Pushed(70f, 3f), barrel = Pushed(180f, 9f);
+            Assert.That(barrel, Is.EqualTo(0f).Within(0.001f));
+            Assert.That(heavy, Is.GreaterThan(0.3f));
+            Assert.That(middle, Is.GreaterThan(heavy));
+            Assert.That(light, Is.GreaterThan(middle));
+        }
+
+        [TestCase(1, false)]
+        [TestCase(2, false)]
+        [TestCase(4, true)]
+        public void StrongerCharacter_PushesHeavierThings(int rating, bool moves)
+        {
+            var manifest = new RulesManifest { StrengthAttributeId = "attr.sinew" };
+            var person = new CharacterRecord();
+            person.Progression.Attributes["attr.sinew"] = rating;
+            var things = new LooseThings(_ground, _region);
+            LooseThing barrel = Loose(things, new Vector3(0f, 0.4f, 2f), 120f);
+            Physics.SyncTransforms();
+            Walk(new PlayerPush { Strength = ProgressionKernel.PushStrength(person, manifest) }, things, Vector3.zero, Vector3.forward, 2.5f);
+            Assert.That(barrel.transform.position.z > 2.3f, Is.EqualTo(moves), "z " + barrel.transform.position.z);
+        }
+
+        [Test]
+        public void PushStrength_ComesFromTheStrengthAttributeOnly()
+        {
+            var person = new CharacterRecord();
+            person.Progression.Attributes["attr.charm"] = 5;
+            person.Progression.Attributes["attr.sinew"] = 3;
+            Assert.That(ProgressionKernel.PushStrength(person, new RulesManifest { StrengthAttributeId = "attr.sinew" }), Is.EqualTo(109f).Within(1f));
+            Assert.That(ProgressionKernel.PushStrength(person, new RulesManifest()), Is.EqualTo(80f).Within(0.01f), "No such attribute: average.");
+        }
+
+        [TestCase(0.8f, 0.8f)]
+        [TestCase(0.6f, 2f)]
+        public void RunningIntoAHeavyThing_DoesNotThrowIt(float width, float height)
+        {
+            var things = new LooseThings(_ground, _region);
+            LooseThing thing = Loose(things, new Vector3(0f, height * 0.5f, 3f), 60f, new Vector3(width, height, width));
+            Physics.SyncTransforms();
+            Walk(new PlayerPush(), things, Vector3.zero, Vector3.forward, 0.6f, 7.5f);
+            Assert.That(thing.IsMoving, Is.True);
+            Assert.That(thing.Body.linearVelocity.magnitude, Is.LessThan(1.5f));
+        }
+
+        [Test]
+        public void LightThing_DoesNotPushAWell()
+        {
+            var things = new LooseThings(_ground, _region);
+            LooseThing crate = Loose(things, new Vector3(0f, 0.4f, 2f), 15f), well = Loose(things, new Vector3(0f, 0.6f, 4f), 3000f, 1.5f);
+            Physics.SyncTransforms();
+            Vector3 feet = Walk(new PlayerPush(), things, Vector3.zero, Vector3.forward, 4f, 7.5f);
+            Assert.That(well.transform.position.z, Is.EqualTo(4f).Within(0.05f));
+            Assert.That(feet.z, Is.LessThan(3f), "crate " + crate.transform.position);
         }
 
         [Test]
