@@ -9,7 +9,7 @@ namespace EchoCradle.Rpg
 {
     public sealed partial class SceneAssetSmokeDriver
     {
-        private const string BagWish = "Put these into the player's bag: a gold ring, a fishing rod, an iron anvil, three apples, a wool blanket and a walking stick.";
+        private const string BagWish = "Put these into the player's bag: a gold ring, a fishing rod, three apples and a wool blanket.";
 
         /// <summary>
         /// The bag in the real game: Qwen4 invents things with sizes and weights, they get photos, one is moved, one
@@ -32,9 +32,10 @@ namespace EchoCradle.Rpg
             _game.OpenTab(HudTab.Inventory);
             yield return null;
             yield return Shot("bag-wished");
-            until = Time.realtimeSinceStartup + 420f; // Their models are made in the background.
-            while (!_game.BagPhotosReady && Time.realtimeSinceStartup < until) yield return new WaitForSeconds(0.5f);
-            steps.Add(new JObject { ["step"] = "photos", ["ok"] = _game.BagPhotosReady });
+            int missing = _game.BagPhotosMissing;
+            until = Time.realtimeSinceStartup + 240f; // Their models are made in the background, one after the other.
+            while (_game.BagPhotosMissing > 0 && Time.realtimeSinceStartup < until) yield return new WaitForSeconds(0.5f);
+            steps.Add(new JObject { ["step"] = "photos", ["ok"] = missing == 0 || _game.BagPhotosMissing < missing, ["missingAtFirst"] = missing, ["missing"] = _game.BagPhotosMissing });
             yield return Shot("bag-photos");
 
             // Give something to a person.

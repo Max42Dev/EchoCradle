@@ -439,6 +439,14 @@ namespace EchoCradle.Tests
 
         // ---------------- pictures ----------------
 
+        [Test]
+        public void Photos_ShowTheUpperSideOfFlatThings()
+        {
+            foreach (Vector3 size in new[] { new Vector3(1f, 0.1f, 1f), new Vector3(1f, 0.1f, 0.6f), new Vector3(0.6f, 0.1f, 1f) })
+                foreach ((int width, int height) in new[] { (1, 1), (1, 2), (2, 3), (3, 1) })
+                    Assert.That((ItemPictures.Pose(size, width, height) * Vector3.up).z, Is.LessThan(-0.1f), $"{size} in {width} x {height}: towards the camera");
+        }
+
         [TestCase(1f, 0.2f, 0.2f, 4, 1, true)]
         [TestCase(0.2f, 1f, 0.2f, 4, 1, true)]
         [TestCase(0.2f, 0.2f, 1f, 4, 1, true)]

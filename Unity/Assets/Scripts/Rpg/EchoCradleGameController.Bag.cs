@@ -59,7 +59,9 @@ namespace EchoCradle.Rpg
         private int _bagVersion = -1;
         private int _bagGrams;
         private Burden _burden;
-        private string _bagWeightText = "", _bagSelectedId = "";
+        private CancellationTokenSource _bagCts;
+        private bool _bagIsWaiting;
+        private string _bagTitle = "Bag", _bagWeightText = "", _bagSelectedId = "";
         private BagDrag _bagDrag;
         private GUIStyle _pileStyle, _bagNameStyle, _pileStyledFor;
         private Rect _busyArea, _bagGrid;
@@ -70,13 +72,14 @@ namespace EchoCradle.Rpg
         /// <summary>The square in the bag as a screen point, for <see cref="BagPointer"/>.</summary>
         public Vector3 BagSquare(float x, float y) => new Vector3(_bagGrid.x + x * BagCell, Screen.height - _bagGrid.y - y * BagCell);
 
-        /// <summary>Whether every carried thing has its photo.</summary>
-        public bool BagPhotosReady
+        /// <summary>How many different things lie in the bag without a photo.</summary>
+        public int BagPhotosMissing
         {
             get
             {
-                foreach (BagPile pile in _bagPiles) if (pile.Photo == null) return false;
-                return true;
+                int missing = 0;
+                foreach (BagPile pile in _bagPiles) if (pile.Photo == null) missing++;
+                return missing;
             }
         }
 
@@ -224,36 +227,66 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
-        /// The model of one carried thing that is not there yet. <paramref name="stored"/>: only models that were
-        /// made before and have to be loaded; otherwise one that has to be made, in the background.
+        /// The models of carried things, beside the work on the places around: writing a place takes minutes, and the
+        /// player looks at the bag now. Only a place the player waits for at its border goes first.
         /// </summary>
-        private async Task<bool> BagModelStepAsync(bool stored, CancellationToken token)
+        private async Task BagWorkAsync(CancellationToken token)
         {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    if (_phase == GamePhase.Exploring && !await BagModelsAsync(true, token) && _wantedPlace == null) await BagModelsAsync(false, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (Exception error) { Debug.LogWarning("BAG models failed: " + error); }
+                try { await Task.Delay(400, token); }
+                catch (OperationCanceledException) { return; }
+            }
+        }
+
+        /// <summary>
+        /// All models of carried things that are not there yet, in one go: the picture model and the 3D model take
+        /// turns on the graphics card, and every change costs more than a picture.
+        /// </summary>
+        /// <param name="stored">Only those that were made before and have to be loaded; else those that have to be made.</param>
+        private async Task<bool> BagModelsAsync(bool stored, CancellationToken token)
+        {
+            List<BagPile> missing = null;
             for (int i = 0; i < _bagPiles.Count; i++)
             {
                 BagPile pile = _bagPiles[i];
-                if (pile.Photo != null && _sceneAssets.ModelOf(pile.Look) != null) continue;
-                _bagModelTries.TryGetValue(pile.Look.Key, out int tries);
-                if (tries >= MaxModelTries) continue;
-                RegionAppearancePlan plan = RegionAppearancePlan.Of(pile.First.Id, pile.Look);
-                if (_sceneAssets.IsReady(plan) || _sceneAssets.IsStored(plan) != stored) continue;
+                if (_sceneAssets.ModelOf(pile.Look) != null || _bagModelTries.TryGetValue(pile.Look.Key, out int tries) && tries >= MaxModelTries) continue;
+                if (_sceneAssets.CountStored(new[] { pile.Look.Key }) > 0 == stored) (missing ??= new List<BagPile>()).Add(pile);
+            }
+            if (missing == null) return false;
+            RegionAppearancePlan plan = RegionAppearancePlan.Of(missing.ConvertAll(p => (p.First.Id, p.Look)));
+            _bagIsWaiting = true;
+            try
+            {
+                // The models of a place where the player is not can wait. What is finished stays stored.
                 RegionRecord here = _repo.CurrentRegion;
-                Work(here.PlaceX, here.PlaceY, "making the picture of " + pile.First.Name);
+                if (_modelsCts != null && _wantedPlace == null && _placesWorkAt != (here.PlaceX, here.PlaceY)) _modelsCts.Cancel();
                 while (_sceneAssets.IsPreparingBackground) await Awaitable.NextFrameAsync(token);
                 using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
-                    _modelsCts = stop; // A place the player waits for goes first.
-                    try
+                    _bagCts = stop;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    if (!stored) _bagTitle = missing.Count == 1 ? "Bag (making 1 picture)" : "Bag (making " + missing.Count + " pictures)";
+                    try { await _sceneAssets.PrepareRegionAsync(plan, stop.Token, background: true); }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { return true; }
+                    finally
                     {
-                        PreparationResult result = await _sceneAssets.PrepareRegionAsync(plan, stop.Token, background: true);
-                        if (!result.Ok) _bagModelTries[pile.Look.Key] = tries + 1;
+                        _bagCts = null;
+                        _bagTitle = "Bag";
                     }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                    finally { _modelsCts = null; }
+                    Debug.Log($"BAG_MODELS count={missing.Count} stored={stored} seconds={clock.Elapsed.TotalSeconds:F1}");
+                    foreach (BagPile pile in missing)
+                        if (_sceneAssets.ModelOf(pile.Look) == null) _bagModelTries[pile.Look.Key] = (_bagModelTries.TryGetValue(pile.Look.Key, out int n) ? n : 0) + 1;
                 }
-                return true;
             }
-            return false;
+            finally { _bagIsWaiting = false; }
+            return true;
         }
 
         // ---------------- Weight ----------------
@@ -323,7 +356,7 @@ namespace EchoCradle.Rpg
             float top = Mathf.Max(8f, Mathf.Min(room.y, room.yMax - need));
             var panel = new Rect(room.x, top, room.width, room.yMax - top);
             DrawBox(panel);
-            GUI.Label(new Rect(panel.x + 12f, panel.y + 8f, panel.width - 24f, 28f), "Bag", _buttonStyle);
+            GUI.Label(new Rect(panel.x + 12f, panel.y + 8f, panel.width - 24f, 28f), _bagTitle, _buttonStyle);
             var squares = new Rect(panel.x + (panel.width - grid) * 0.5f, panel.y + 42f, grid, gridHeight);
             _bagGrid = squares;
             DrawBagSquares(squares);
@@ -451,9 +484,14 @@ namespace EchoCradle.Rpg
 
         private void HandleBagMouse(Rect grid)
         {
-            Event e = Event.current;
             int id = GUIUtility.GetControlID(0x0BA6, FocusType.Passive);
-            switch (e.GetTypeForControl(id))
+            HandleBagMouse(grid, id, Event.current.GetTypeForControl(id));
+        }
+
+        private void HandleBagMouse(Rect grid, int id, EventType type)
+        {
+            Event e = Event.current;
+            switch (type)
             {
                 case EventType.MouseDown:
                     if (!grid.Contains(e.mousePosition) || e.button > 1) return;
@@ -549,7 +587,7 @@ namespace EchoCradle.Rpg
             Transform root = _spawnedViews.TryGetValue(view.EntityId, out WorldObjectView whole) && whole != null ? whole.transform : view.transform;
             root.GetComponentsInChildren(_glowing);
             _glow ??= new MaterialPropertyBlock();
-            _glow.SetColor(GlowColor, new Color(0.62f, 0.50f, 0.22f));
+            _glow.SetColor(GlowColor, new Color(0.34f, 0.26f, 0.10f));
             foreach (Renderer part in _glowing) part.SetPropertyBlock(_glow);
         }
 
