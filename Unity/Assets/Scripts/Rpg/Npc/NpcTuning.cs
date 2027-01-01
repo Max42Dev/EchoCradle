@@ -24,8 +24,6 @@ namespace EchoCradle.Rpg
         /// <summary>The same two do not greet or start a talk again for this long.</summary>
         [JsonProperty(Required = Required.Always)] public float GreetAgainSeconds { get; private set; }
         [JsonProperty(Required = Required.Always)] public float TalkAgainSeconds { get; private set; }
-        /// <summary>What NPCs did is saved this long after it happened, together.</summary>
-        [JsonProperty(Required = Required.Always)] public float SaveSeconds { get; private set; }
         /// <summary>NPCs go along with each other for this long, and not again for <see cref="VisitAgainSeconds"/>; with the player as long as they like.</summary>
         [JsonProperty(Required = Required.Always)] public float LongestCompanySeconds { get; private set; }
         /// <summary>A thing looked at is no goal again for this long.</summary>

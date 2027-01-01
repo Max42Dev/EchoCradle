@@ -77,7 +77,7 @@ namespace EchoCradle.Rpg
             _npcs.Clear();
             _navigation?.Dispose();
             _npcRng = null;
-            _mercyUntil = _npcSaveAt = 0f;
+            _mercyUntil = 0f;
             _playerFights = ("", 0f);
         }
 
@@ -129,11 +129,6 @@ namespace EchoCradle.Rpg
                 Walk(npc);
                 if (!talks && now >= npc.NextDecisionAt && !npc.DoesAnErrand(now) && (due == null || npc.NextDecisionAt < due.NextDecisionAt)) due = npc;
             }
-            if (_npcSaveAt > 0f && now >= _npcSaveAt)
-            {
-                _npcSaveAt = 0f;
-                _repo.SaveToDisk();
-            }
             if (due != null && !_npcDeciding) _ = DecideAsync(due);
         }
 
@@ -164,7 +159,6 @@ namespace EchoCradle.Rpg
         }
 
         private int _waysFor = -1;
-        private float _npcSaveAt;
 
         private void GiveLegs(NpcAgent npc)
         {
@@ -405,7 +399,7 @@ namespace EchoCradle.Rpg
             bool down = _repo.Characters.TryGetValue(targetId, out CharacterRecord target) && target.IsDefeated || blow.PlayerKnockedOut;
             NoteAct(npc.Id, targetId, down ? "down" : hit ? "hit" : "missed");
             if (blow.PlayerKnockedOut) SpareThePlayer(now);
-            if (atPlayer || down || npc.Record.IsDefeated) SaveNpcsSoon(now);
+            if (atPlayer || down || npc.Record.IsDefeated) _repo.SaveLife();
             if (down) Finish(npc, now);
         }
 
@@ -511,12 +505,6 @@ namespace EchoCradle.Rpg
             else if (now > npc.TalkEndsAt && (npc.Chat == null || npc.Chat.IsCompleted)) Finish(npc, now);
         }
 
-        /// <summary>Writing a save stops the picture for a moment, so the blows and words of NPCs share one.</summary>
-        private void SaveNpcsSoon(float now)
-        {
-            if (_npcSaveAt == 0f) _npcSaveAt = now + _npcTuning.SaveSeconds;
-        }
-
         private void SayToPlayer(NpcAgent npc, string text, float now)
         {
             string player = _repo.Campaign.PlayerEntityId;
@@ -533,7 +521,7 @@ namespace EchoCradle.Rpg
             _narratorBanner = $"{name}: {text}";
             if (_voiceEnabled) _ = SpeakTextAsync(text);
             NoteAct(npc.Id, player, "said", text);
-            SaveNpcsSoon(now);
+            _repo.SaveLife();
             Debug.Log($"NPC_SPEAKS id={npc.Id} text=\"{text}\"");
         }
 

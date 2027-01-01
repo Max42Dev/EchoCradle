@@ -248,7 +248,6 @@ namespace EchoCradle.Rpg
         public const string GodId = "god";
         public const string InterviewId = "interview";
 
-        public int SchemaVersion { get; set; } = 1;
         /// <summary>A character ID or one of the constants above.</summary>
         public string PartnerId { get; set; } = "";
         public List<ConversationTurn> Turns { get; set; } = new List<ConversationTurn>();

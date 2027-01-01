@@ -148,6 +148,9 @@ namespace EchoCradle.Rpg
 
         // Conversation tracking (background authoring waits while the player talks)
         private const float ConversationIdleSeconds = 90f;
+        /// <summary>Everybody who moved is saved this often, each in a small file of their own.</summary>
+        private const float SaveLifeSeconds = 5f;
+        private float _saveLifeAt;
         private int _interactiveCalls;
         private float _interactiveStartedAt;
         private float _lastInteractiveAt = -1000f;
@@ -450,6 +453,11 @@ namespace EchoCradle.Rpg
             HandleExplorationMovementAndHotkeys();
             UpdatePlayerDown();
             UpdateNpcs();
+            if (_repo != null && Time.time >= _saveLifeAt)
+            {
+                _saveLifeAt = Time.time + SaveLifeSeconds;
+                _repo.SaveLife();
+            }
             UpdateFeel();
         }
 

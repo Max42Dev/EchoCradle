@@ -13,7 +13,6 @@
   "fleeDistance": 14,
   "greetAgainSeconds": 180,
   "talkAgainSeconds": 180,
-  "saveSeconds": 15,
   "longestCompanySeconds": 30,
   "visitAgainSeconds": 120,
   "mercySeconds": 60,

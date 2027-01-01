@@ -76,6 +76,7 @@ namespace EchoCradle.Rpg
                 Campaign = campaign ?? throw new ArgumentNullException(nameof(campaign));
                 Manifest = manifest;
                 SaveFolder = saveFolder ?? "";
+                _files = null;
                 Rng = new DeterministicRng(campaign.Seed);
                 Regions.Clear();
                 Characters.Clear();
@@ -496,12 +497,8 @@ namespace EchoCradle.Rpg
 
         private const string SnapshotsSubfolder = "snapshots";
 
-        private static readonly JsonSerializerSettings JsonSettings = new JsonSerializerSettings
-        {
-            Formatting = Formatting.Indented,
-            NullValueHandling = NullValueHandling.Include
-        };
-
+        /// <summary>The files in <see cref="SaveFolder"/>; null while nothing is known about them.</summary>
+        private SaveFiles _files;
         private bool _restorePointDue;
         private bool _rewound;
 
@@ -512,7 +509,7 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>
-        /// Saves the world. Called after every action; a full copy to return to is only made at key
+        /// Saves the world, which writes only what changed. Called after every action; a full copy to return to is only made at key
         /// moments (<paramref name="restorePoint"/> or <see cref="MarkRestorePoint"/>).
         /// </summary>
         public void SaveToDisk(bool restorePoint = false)
@@ -525,11 +522,36 @@ namespace EchoCradle.Rpg
                 _rewound = false;
                 Campaign.Revision = Math.Max(1, Campaign.Revision + 1);
                 Campaign.UpdatedUtc = DateTime.UtcNow.ToString("O");
-                WriteBundleAtPath(SaveFolder);
+                if (_files == null || !_files.Exists("campaign.json")) _files = new SaveFiles(SaveFolder);
+                WriteTo(_files);
                 if (restorePoint || _restorePointDue) WriteRestorePoint();
                 _restorePointDue = false;
             }
         }
+
+        /// <summary>
+        /// Saves what happens by itself: new lines of talks, memories and events are added, and who moved or was hurt in
+        /// this place gets a new file. Much less work than <see cref="SaveToDisk"/>, however big the world is. Never
+        /// waits; does nothing while the world is in use or was not saved yet.
+        /// </summary>
+        public void SaveLife()
+        {
+            if (!System.Threading.Monitor.TryEnter(_sync)) return;
+            try
+            {
+                if (_files == null || _rewound || !_files.Exists("campaign.json")) return;
+                foreach (CharacterRecord character in Characters.Values)
+                    if (string.Equals(character.RegionId, Campaign.CurrentRegionId, StringComparison.OrdinalIgnoreCase))
+                        _files.Write("characters/" + SaveFiles.FileName(character.Id) + ".json", character);
+                int before = _files.Changes;
+                WriteLists(_files);
+                if (_files.Changes != before) _files.Write("campaign.json", Campaign); // The clock is not behind the events.
+            }
+            finally { System.Threading.Monitor.Exit(_sync); }
+        }
+
+        /// <summary>How many files saving has touched so far.</summary>
+        public int SavedFileChanges => _files?.Changes ?? 0;
 
         /// <summary>Playing on from an old restore point replaces the latest state, so that one is copied first.</summary>
         private void KeepLatestState()
@@ -547,7 +569,7 @@ namespace EchoCradle.Rpg
             string snapshotStaging = Path.Combine(snapshotsRoot, ".tmp-" + Guid.NewGuid().ToString("N"));
             try
             {
-                WriteBundleAtPath(snapshotStaging);
+                WriteTo(new SaveFiles(snapshotStaging));
                 Directory.Move(snapshotStaging, Path.Combine(snapshotsRoot, snapshotId));
             }
             finally
@@ -592,51 +614,19 @@ namespace EchoCradle.Rpg
 
         public void KeepGround(string regionId, PlaceGround ground) => _grounds[regionId] = ground;
 
-        private void WriteBundleAtPath(string targetRoot)
+        private void WriteTo(SaveFiles files)
         {
-            Directory.CreateDirectory(targetRoot);
-            Directory.CreateDirectory(Path.Combine(targetRoot, "rules"));
-            Directory.CreateDirectory(Path.Combine(targetRoot, "world", "regions"));
-            Directory.CreateDirectory(Path.Combine(targetRoot, "characters"));
-            Directory.CreateDirectory(Path.Combine(targetRoot, "items"));
-            Directory.CreateDirectory(Path.Combine(targetRoot, "situations"));
-            Directory.CreateDirectory(Path.Combine(targetRoot, "knowledge"));
-            Directory.CreateDirectory(Path.Combine(targetRoot, "events"));
-            Directory.CreateDirectory(Path.Combine(targetRoot, "conversations"));
+            files.Write("campaign.json", Campaign);
+            files.Write("rules/manifest.json", Manifest);
+            files.Write("world/atlas.json", Atlas);
+            files.WriteFolder("world/regions", Regions, r => r.Id);
+            files.WriteFolder("characters", Characters, c => c.Id);
+            files.WriteFolder("items", Items, i => i.Id);
+            files.WriteFolder("situations", Situations, s => s.Id);
 
-            WriteAtomicJson(Path.Combine(targetRoot, "campaign.json"), Campaign);
-            WriteAtomicJson(Path.Combine(targetRoot, "rules", "manifest.json"), Manifest);
-
-            WriteAtomicJson(Path.Combine(targetRoot, "world", "atlas.json"), Atlas);
-            CleanDirectoryJson(Path.Combine(targetRoot, "world", "regions"), Regions.Keys);
-            foreach (RegionRecord reg in Regions.Values)
-                WriteAtomicJson(Path.Combine(targetRoot, "world", "regions", SafeFileName(reg.Id) + ".json"), reg);
-
-            CleanDirectoryJson(Path.Combine(targetRoot, "characters"), Characters.Keys);
-            foreach (CharacterRecord ch in Characters.Values)
-                WriteAtomicJson(Path.Combine(targetRoot, "characters", SafeFileName(ch.Id) + ".json"), ch);
-
-            CleanDirectoryJson(Path.Combine(targetRoot, "items"), Items.Keys);
-            foreach (ItemRecord item in Items.Values)
-                WriteAtomicJson(Path.Combine(targetRoot, "items", SafeFileName(item.Id) + ".json"), item);
-
-            CleanDirectoryJson(Path.Combine(targetRoot, "situations"), Situations.Keys);
-            foreach (SituationRecord sit in Situations.Values)
-                WriteAtomicJson(Path.Combine(targetRoot, "situations", SafeFileName(sit.Id) + ".json"), sit);
-
-            CleanDirectoryJson(Path.Combine(targetRoot, "knowledge"), Knowledge.Keys);
-            foreach (CharacterKnowledge kn in Knowledge.Values)
-                WriteAtomicJson(Path.Combine(targetRoot, "knowledge", SafeFileName(kn.CharacterId) + ".json"), kn);
-
-            CleanDirectoryJson(Path.Combine(targetRoot, "conversations"), Conversations.Keys);
-            foreach (ConversationRecord talk in Conversations.Values)
-                WriteAtomicJson(Path.Combine(targetRoot, "conversations", SafeFileName(talk.PartnerId) + ".json"), talk);
-
-            WriteAtomicJson(Path.Combine(targetRoot, "story.json"), Story);
-            WriteAtomicLines(Path.Combine(targetRoot, "events", "0001.ndjson"), Events);
-            WriteAtomicLines(Path.Combine(targetRoot, "removed.ndjson"), Removed);
-
-            var checkpoint = new JObject
+            files.Write("story.json", Story);
+            WriteLists(files);
+            files.Write("checkpoint.json", new JObject
             {
                 ["schemaVersion"] = 1,
                 ["revision"] = Campaign.Revision,
@@ -645,8 +635,20 @@ namespace EchoCradle.Rpg
                 ["awardLedger"] = JToken.FromObject(AwardLedger.ToList()),
                 ["challengeCooldowns"] = JToken.FromObject(ChallengeCooldowns),
                 ["actionLedger"] = JToken.FromObject(ActionLedger.Values.ToList())
-            };
-            WriteAtomicText(Path.Combine(targetRoot, "checkpoint.json"), checkpoint.ToString(Formatting.Indented));
+            });
+        }
+
+        /// <summary>Everything that only grows.</summary>
+        private void WriteLists(SaveFiles files)
+        {
+            var summaries = new SavedSummaries();
+            foreach (CharacterKnowledge knowledge in Knowledge.Values) summaries.Knowledge[knowledge.CharacterId] = knowledge.Summary;
+            foreach (ConversationRecord talk in Conversations.Values) summaries.Conversations[talk.PartnerId] = talk.Summary;
+            files.Write("summaries.json", summaries); // It lists whose lines there are, so it comes first.
+            files.WriteLinesFolder("knowledge", Knowledge, k => k.CharacterId, k => k.Entries);
+            files.WriteLinesFolder("conversations", Conversations, t => t.PartnerId, t => t.Turns);
+            files.WriteLines("events/0001.ndjson", Events);
+            files.WriteLines("removed.ndjson", Removed);
         }
 
         public static string ResolveStorySlotFolder(string folderPath)
@@ -686,64 +688,40 @@ namespace EchoCradle.Rpg
             string full = Path.GetFullPath(saveFolder)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string slotRoot = ResolveStorySlotFolder(full);
-            var repo = new WorldRepository { SaveFolder = slotRoot, _rewound = full != slotRoot };
+            var files = new SaveFiles(full);
+            // An old restore point is another folder than the one that is saved to.
+            var repo = new WorldRepository { SaveFolder = slotRoot, _rewound = full != slotRoot, _files = full == slotRoot ? files : null };
+            T Need<T>(string file) where T : class => files.Read<T>(file) ?? throw new InvalidDataException("Invalid " + file);
 
-            repo.Campaign = JsonConvert.DeserializeObject<CampaignData>(
-                File.ReadAllText(Path.Combine(full, "campaign.json"), Encoding.UTF8))
-                ?? throw new InvalidDataException("Invalid campaign.json");
-
-            repo.Manifest = JsonConvert.DeserializeObject<RulesManifest>(
-                File.ReadAllText(Path.Combine(full, "rules", "manifest.json"), Encoding.UTF8))
-                ?? throw new InvalidDataException("Invalid manifest.json");
+            repo.Campaign = Need<CampaignData>("campaign.json");
+            repo.Manifest = Need<RulesManifest>("rules/manifest.json");
             ProgressionKernel.ValidateManifest(repo.Manifest);
+            repo.Atlas = Need<WorldAtlas>("world/atlas.json");
+            foreach (RegionRecord region in files.ReadFolder<RegionRecord>("world/regions")) repo.Regions[region.Id] = region;
+            foreach (CharacterRecord character in files.ReadFolder<CharacterRecord>("characters")) repo.Characters[character.Id] = character;
+            foreach (ItemRecord item in files.ReadFolder<ItemRecord>("items")) repo.Items[item.Id] = item;
+            foreach (SituationRecord situation in files.ReadFolder<SituationRecord>("situations")) repo.Situations[situation.Id] = situation;
 
-            repo.Atlas = JsonConvert.DeserializeObject<WorldAtlas>(
-                File.ReadAllText(Path.Combine(full, "world", "atlas.json"), Encoding.UTF8))
-                ?? throw new InvalidDataException("Invalid atlas.json");
-            foreach (string file in Directory.GetFiles(Path.Combine(full, "world", "regions"), "*.json"))
+            SavedSummaries summaries = Need<SavedSummaries>("summaries.json");
+            foreach (KeyValuePair<string, RollingSummary> of in summaries.Knowledge)
             {
-                RegionRecord reg = JsonConvert.DeserializeObject<RegionRecord>(File.ReadAllText(file, Encoding.UTF8));
-                if (reg != null) repo.Regions[reg.Id] = reg;
+                var knowledge = new CharacterKnowledge { CharacterId = of.Key, Summary = of.Value };
+                files.ReadLines(SaveFiles.LinesFile("knowledge", of.Key), knowledge.Entries);
+                repo.Knowledge[of.Key] = knowledge;
             }
-            foreach (string file in Directory.GetFiles(Path.Combine(full, "characters"), "*.json"))
+            foreach (KeyValuePair<string, RollingSummary> of in summaries.Conversations)
             {
-                CharacterRecord ch = JsonConvert.DeserializeObject<CharacterRecord>(File.ReadAllText(file, Encoding.UTF8));
-                if (ch != null) repo.Characters[ch.Id] = ch;
+                var talk = new ConversationRecord { PartnerId = of.Key, Summary = of.Value };
+                files.ReadLines(SaveFiles.LinesFile("conversations", of.Key), talk.Turns);
+                repo.Conversations[of.Key] = talk;
             }
-            foreach (string file in Directory.GetFiles(Path.Combine(full, "items"), "*.json"))
-            {
-                ItemRecord it = JsonConvert.DeserializeObject<ItemRecord>(File.ReadAllText(file, Encoding.UTF8));
-                if (it != null) repo.Items[it.Id] = it;
-            }
-            foreach (string file in Directory.GetFiles(Path.Combine(full, "situations"), "*.json"))
-            {
-                SituationRecord sit = JsonConvert.DeserializeObject<SituationRecord>(File.ReadAllText(file, Encoding.UTF8));
-                if (sit != null) repo.Situations[sit.Id] = sit;
-            }
-            foreach (string file in Directory.GetFiles(Path.Combine(full, "knowledge"), "*.json"))
-            {
-                CharacterKnowledge kn = JsonConvert.DeserializeObject<CharacterKnowledge>(File.ReadAllText(file, Encoding.UTF8));
-                if (kn != null) repo.Knowledge[kn.CharacterId] = kn;
-            }
+            repo.Story = Need<StoryRecord>("story.json");
+            files.ReadLines("events/0001.ndjson", repo.Events);
+            files.ReadLines("removed.ndjson", repo.Removed);
 
-            string talksPath = Path.Combine(full, "conversations");
-            foreach (string file in Directory.Exists(talksPath) ? Directory.GetFiles(talksPath, "*.json") : Array.Empty<string>())
+            if (files.Exists("checkpoint.json"))
             {
-                ConversationRecord talk = JsonConvert.DeserializeObject<ConversationRecord>(File.ReadAllText(file, Encoding.UTF8));
-                if (talk != null) repo.Conversations[talk.PartnerId] = talk;
-            }
-            string storyPath = Path.Combine(full, "story.json");
-            if (File.Exists(storyPath))
-                repo.Story = JsonConvert.DeserializeObject<StoryRecord>(File.ReadAllText(storyPath, Encoding.UTF8))
-                    ?? throw new InvalidDataException("Invalid story.json");
-
-            ReadLines(Path.Combine(full, "events", "0001.ndjson"), repo.Events);
-            ReadLines(Path.Combine(full, "removed.ndjson"), repo.Removed);
-
-            string checkpointPath = Path.Combine(full, "checkpoint.json");
-            if (File.Exists(checkpointPath))
-            {
-                JObject cp = JObject.Parse(File.ReadAllText(checkpointPath, Encoding.UTF8));
+                JObject cp = Need<JObject>("checkpoint.json");
                 uint rngState = (uint?)cp["rngState"] ?? repo.Campaign.Seed;
                 repo.Rng = new DeterministicRng(rngState);
                 if (cp["episodes"] is JArray eps)
@@ -850,7 +828,7 @@ namespace EchoCradle.Rpg
                 campaign = JsonConvert.DeserializeObject<CampaignData>(File.ReadAllText(campaignFile, Encoding.UTF8));
                 if (campaign == null) return false;
                 regionName = campaign.CurrentRegionId ?? "";
-                string regPath = Path.Combine(bundleDir, "world", "regions", SafeFileName(campaign.CurrentRegionId) + ".json");
+                string regPath = Path.Combine(bundleDir, "world", "regions", SaveFiles.FileName(campaign.CurrentRegionId) + ".json");
                 if (File.Exists(regPath))
                 {
                     RegionRecord r = JsonConvert.DeserializeObject<RegionRecord>(File.ReadAllText(regPath, Encoding.UTF8));
@@ -963,68 +941,6 @@ namespace EchoCradle.Rpg
                 return false;
             Directory.Delete(full, recursive: true);
             return true;
-        }
-
-        private static void CleanDirectoryJson(string directory, IEnumerable<string> activeIds)
-        {
-            var keep = new HashSet<string>(activeIds.Select(id => SafeFileName(id) + ".json"), StringComparer.OrdinalIgnoreCase);
-            foreach (string existing in Directory.GetFiles(directory, "*.json"))
-            {
-                if (!keep.Contains(Path.GetFileName(existing)))
-                    File.Delete(existing);
-            }
-        }
-
-        private static string SafeFileName(string id)
-        {
-            if (string.IsNullOrWhiteSpace(id)) return "unnamed";
-            var sb = new StringBuilder(id.Length);
-            foreach (char c in id)
-            {
-                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')
-                    sb.Append(c);
-                else
-                    sb.Append('_');
-            }
-            return sb.ToString();
-        }
-
-        private static void WriteAtomicJson(string path, object value)
-        {
-            WriteAtomicText(path, JsonConvert.SerializeObject(value, JsonSettings));
-        }
-
-        private static void WriteAtomicLines<T>(string path, List<T> records)
-        {
-            var sb = new StringBuilder();
-            foreach (T record in records)
-                sb.AppendLine(JsonConvert.SerializeObject(record, Formatting.None));
-            WriteAtomicText(path, sb.ToString());
-        }
-
-        private static void ReadLines<T>(string path, List<T> records) where T : class
-        {
-            if (!File.Exists(path)) return;
-            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
-            {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                T record = JsonConvert.DeserializeObject<T>(line);
-                if (record != null) records.Add(record);
-            }
-        }
-
-        private static void WriteAtomicText(string path, string content)
-        {
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, content, new UTF8Encoding(false));
-            if (File.Exists(path))
-            {
-                File.Replace(temp, path, null);
-            }
-            else
-            {
-                File.Move(temp, path);
-            }
         }
     }
 }

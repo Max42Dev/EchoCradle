@@ -104,8 +104,9 @@ and `builder.notes`, which it rewrites after every place and gets again for the 
 ## What is saved
 
 Full texts are never shortened or deleted in a save; a short version is stored beside them:
-`conversations/*.json` (every word with each character, the narrator, God Mode and the interview),
-`knowledge/*.json`, `events/`, `story.json` (hidden story, story so far), `removed.ndjson` (used up or
-deleted things). Every line of a talk has its game time and place. The game saves after every action. A restore
-point (`snapshots/`, a full copy) is made for a new world, on arrival, after a rest, when saving by hand
+`conversations/*.ndjson` (every word with each character, the narrator, God Mode and the interview),
+`knowledge/*.ndjson`, `summaries.json` (the short versions of both), `events/`, `story.json` (hidden story, story so far), `removed.ndjson` (used up or
+deleted things). Every line of a talk has its game time and place. The game saves after every action, and
+writes only what changed: new lines are added to the `.ndjson` lists (`SaveFiles`). Where people are is saved
+every few seconds. A restore point (`snapshots/`, a full copy) is made for a new world, on arrival, after a rest, when saving by hand
 and when leaving; none is ever deleted. Earlier texts of a situation stay inside the situation.
