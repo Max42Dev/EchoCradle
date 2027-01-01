@@ -578,7 +578,7 @@ namespace EchoCradle.Rpg
             float rise = (ground.HeightAt(from.x + direction.x * 0.5f, from.z + direction.z * 0.5f) - height) * 2f;
             if (onLand && rise > 0f) speed /= 1f + 1.4f * rise;
             if (onLand && ground.WaterAt(from.x, from.z) > height + 1f) speed *= 0.45f;
-            speed = Push.Push(from, direction, speed);
+            speed = SpeedAmongBodies(from, direction, Push.Push(from, direction, speed));
             Vector3 step = direction * (speed * Time.deltaTime);
             return TryStep(ground, from, step, onLand) || TryStep(ground, from, new Vector3(step.x, 0f, 0f), onLand) ||
                    TryStep(ground, from, new Vector3(0f, 0f, step.z), onLand);
@@ -608,7 +608,7 @@ namespace EchoCradle.Rpg
             Vector3 way = (to - from).normalized * 0.5f;
             if (onLand && (ground.HeightAt(from.x + way.x, from.z + way.z) - ground.HeightAt(from.x, from.z)) * 2f > 1.8f) return false; // A cliff.
             if (WouldCollideWithSolidProp(_repo.CurrentRegion, to, 0.55f)) return false;
-            if (Push.Blocks(to, to - from)) return false;
+            if (Push.Blocks(to, to - from) || BodyBlocks(from, to)) return false;
             return !TouchesStructure(to) || TouchesStructure(from); // Never stuck inside something.
         }
 

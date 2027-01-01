@@ -126,9 +126,11 @@ namespace EchoCradle.Rpg
                     npc.NextDecisionAt = Mathf.Max(npc.NextDecisionAt, now + 0.5f);
                 }
                 else Act(npc, now);
-                Walk(npc);
                 if (!talks && now >= npc.NextDecisionAt && !npc.DoesAnErrand(now) && (due == null || npc.NextDecisionAt < due.NextDecisionAt)) due = npc;
             }
+            KeepBodiesApart();
+            for (int i = 0; i < _npcs.Count; i++)
+                if (_npcs[i].Root != null && !_npcs[i].Record.IsDefeated) Walk(_npcs[i]);
             if (due != null && !_npcDeciding) _ = DecideAsync(due);
         }
 
@@ -165,7 +167,7 @@ namespace EchoCradle.Rpg
             if (!NavMesh.SamplePosition(npc.Position, out NavMeshHit hit, 6f, NavMesh.AllAreas)) return;
             npc.Root.position = hit.position;
             NavMeshAgent walker = npc.Root.gameObject.AddComponent<NavMeshAgent>();
-            walker.radius = 0.35f;
+            walker.radius = BodyCrowd.RadiusOf(npc.Record);
             walker.height = 1.7f;
             walker.acceleration = 14f;
             walker.updatePosition = false; // The height comes from the real ground.
@@ -190,8 +192,9 @@ namespace EchoCradle.Rpg
             at.y = height;
             npc.Root.position = at;
             float speed = velocity.magnitude;
+            if (speed < 0.5f) speed = Mathf.Max(speed, Mathf.Min(npc.Nudged.magnitude * 0.5f, 1.5f)); // Who is pushed aside takes steps, and keeps looking where it looked.
             npc.Motion?.SetGait(speed > 4f ? CharacterMotion.Gait.Running : speed > 0.25f ? CharacterMotion.Gait.Walking : CharacterMotion.Gait.Still);
-            if (speed > 0.25f) TurnTo(npc, velocity);
+            if (velocity.sqrMagnitude > 0.25f * 0.25f) TurnTo(npc, velocity);
             // Saved with the next save; a scene made new puts everybody back where they are.
             npc.Record.Position.X = at.x;
             npc.Record.Position.Y = 0f;

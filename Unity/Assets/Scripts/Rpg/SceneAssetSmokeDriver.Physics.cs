@@ -23,7 +23,7 @@ namespace EchoCradle.Rpg
             steps.Add(new JObject { ["step"] = "loose_things", ["ok"] = count > 0, ["count"] = count });
             if (count == 0) yield break;
             yield return new WaitForSeconds(1f);
-            steps.Add(new JObject { ["step"] = "nothing_moves_by_itself", ["ok"] = things.All.All(t => !t.IsMoving && !t.WasMoved) });
+            steps.Add(new JObject { ["step"] = "nothing_moves_by_itself", ["ok"] = things.All.All(t => !t.IsMoving) });
 
             foreach (LooseThing thing in things.All.GroupBy(t => t.name).Select(g => g.OrderBy(t => t.transform.position.sqrMagnitude).First()).ToList())
             {

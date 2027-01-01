@@ -59,6 +59,8 @@ namespace EchoCradle.Rpg
                 ["averageMs"] = System.Math.Round(sum / frames * 1000, 2), ["worstMs"] = System.Math.Round(worst * 1000, 1)
             });
 
+            yield return CheckBodies(steps);
+
             NpcAgent friend = _game.Npcs.FirstOrDefault(n => n.Root != null && n.Record.Kind == EntityKind.Npc && !n.Record.IsHostile);
             if (friend != null)
             {
@@ -119,6 +121,118 @@ namespace EchoCradle.Rpg
             steps.Add(new JObject { ["step"] = "actions_seen", ["ok"] = did.Count > 0,
                 ["actions"] = JObject.FromObject(did.ToDictionary(d => d.Key, d => string.Join(", ", d.Value))),
                 ["lastSituation"] = _game.LastNpcSituation, ["feed"] = new JArray(_game.FeedLines.Skip(Mathf.Max(0, _game.FeedLines.Count - 25))) });
+        }
+
+        /// <summary>Everybody walks to the same point, then the player walks through the first person.</summary>
+        private IEnumerator CheckBodies(JArray steps)
+        {
+            List<NpcAgent> all = _game.Npcs.Where(n => n.Root != null && n.Walker != null && n.Walker.isOnNavMesh).ToList();
+            if (all.Count < 2) yield break;
+            float Inside(NpcAgent a, Vector3 at, float radius) =>
+                radius + BodyCrowd.RadiusOf(a.Record) - Vector2.Distance(new Vector2(a.Position.x, a.Position.z), new Vector2(at.x, at.z));
+            NpcAgent person = all.FirstOrDefault(n => n.Record.Kind == EntityKind.Npc) ?? all[0];
+            Vector3 middle = person.Position;
+            PutPlayerAt(middle, 12f);
+            foreach (NpcAgent n in all)
+            {
+                n.Stop();
+                n.Action = NpcAction.Idle;
+                n.TargetId = "";
+                if (n != person) n.Walker.Warp(middle + Quaternion.Euler(0f, all.IndexOf(n) * 360f / all.Count, 0f) * Vector3.forward * 5f);
+            }
+            yield return null;
+            float deepest = 0f, nearest = float.MaxValue;
+            bool shot = false;
+            for (float end = Time.time + 6f; Time.time < end;)
+            {
+                foreach (NpcAgent n in all)
+                {
+                    if (n.Root == null) continue;
+                    n.NextDecisionAt = Time.time + 20f;
+                    n.Go(middle, 3f, 0f, Time.time);
+                }
+                yield return null;
+                for (int i = 0; i < all.Count; i++)
+                    for (int j = i + 1; j < all.Count; j++)
+                    {
+                        float inside = Inside(all[i], all[j].Position, BodyCrowd.RadiusOf(all[j].Record));
+                        deepest = Mathf.Max(deepest, inside);
+                        nearest = Mathf.Min(nearest, -inside);
+                    }
+                if (shot || end - Time.time > 2f) continue;
+                shot = true;
+                Look(middle);
+                StartCoroutine(Shot("bodies-meet"));
+            }
+            steps.Add(new JObject { ["step"] = "bodies_keep_apart", ["ok"] = deepest < 0.1f && nearest < 0.3f, ["bodies"] = all.Count,
+                ["deepestMetres"] = System.Math.Round(deepest, 3), ["nearestMetres"] = System.Math.Round(nearest, 3) });
+
+            foreach (NpcAgent n in all)
+            {
+                n.Stop();
+                if (n != person) n.Walker.Warp(middle + Vector3.right * (8f + 2f * all.IndexOf(n)));
+            }
+            yield return new WaitForSeconds(0.5f);
+            Vector3 stood = person.Position;
+            PutPlayerAt(stood, 2f);
+            yield return null;
+            Vector3 from = Player.position, way = (stood - from).normalized;
+            float own = BodyCrowd.RadiusOf(_game.Repository.Player);
+            deepest = 0f;
+            _game.WalkOverride = new Vector2(way.x, way.z);
+            Look(stood);
+            for (float end = Time.time + 1.5f; Time.time < end;)
+            {
+                yield return null;
+                deepest = Mathf.Max(deepest, Inside(person, Player.position, own));
+                if (!shot || end - Time.time > 0.9f) continue;
+                shot = false;
+                StartCoroutine(Shot("body-nudged"));
+            }
+            _game.WalkOverride = null;
+            _game.ClearCameraOverride();
+            float aside = Vector3.Distance(stood, person.Position), walked = Vector3.Distance(from, Player.position);
+            steps.Add(new JObject { ["step"] = "player_nudges", ["ok"] = deepest < 0.35f && aside > 0.2f && walked > 1.5f,
+                ["deepestMetres"] = System.Math.Round(deepest, 3), ["asideMetres"] = System.Math.Round(aside, 2), ["playerWalked"] = System.Math.Round(walked, 2) });
+
+            // Around a loose thing, where it was built and where it was pushed to.
+            LooseThing thing = _game.CurrentLooseThings?.All.Where(t => t.Bounds.size.y > 0.4f).OrderBy(t => (t.Bounds.center - stood).sqrMagnitude).FirstOrDefault();
+            if (thing != null)
+            {
+                float closest = float.MaxValue, left = float.MaxValue;
+                for (int turn = 0; turn < 2; turn++)
+                {
+                    if (turn == 1)
+                    {
+                        thing.Wake();
+                        thing.Body.position += Vector3.right * 1.5f;
+                        yield return new WaitForSeconds(3f);
+                    }
+                    Vector3 centre = thing.Bounds.center, side = Vector3.forward * (thing.Bounds.extents.z + 2.5f);
+                    PutPlayerAt(centre, 15f);
+                    person.Walker.Warp(centre - side);
+                    yield return new WaitForSeconds(0.3f);
+                    Look(centre);
+                    bool seen = false;
+                    for (float end = Time.time + 5f; Time.time < end;)
+                    {
+                        person.NextDecisionAt = Time.time + 20f;
+                        person.Go(centre + side, 3f, 0.2f, Time.time);
+                        yield return null;
+                        closest = Mathf.Min(closest, Vector2.Distance(new Vector2(person.Position.x, person.Position.z), new Vector2(centre.x, centre.z)));
+                        if (seen || end - Time.time > 4.1f) continue;
+                        seen = true;
+                        StartCoroutine(Shot("around-thing"));
+                    }
+                    left = turn == 0 ? Vector3.Distance(person.Position, centre + side) : Mathf.Max(left, Vector3.Distance(person.Position, centre + side));
+                    person.Stop();
+                }
+                _game.ClearCameraOverride();
+                float half = Mathf.Min(thing.Bounds.extents.x, thing.Bounds.extents.z);
+                steps.Add(new JObject { ["step"] = "walks_around_things", ["ok"] = closest > half && left < 1.5f, ["thing"] = thing.name,
+                    ["halfWidth"] = System.Math.Round(half, 2), ["closestMetres"] = System.Math.Round(closest, 2), ["fromGoal"] = System.Math.Round(left, 2) });
+            }
+            foreach (NpcAgent n in all) n.NextDecisionAt = Time.time;
         }
 
         private Transform Player => _game.SpawnedViews[_game.Repository.Campaign.PlayerEntityId].transform;

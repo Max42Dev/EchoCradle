@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 
 namespace EchoCradle.Rpg
 {
@@ -42,6 +43,35 @@ namespace EchoCradle.Rpg
             // Things are built a little into a slope: they come out of it slowly instead of jumping.
             Body.maxDepenetrationVelocity = 1f;
             Body.isKinematic = true;
+            KeepWalkersOut();
+        }
+
+        /// <summary>People walk around it: it cuts a hole into their ways wherever it lies, also after it was moved.</summary>
+        private void KeepWalkersOut()
+        {
+            Bounds all = default;
+            bool any = false;
+            foreach (MeshFilter filter in GetComponentsInChildren<MeshFilter>())
+            {
+                if (filter.sharedMesh == null) continue;
+                Matrix4x4 toOwn = transform.worldToLocalMatrix * filter.transform.localToWorldMatrix;
+                Bounds mesh = filter.sharedMesh.bounds;
+                for (int c = 0; c < 8; c++)
+                {
+                    Vector3 corner = toOwn.MultiplyPoint3x4(mesh.center + Vector3.Scale(mesh.extents, new Vector3((c & 1) * 2 - 1, (c & 2) - 1, (c & 4) / 2 - 1)));
+                    if (!any) all = new Bounds(corner, Vector3.zero);
+                    all.Encapsulate(corner);
+                    any = true;
+                }
+            }
+            Vector3 size = Vector3.Scale(all.size, transform.lossyScale);
+            if (!any || Mathf.Max(size.x, Mathf.Max(size.y, size.z)) < 0.35f) return; // One steps over a cup.
+            NavMeshObstacle hole = gameObject.AddComponent<NavMeshObstacle>();
+            hole.shape = NavMeshObstacleShape.Box;
+            hole.center = all.center;
+            hole.size = all.size;
+            hole.carving = true;
+            hole.carveOnlyStationary = true;
         }
 
         /// <summary>The convex shape of every mesh, so that a barrel rolls and a lamp falls on its side.</summary>

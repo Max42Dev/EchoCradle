@@ -26,6 +26,11 @@ namespace EchoCradle.Rpg
         public CharacterMotion Motion;
         public NavMeshAgent Walker;
 
+        /// <summary>Its number among the bodies of this frame, or -1.</summary>
+        public int Crowd = -1;
+        /// <summary>How fast others push it aside, metres per second.</summary>
+        public Vector2 Nudged;
+
         public NpcAction Action = NpcAction.Idle;
         public string TargetId = "";
         /// <summary>What the label above the head says about it; empty for everyday things.</summary>
