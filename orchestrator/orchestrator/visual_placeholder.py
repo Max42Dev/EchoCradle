@@ -557,9 +557,10 @@ class PlaceholderVisualBackend:
         pipeline_id: str,
         negative_prompt: str = "",
         pose: str | None = None,
+        frame: str | None = None,
         should_stop: Stop = None,
     ) -> Path:
-        _ = negative_prompt, pose
+        _ = negative_prompt, pose, frame
         _check_stop(should_stop)
         png = render_labeled_png(text, seed=seed, size=128)
         _check_stop(should_stop)

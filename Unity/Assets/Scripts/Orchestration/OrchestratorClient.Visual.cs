@@ -10,13 +10,16 @@ namespace EchoCradle.Orchestration
 {
     public sealed partial class OrchestratorClient
     {
+        /// <param name="frame">"panel" or "button": a menu frame whose outside and middle are transparent.</param>
         public Task<OrchestratorVisualResult> GenerateImageAsync(string text, uint seed,
             string negativePrompt = "", int deadlineMs = 600000, CancellationToken token = default,
-            OrchestratorPriority priority = OrchestratorPriority.Blocking)
+            OrchestratorPriority priority = OrchestratorPriority.Blocking, string frame = null)
         {
-            return VisualAsync(new JObject { ["kind"] = "image", ["priority"] = OrchestratorPriorities.Wire(priority),
+            var spec = new JObject { ["kind"] = "image", ["priority"] = OrchestratorPriorities.Wire(priority),
                 ["text"] = text, ["negative_prompt"] = negativePrompt, ["seed"] = seed,
-                ["deadline_ms"] = deadlineMs }, null, null, token);
+                ["deadline_ms"] = deadlineMs };
+            if (frame != null) spec["frame"] = frame;
+            return VisualAsync(spec, null, null, token);
         }
 
         /// <summary>

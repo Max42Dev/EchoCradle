@@ -22,6 +22,7 @@ from jsonschema.exceptions import SchemaError
 
 from .images import IMAGES_LIMIT
 from .text_params import CONTEXT_CEILING, CONTEXT_FLOOR, REASONING_MODES
+from .visual_workers.menu_frames import FRAMES
 
 
 PROTOCOL_VERSION = 1
@@ -252,7 +253,9 @@ class JobSpec:
     thinking allowance for a call that thinks.
 
     ``image`` jobs may ask for ``pose`` ``standing``: one whole person from the front with
-    free arms and legs, which is what rigging a character's model needs.
+    free arms and legs, which is what rigging a character's model needs. ``frame`` (``panel``
+    or ``button``, see ``FRAMES``) asks for a menu frame instead: its outside and its middle,
+    where the text goes, are transparent.
     ``image_to_3d`` jobs name their ``subject`` (``object`` or ``living``, see
     ``SUBJECTS``); only a ``living`` model can be the input of an ``animate_3d`` job."""
 
@@ -280,6 +283,7 @@ class JobSpec:
     seed: int | None = None
     negative_prompt: str = ""
     pose: str | None = None
+    frame: str | None = None
     subject: str | None = None
     depends_on: tuple[str, ...] = ()
     input_job: str | None = None
@@ -309,10 +313,13 @@ class JobSpec:
             if not batch:
                 allowed.add("idempotency_key")
             if kind == "image":
-                allowed.update({"text", "negative_prompt", "pose"})
+                allowed.update({"text", "negative_prompt", "pose", "frame"})
                 required.add("text")
                 if "pose" in data and data["pose"] != "standing":
                     raise ServiceError("INVALID_SPEC", "pose must be standing.")
+                if "frame" in data and (data["frame"] not in tuple(FRAMES) or "pose" in data):
+                    raise ServiceError("INVALID_SPEC", "frame must be panel or button, "
+                                                       "without a pose.")
             else:
                 if kind == "image_to_3d":
                     allowed.add("subject")
@@ -332,6 +339,7 @@ class JobSpec:
                 negative_prompt=string(data.get("negative_prompt", ""), 16_384),
                 seed=integer(data["seed"], 0, 2**32 - 1),
                 pose=data.get("pose"),
+                frame=data.get("frame"),
                 subject=data.get("subject"),
                 input_artifact_id=(uuid_string(data["input_artifact_id"])
                                    if "input_artifact_id" in data else None),
@@ -342,7 +350,7 @@ class JobSpec:
             )
         # New visual fields must not relax the existing text/audio parser.
         allowed = (set(cls.__dataclass_fields__) - {"seed", "negative_prompt", "input_job",
-                                                     "ref", "subject", "pose"}) | common
+                                                     "ref", "subject", "pose", "frame"}) | common
         if batch:
             allowed -= {"session_id", "turn_id", "streaming", "idempotency_key"}
         fields(data, allowed, {"kind", "priority"} | ({"ref"} if batch else set()))

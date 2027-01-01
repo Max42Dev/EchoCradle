@@ -205,7 +205,14 @@ def test_image_pose_is_sent_only_when_asked_for(make_client) -> None:
     service = VisualService()
     client = make_client(service)
     invoke(client, "image", pose="standing")
-    assert service.spec["pose"] == "standing"
+    assert service.spec["pose"] == "standing" and "frame" not in service.spec
+
+
+def test_menu_frame_is_sent_only_when_asked_for(make_client) -> None:
+    service = VisualService()
+    client = make_client(service)
+    invoke(client, "image", frame="panel")
+    assert service.spec["frame"] == "panel" and "pose" not in service.spec
 
 
 @pytest.mark.parametrize("changes", [

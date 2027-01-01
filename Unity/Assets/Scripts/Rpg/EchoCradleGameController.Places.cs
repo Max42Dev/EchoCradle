@@ -603,7 +603,7 @@ namespace EchoCradle.Rpg
         private void DrawBorderMessage()
         {
             if (Time.realtimeSinceStartup < _borderMessageUntil)
-                GUI.Box(new Rect(Screen.width * 0.5f - 230f, Screen.height * 0.62f, 460f,
+                DrawBox(new Rect(Screen.width * 0.5f - 230f, Screen.height * 0.62f, 460f,
                     TextHeight(_borderMessage, _bannerStyle, 460f, 34f)), _borderMessage, _bannerStyle);
         }
 
