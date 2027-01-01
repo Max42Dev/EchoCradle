@@ -40,7 +40,7 @@ namespace EchoCradle.Rpg
             lock (_repo.SyncRoot)
                 foreach (CharacterRecord somebody in _repo.Characters.Values)
                 {
-                    if (somebody.Kind == EntityKind.Player || somebody.IsDefeated || somebody.Position == null ||
+                    if (somebody.Id == _repo.PlayerId || _repo.IsAway(somebody) || somebody.IsDefeated || somebody.Position == null ||
                         !_repo.Regions.TryGetValue(somebody.RegionId ?? "", out RegionRecord region) || !SquareMaps.IsExplored(region, here) ||
                         Mathf.Abs(region.PlaceX - here.PlaceX) > 1 || Mathf.Abs(region.PlaceY - here.PlaceY) > 1) continue;
                     float x = somebody.Position.X, z = somebody.Position.Z;
@@ -51,7 +51,7 @@ namespace EchoCradle.Rpg
                         x = view.transform.position.x;
                         z = view.transform.position.z;
                     }
-                    _map.Markers.Add(new MapMarker { At = MapWindow.WorldOf(region.PlaceX, region.PlaceY, x, z), IsCreature = somebody.Kind == EntityKind.Monster || somebody.IsHostile });
+                    _map.Markers.Add(new MapMarker { At = MapWindow.WorldOf(region.PlaceX, region.PlaceY, x, z), IsCreature = somebody.Kind == EntityKind.Monster || somebody.IsHostile, IsPlayer = somebody.Kind == EntityKind.Player });
                 }
         }
 

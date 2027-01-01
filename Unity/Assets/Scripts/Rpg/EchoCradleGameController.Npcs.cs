@@ -26,7 +26,9 @@ namespace EchoCradle.Rpg
         private PlaceNavigation _navigation;
         private DeterministicRng _npcRng;
         private int _npcsDeciding, _npcTalksWritten;
-        private float _askModelAgainAt, _mercyUntil;
+        private float _askModelAgainAt;
+        /// <summary>Players who were knocked out are left alone until then.</summary>
+        private readonly Dictionary<string, float> _mercy = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Vector3 _playerWasAt, _playerVelocity;
         private (string target, float until) _playerFights = ("", 0f);
 
@@ -44,19 +46,21 @@ namespace EchoCradle.Rpg
         /// <summary>The scene was made new: everybody gets their new body and goes on with what they did.</summary>
         private void BindNpcs()
         {
-            if (!NpcsAreActive) return;
+            if (!NpcsAreActive && !PlaysWithOthers) return;
             _npcTuning ??= NpcTuning.Load();
             _npcWords ??= new NpcWords(PromptLibrary.Game);
             _npcRng ??= new DeterministicRng(_repo.CurrentRegion.Seed ^ 0x4E5043u);
             _navigation ??= new PlaceNavigation(1 << GroundLayer | 1 << StructureLayer, StructureLayer);
             string here = _repo.CurrentRegion.Id;
+            _keepsPlace = !PlaysWithOthers || _repo.KeeperOf(here) == _repo.PlayerId;
             foreach (NpcAgent npc in _npcs) DropSolidBody(npc);
             _npcs.RemoveAll(n => n.Record.IsDefeated || !string.Equals(n.Record.RegionId, here, StringComparison.OrdinalIgnoreCase) ||
-                                 !_repo.Characters.TryGetValue(n.Id, out CharacterRecord record) || record != n.Record);
+                                 !_repo.Characters.TryGetValue(n.Id, out CharacterRecord record) || record != n.Record || _repo.IsAway(record));
             float now = Time.time;
             foreach (CharacterRecord somebody in _repo.Characters.Values)
             {
-                if (somebody.Kind == EntityKind.Player || somebody.IsDefeated ||
+                bool isPlayer = somebody.Kind == EntityKind.Player;
+                if (somebody.Id == _repo.PlayerId || somebody.IsDefeated || _repo.IsAway(somebody) || !isPlayer && !NpcsAreActive ||
                     !string.Equals(somebody.RegionId, here, StringComparison.OrdinalIgnoreCase)) continue;
                 NpcAgent npc = _npcs.Find(n => n.Id == somebody.Id);
                 bool isNew = npc == null;
@@ -67,7 +71,10 @@ namespace EchoCradle.Rpg
                 npc.Motion = shown ? npc.Root.GetComponentInChildren<CharacterMotion>() : null;
                 npc.Walker = null;
                 npc.HasWay = false;
+                npc.Ragdoll = null;
+                npc.IsPuppet = isPlayer || !_keepsPlace;
                 if (!shown) continue;
+                if (npc.IsPuppet && isNew) (npc.ShouldBe, npc.ShouldYaw) = (npc.Position, npc.Yaw);
                 npc.Root.rotation = Quaternion.Euler(0f, npc.Yaw, 0f);
                 if (isNew) npc.Anchor = npc.Position;
             }
@@ -79,13 +86,14 @@ namespace EchoCradle.Rpg
             _npcs.Clear();
             _navigation?.Dispose();
             _npcRng = null;
-            _mercyUntil = 0f;
+            _mercy.Clear();
             _playerFights = ("", 0f);
         }
 
         /// <summary>Who walks along with the player comes into the next place too. Call before the player is moved.</summary>
-        private void TakeFollowersAlong(RegionRecord next, Vector3 shift)
+        private List<PlayerCommand.Follower> TakeFollowersAlong(Vector3 shift)
         {
+            var along = new List<PlayerCommand.Follower>();
             const float edge = WorldAtlas.PlaceSize * 0.5f - 1.5f;
             string player = _repo.PlayerId;
             foreach (NpcAgent npc in _npcs)
@@ -93,21 +101,19 @@ namespace EchoCradle.Rpg
                 if (npc.Root == null || npc.Action != NpcAction.Follow || npc.TargetId != player ||
                     (npc.Position - _playerObject.transform.position).sqrMagnitude > 400f) continue;
                 Vector3 at = npc.Position + shift;
-                lock (_repo.SyncRoot)
-                {
-                    npc.Record.RegionId = next.Id;
-                    npc.Record.Position = new Vec3Data(Mathf.Clamp(at.x, -edge, edge), 0f, Mathf.Clamp(at.z, -edge, edge));
-                }
-                npc.Anchor = new Vector3(npc.Record.Position.X, 0f, npc.Record.Position.Z);
+                var follower = new PlayerCommand.Follower { Id = npc.Id, At = new Vec3Data(Mathf.Clamp(at.x, -edge, edge), 0f, Mathf.Clamp(at.z, -edge, edge)) };
+                along.Add(follower);
+                npc.Anchor = npc.ShouldBe = new Vector3(follower.At.X, 0f, follower.At.Z);
                 AppendFeed($"[{npc.Record.Name}] comes along with you.");
             }
+            return along;
         }
 
         // ---------------- Every frame ----------------
 
         private void UpdateNpcs()
         {
-            if (!NpcsAreActive || _npcs.Count == 0 || _playerObject == null || _navigation == null) return;
+            if (_npcs.Count == 0 || _playerObject == null || _navigation == null) return;
             float now = Time.time;
             Vector3 player = _playerObject.transform.position;
             if (Time.deltaTime > 0f) _playerVelocity = Vector3.Lerp(_playerVelocity, (player - _playerWasAt) / Time.deltaTime, 0.2f);
@@ -119,12 +125,17 @@ namespace EchoCradle.Rpg
             {
                 NpcAgent npc = _npcs[i];
                 if (npc.Root == null || npc.Record.IsDefeated) continue;
+                if (npc.IsPuppet)
+                {
+                    FollowPuppet(npc);
+                    continue;
+                }
                 if (npc.Walker == null && _navigation.Ready) GiveLegs(npc);
-                bool talks = TalksWithPlayer(npc);
+                bool talks = TalksWithPlayer(npc, out Vector3 partner);
                 if (talks)
                 {
                     npc.Stop();
-                    Face(npc, player);
+                    Face(npc, partner);
                     npc.NextDecisionAt = Mathf.Max(npc.NextDecisionAt, now + 0.5f);
                 }
                 else Act(npc, now);
@@ -132,7 +143,7 @@ namespace EchoCradle.Rpg
             }
             KeepBodiesApart();
             for (int i = 0; i < _npcs.Count; i++)
-                if (_npcs[i].Root != null && !_npcs[i].Record.IsDefeated) Walk(_npcs[i]);
+                if (_npcs[i].Root != null && !_npcs[i].IsPuppet && !_npcs[i].Record.IsDefeated) Walk(_npcs[i]);
             // Several wait for their answers at once; only one a frame looks around.
             if (due != null && _npcsDeciding < _npcTuning.DecisionsAtOnce) _ = DecideAsync(due);
         }
@@ -218,9 +229,24 @@ namespace EchoCradle.Rpg
             npc.Root.rotation = Quaternion.Euler(0f, npc.Yaw, 0f);
         }
 
-        /// <summary>In a talk with the player, who has not walked away from it.</summary>
-        private bool TalksWithPlayer(NpcAgent npc) => npc.Id == _activeNpcConversationId && InConversation &&
-            (_busy || (npc.Position - _playerObject.transform.position).sqrMagnitude < 36f);
+        /// <summary>In a talk with a player, who has not walked away from it.</summary>
+        private bool TalksWithPlayer(NpcAgent npc, out Vector3 partner)
+        {
+            partner = _playerObject.transform.position;
+            if (npc.Id == _activeNpcConversationId && InConversation && (_busy || (npc.Position - partner).sqrMagnitude < 36f)) return true;
+            NpcAgent other = PlayerTalkingWith(npc.Id);
+            if (other == null || (npc.Position - other.Position).sqrMagnitude >= 36f) return false;
+            partner = other.Position;
+            return true;
+        }
+
+        /// <summary>Another player in a talk with this NPC, or null.</summary>
+        private NpcAgent PlayerTalkingWith(string npcId)
+        {
+            for (int i = 0; i < _npcs.Count; i++)
+                if (_npcs[i].IsPlayer && _npcs[i].Root != null && _npcs[i].Action == NpcAction.Talk && _npcs[i].TargetId == npcId) return _npcs[i];
+            return null;
+        }
 
         // ---------------- What they do ----------------
 
@@ -243,7 +269,7 @@ namespace EchoCradle.Rpg
                     Face(npc, target);
                     break;
                 case NpcAction.Follow:
-                    bool company = npc.TargetId != _repo.PlayerId && now - npc.ActionSince > _npcTuning.LongestCompanySeconds;
+                    bool company = !_repo.IsPlayer(npc.TargetId) && now - npc.ActionSince > _npcTuning.LongestCompanySeconds;
                     if (company) npc.LeftAt[npc.TargetId] = now;
                     if (company || distance > 45f) Finish(npc, now);
                     else if (distance > _npcTuning.FollowDistance + 0.6f)
@@ -312,8 +338,7 @@ namespace EchoCradle.Rpg
             }
             npc.Action = option.Action;
             npc.TargetId = option.TargetId;
-            string you = option.TargetId == _repo.PlayerId ? "you" : NameOf(option.TargetId);
-            npc.Status = "";
+            npc.Status = option.Action == NpcAction.Talk ? "" : StatusOf(option.Action, option.TargetId);
             switch (option.Action)
             {
                 case NpcAction.Wander:
@@ -328,31 +353,27 @@ namespace EchoCradle.Rpg
                     }
                     break;
                 case NpcAction.Greet:
-                    npc.Status = "greets " + you;
                     npc.GreetedAt[option.TargetId] = now;
-                    if (NearPlayer(npc.Position)) AppendFeed($"[{npc.Record.Name}] greets {you}.");
-                    NoteAct(npc.Id, option.TargetId, "greet");
-                    break;
-                case NpcAction.Follow:
-                    npc.Status = "goes with " + you;
+                    TellAct(npc, WorldNotice.Greet);
                     break;
                 case NpcAction.MoveTo:
                     npc.ErrandUntil = now + _npcTuning.LongestErrandSeconds;
                     break;
                 case NpcAction.Flee:
-                    npc.Status = "runs away";
-                    if (!same) NoteAct(npc.Id, option.TargetId, "flee");
+                    if (!same) TellAct(npc, WorldNotice.Flee);
                     if (TryPositionOf(option.TargetId, out Vector3 danger)) RunFrom(npc, danger, now);
                     break;
                 case NpcAction.Attack:
-                    npc.Status = "attacks " + you;
                     npc.NextBlowAt = Mathf.Max(npc.NextBlowAt, now + 0.4f);
                     break;
                 case NpcAction.Talk:
-                    BeginTalk(npc, option.TargetId, you, now);
+                    BeginTalk(npc, option.TargetId, now);
                     break;
             }
         }
+
+        /// <summary>Everybody who is here sees it, on every PC.</summary>
+        private void TellAct(NpcAgent npc, string act) => _ = DoAsync(new PlayerCommand { Kind = CommandKind.NpcActs, Npc = npc.Id, Target = npc.TargetId, Text = act });
 
         private void RunFrom(NpcAgent npc, Vector3 danger, float now)
         {
@@ -377,54 +398,27 @@ namespace EchoCradle.Rpg
         private void StrikeBlow(NpcAgent npc, float now)
         {
             npc.NextBlowAt = now + _npcTuning.SecondsBetweenBlows * (0.85f + _npcRng.NextFloat() * 0.3f);
-            string targetId = npc.TargetId, player = _repo.PlayerId;
-            bool atPlayer = targetId == player;
-            if (atPlayer && now < _mercyUntil)
-            {
-                Finish(npc, now);
-                return;
-            }
-            SimulationResult blow = RpgSimulation.ResolveAttack(_repo, npc.Id, targetId, Witnesses(npc.Id, targetId));
-            if (!blow.Ok)
-            {
-                Finish(npc, now);
-                return;
-            }
-            bool hit = blow.Check.Band != CheckOutcomeBand.Miss;
-            npc.Motion?.Trigger(CharacterMotion.Attack);
-            if (NearPlayer(npc.Position))
-            {
-                AppendFeed(blow.Message);
-                PlaySfx(_sfxCombat);
-            }
-            if (atPlayer)
-            {
-                _narratorBanner = blow.Message;
-                if (hit) _playerSquash.Push(-0.8f);
-            }
-            bool down = _repo.Characters.TryGetValue(targetId, out CharacterRecord target) && target.IsDefeated || blow.PlayerKnockedOut;
-            NoteAct(npc.Id, targetId, down ? "down" : hit ? "hit" : "missed");
-            if (blow.PlayerKnockedOut) SpareThePlayer(now);
-            if (atPlayer || down || npc.Record.IsDefeated) _repo.SaveLife();
-            if (down) Finish(npc, now);
+            if (IsSpared(npc.TargetId, now)) Finish(npc, now);
+            else _ = StrikeBlowAsync(npc);
         }
+
+        /// <summary>What it looks and sounds like comes with the notice (<see cref="ShowNotice"/>).</summary>
+        private async Task StrikeBlowAsync(NpcAgent npc)
+        {
+            string targetId = npc.TargetId;
+            ActResult blow = await DoAsync(new PlayerCommand { Kind = CommandKind.NpcBlow, Npc = npc.Id, Target = targetId, Witnesses = Witnesses(npc.Id, targetId) });
+            if ((!blow.Ok || blow.Down) && npc.Root != null && npc.Action == NpcAction.Attack && npc.TargetId == targetId) Finish(npc, Time.time);
+        }
+
+        private bool IsSpared(string playerId, float now) => _mercy.TryGetValue(playerId, out float until) && now < until;
 
         /// <summary>After a knockout everybody lets go of the player for a while.</summary>
-        private void SpareThePlayer(float now)
+        private void Spare(string playerId, float now)
         {
-            _mercyUntil = now + _npcTuning.MercySeconds;
+            if (_npcTuning == null) return;
+            _mercy[playerId] = now + _npcTuning.MercySeconds;
             foreach (NpcAgent npc in _npcs)
-                if (npc.Action == NpcAction.Attack && npc.TargetId == _repo.PlayerId && npc.Root != null) Finish(npc, now);
-        }
-
-        /// <summary>The player struck somebody (see TriggerPrimaryInteraction).</summary>
-        private void PlayerStruck(string targetId, SimulationResult blow)
-        {
-            if (!blow.Ok || !NpcsAreActive || _npcWords == null) return;
-            _playerFights = (targetId, Time.time + 4f);
-            bool down = _repo.Characters.TryGetValue(targetId, out CharacterRecord target) && target.IsDefeated;
-            NoteAct(_repo.PlayerId, targetId, down ? "down" : blow.Check.Band != CheckOutcomeBand.Miss ? "hit" : "missed");
-            if (blow.PlayerKnockedOut) SpareThePlayer(Time.time);
+                if (!npc.IsPuppet && npc.Action == NpcAction.Attack && npc.TargetId == playerId && npc.Root != null) Finish(npc, now);
         }
 
         // ---------------- Talking ----------------
@@ -438,18 +432,18 @@ namespace EchoCradle.Rpg
             return _npcVoice;
         }
 
-        private bool PlayerMayBeAddressed => !_busy && !InConversation && !_textFieldFocused && _activeTab == HudTab.None;
+        private bool PlayerMayBeAddressed => !_busy && !InConversation && !PlayerDown && !_textFieldFocused && _activeTab == HudTab.None;
 
-        private void BeginTalk(NpcAgent npc, string targetId, string you, float now)
+        private void BeginTalk(NpcAgent npc, string targetId, float now)
         {
             npc.ErrandUntil = now + _npcTuning.LongestErrandSeconds;
             npc.TalkEndsAt = 0f;
-            npc.Status = "wants to talk to " + you;
-            if (targetId == _repo.PlayerId)
+            npc.Status = "wants to talk to " + (targetId == _repo.PlayerId ? "you" : NameOf(targetId));
+            if (_repo.IsPlayer(targetId))
             {
                 // Written while it walks: the player never waits for it.
                 LookAround(npc, out string memories, out string sees);
-                npc.Words = Voice()?.ApproachAsync(_repo, npc.Id, memories, sees, _appCts.Token);
+                using (_repo.ActAs(targetId)) npc.Words = Voice()?.ApproachAsync(_repo, npc.Id, memories, sees, _appCts.Token);
                 return;
             }
             NpcAgent other = _npcs.Find(n => n.Id == targetId);
@@ -487,10 +481,11 @@ namespace EchoCradle.Rpg
             }
             npc.Stop();
             Face(npc, target);
-            if (npc.TargetId == _repo.PlayerId)
+            if (_repo.IsPlayer(npc.TargetId))
             {
                 if (npc.Words == null || npc.Words.IsFaulted || npc.Words.IsCanceled) Finish(npc, now);
-                else if (npc.Words.IsCompleted && PlayerMayBeAddressed) SayToPlayer(npc, npc.Words.Result, now);
+                else if (npc.Words.IsCompleted && (npc.TargetId == _repo.PlayerId ? PlayerMayBeAddressed : _npcs.Find(n => n.Id == npc.TargetId)?.MayBeAddressed == true))
+                    SayToPlayer(npc, npc.Words.Result, now);
                 return;
             }
             if (npc.TalkEndsAt == 0f) // Just met.
@@ -506,62 +501,41 @@ namespace EchoCradle.Rpg
                     npc.Chat = ChatAsync(voice, npc, npc.TargetId);
                     npc.ErrandUntil = now + 40f;
                 }
-                else NoteAct(npc.Id, npc.TargetId, "talk");
+                else TellAct(npc, WorldNotice.Talk);
             }
             else if (now > npc.TalkEndsAt && (npc.Chat == null || npc.Chat.IsCompleted)) Finish(npc, now);
         }
 
         private void SayToPlayer(NpcAgent npc, string text, float now)
         {
-            string player = _repo.PlayerId;
+            string player = npc.TargetId;
             npc.TalkedAt[player] = now;
             Finish(npc, now);
-            if (text.Length == 0) return;
-            _activeNpcConversationId = npc.Id;
-            _lastInteractiveAt = Time.realtimeSinceStartup;
-            string name = npc.Record.Name;
-            _repo.AppendTurn(npc.Id, _repo.Say(false, text));
-            _repo.RecordEvent(GameplayAgentService.DialogueEvent, $"{name} came to {NameOf(player)} and said: \"{text}\"", npc.Id, player,
-                explicitWitnesses: Witnesses(npc.Id, player));
-            AppendFeed($"[{name}] {text}");
-            _narratorBanner = $"{name}: {text}";
-            if (_voiceEnabled) _ = SpeakTextAsync(text);
-            NoteAct(npc.Id, player, "said", text);
-            _repo.SaveLife();
-            Debug.Log($"NPC_SPEAKS id={npc.Id} text=\"{text}\"");
+            if (text.Length > 0) _ = DoAsync(new PlayerCommand { Kind = CommandKind.NpcSays, Npc = npc.Id, Target = player, Text = text, Witnesses = Witnesses(npc.Id, player) });
         }
 
-        /// <summary>The player and an NPC said something to each other (see TalkToNpcInternalAsync).</summary>
-        private void PlayerTalked(string npcId, string said, string answer)
+        /// <summary>An NPC and a player who just talked do not begin again at once.</summary>
+        private void RememberTalk(WorldNotice n)
         {
-            if (!NpcsAreActive || _npcWords == null) return;
-            string player = _repo.PlayerId;
-            NpcAgent npc = _npcs.Find(n => n.Id == npcId);
-            if (npc != null) npc.TalkedAt[player] = Time.time;
-            NoteAct(player, npcId, "said", said);
-            NoteAct(npcId, player, "said", answer);
+            if (n.Act != WorldNotice.Said) return;
+            NpcAgent npc = _npcs.Find(a => !a.IsPlayer && (a.Id == n.Actor || a.Id == n.Target));
+            string other = npc == null ? "" : npc.Id == n.Actor ? n.Target : n.Actor;
+            if (_repo.IsPlayer(other)) npc.TalkedAt[other] = Time.time;
         }
 
         private async Task<List<string>> ChatAsync(NpcVoice voice, NpcAgent npc, string otherId)
         {
             WorldRepository repo = _repo;
-            string name = npc.Record.Name, other = NameOf(otherId);
             _npcTalksWritten++;
             try
             {
                 List<string> lines = await voice.ChatAsync(repo, npc.Id, otherId, npc.Memory.Tell(Time.time, _npcWords), _appCts.Token);
                 // Somebody may have been attacked, or the player left, while the words were written.
                 if (_repo != repo || npc.Root == null || npc.Action != NpcAction.Talk || npc.TargetId != otherId || lines.Count == 0) return lines;
-                List<string> witnesses = Witnesses(npc.Id, otherId);
-                var said = lines.Select((line, i) => $"[{(i % 2 == 0 ? name : other)}] {line}").ToList();
-                repo.RecordEvent(GameplayAgentService.DialogueEvent, $"{name} talked with {other}: \"{lines[0]}\" \"{(lines.Count > 1 ? lines[1] : "")}\"",
-                    npc.Id, otherId, witnesses.Contains(repo.PlayerId), witnesses, string.Join(" ", said));
-                if (NearPlayer(npc.Position)) foreach (string line in said) AppendFeed(line);
-                for (int i = 0; i < lines.Count && i < 2; i++)
-                    NoteAct(i == 0 ? npc.Id : otherId, i == 0 ? otherId : npc.Id, "said", lines[i]);
                 npc.TalkEndsAt = Time.time + 3f * lines.Count;
                 npc.ErrandUntil = npc.TalkEndsAt + 1f;
-                Debug.Log($"NPC_CHAT {string.Join(" ", said)}");
+                Debug.Log($"NPC_CHAT {NameOf(npc.Id)} with {NameOf(otherId)}: {string.Join(" / ", lines)}");
+                _ = DoAsync(new PlayerCommand { Kind = CommandKind.NpcChat, Npc = npc.Id, Target = otherId, Lines = lines, Witnesses = Witnesses(npc.Id, otherId) });
                 return lines;
             }
             catch (OperationCanceledException) { return new List<string>(); }
@@ -607,7 +581,8 @@ namespace EchoCradle.Rpg
             var witnesses = new List<string> { actorId, targetId };
             if (!TryPositionOf(actorId, out Vector3 at)) return witnesses;
             foreach (NpcAgent npc in _npcs)
-                if (npc.Root != null && npc.Id != actorId && npc.Id != targetId && Perceives(npc, at, out _)) witnesses.Add(npc.Id);
+                if (npc.Root != null && npc.Id != actorId && npc.Id != targetId &&
+                    (npc.IsPlayer ? (npc.Position - at).sqrMagnitude < EarshotOfPlayer * EarshotOfPlayer : Perceives(npc, at, out _))) witnesses.Add(npc.Id);
             string player = _repo.PlayerId;
             if (actorId != player && targetId != player && NearPlayer(at)) witnesses.Add(player);
             return witnesses;
@@ -624,6 +599,7 @@ namespace EchoCradle.Rpg
             List<string> witnesses = Witnesses(actorId, targetId);
             foreach (NpcAgent npc in _npcs)
             {
+                if (npc.IsPlayer) continue;
                 bool takesPart = npc.Id == actorId || npc.Id == targetId;
                 if (!takesPart && !witnesses.Contains(npc.Id)) continue;
                 npc.Memory.Add(takesPart ? text : forOthers, now, act == "said" && takesPart ? _npcTuning.RememberTalkSeconds : _npcTuning.RememberSeconds);
@@ -655,13 +631,20 @@ namespace EchoCradle.Rpg
         private string DoingOf(NpcAgent npc) => _npcWords.Get("doing." + (npc.Action == NpcAction.MoveTo ? "move_to" : npc.Action.ToString().ToLowerInvariant()),
             target: NameOf(npc.TargetId));
 
-        private string DoingOfPlayer(Vector3 observer)
+        private string DoingOfMe(Vector3 observer)
         {
-            if (Time.time < _playerFights.until) return _npcWords.Get("doing.attack", target: NameOf(_playerFights.target));
-            if (InConversation && _activeNpcConversationId.Length > 0) return _npcWords.Get("doing.talk", target: NameOf(_activeNpcConversationId));
-            Vector3 velocity = Flat(_playerVelocity);
+            bool fights = Time.time < _playerFights.until, talks = InConversation && _activeNpcConversationId.Length > 0;
+            return DoingOfPlayer(fights ? NpcAction.Attack : talks ? NpcAction.Talk : NpcAction.Idle, fights ? _playerFights.target : _activeNpcConversationId,
+                _playerObject.transform.position, _playerVelocity, observer);
+        }
+
+        private string DoingOfPlayer(NpcAction action, string targetId, Vector3 at, Vector3 velocity, Vector3 observer)
+        {
+            if (action == NpcAction.Attack) return _npcWords.Get("doing.attack", target: NameOf(targetId));
+            if (action == NpcAction.Talk) return _npcWords.Get("doing.talk", target: NameOf(targetId));
+            velocity = Flat(velocity);
             if (velocity.magnitude < 0.5f) return _npcWords.Get("doing.idle");
-            float towards = Vector3.Dot(velocity.normalized, Flat(observer - _playerObject.transform.position).normalized);
+            float towards = Vector3.Dot(velocity.normalized, Flat(observer - at).normalized);
             return _npcWords.Get(towards > 0.6f ? "doing.comes_closer" : towards < -0.6f ? "doing.goes_away" : velocity.magnitude > 4.5f ? "doing.run" : "doing.walk");
         }
 
@@ -671,11 +654,11 @@ namespace EchoCradle.Rpg
             string player = _repo.PlayerId;
             bool selfIsMonster = npc.Record.Kind == EntityKind.Monster;
             var beings = new List<NpcBeing>();
-            void Look(CharacterRecord somebody, Vector3 at, string doing, bool isPlayer)
+            void Look(CharacterRecord somebody, Vector3 at, string doing, bool isPlayer, bool mayBeAddressed = false)
             {
                 if (!Perceives(npc, at, out bool onlyHeard)) return;
                 npc.Record.Relationships.TryGetValue(somebody.Id, out RelationshipState feeling);
-                bool known = !isPlayer || feeling != null || _repo.Conversations.ContainsKey(_repo.TalkId(npc.Id));
+                bool known = !isPlayer || feeling != null || _repo.Conversations.ContainsKey(_repo.TalkId(npc.Id, somebody.Id));
                 bool monster = somebody.Kind == EntityKind.Monster;
                 Vector3 way = Flat(at - npc.Position);
                 beings.Add(new NpcBeing
@@ -687,20 +670,27 @@ namespace EchoCradle.Rpg
                     MayGreet = !NpcAgent.Recently(npc.GreetedAt, somebody.Id, now, _npcTuning.GreetAgainSeconds) &&
                                !NpcAgent.Recently(npc.TalkedAt, somebody.Id, now, _npcTuning.GreetAgainSeconds),
                     MayTalk = !NpcAgent.Recently(npc.TalkedAt, somebody.Id, now, _npcTuning.TalkAgainSeconds) &&
-                              (isPlayer ? PlayerMayBeAddressed && Voice() != null : !monster && !selfIsMonster),
+                              (isPlayer ? mayBeAddressed && Voice() != null : !monster && !selfIsMonster),
                     MayFollow = isPlayer || !NpcAgent.Recently(npc.LeftAt, somebody.Id, now, _npcTuning.VisitAgainSeconds) &&
                                 !GoesWith(somebody.Id, npc.Id), // Not in circles.
-                    MayAttack = !isPlayer || now >= _mercyUntil
+                    MayAttack = !IsSpared(somebody.Id, now)
                 });
             }
 
             lock (_repo.SyncRoot)
             {
-                if (_repo.Player != null) Look(_repo.Player, _playerObject.transform.position, DoingOfPlayer(npc.Position), true);
+                if (_repo.Player != null) Look(_repo.Player, _playerObject.transform.position, DoingOfMe(npc.Position), true, PlayerMayBeAddressed);
                 foreach (NpcAgent other in _npcs)
-                    if (other != npc && other.Root != null && !other.Record.IsDefeated)
-                        Look(other.Record, other.Position, other.Id == _activeNpcConversationId && InConversation
-                            ? _npcWords.Get("doing.talk", target: NameOf(player)) : DoingOf(other), false);
+                {
+                    if (other == npc || other.Root == null || other.Record.IsDefeated) continue;
+                    if (other.IsPlayer)
+                    {
+                        Look(other.Record, other.Position, DoingOfPlayer(other.Action, other.TargetId, other.Position, other.Velocity, npc.Position), true, other.MayBeAddressed);
+                        continue;
+                    }
+                    string talksWith = other.Id == _activeNpcConversationId && InConversation ? player : PlayerTalkingWith(other.Id)?.Id;
+                    Look(other.Record, other.Position, talksWith != null ? _npcWords.Get("doing.talk", target: NameOf(talksWith)) : DoingOf(other), false);
+                }
                 var things = _spawnedViews.Values.Where(v => v != null && (v.Kind == WorldObjectKind.Prop || v.Kind == WorldObjectKind.Item) &&
                         !_repo.Characters.ContainsKey(v.EntityId))
                     .Select(v => (v.EntityId, v.DisplayLabel, distance: (Flat(v.transform.position) - Flat(npc.Position)).magnitude, at: v.transform.position))
@@ -740,7 +730,7 @@ namespace EchoCradle.Rpg
                     Debug.LogWarning("NPCs go on with what they do; the decision model gave no answer: " + error.Code);
                     return;
                 }
-                if (_repo != repo || _phase != GamePhase.Exploring || npc.Root == null || npc.Record.IsDefeated || TalksWithPlayer(npc) ||
+                if (_repo != repo || _phase != GamePhase.Exploring || npc.Root == null || npc.IsPuppet || npc.Record.IsDefeated || TalksWithPlayer(npc, out _) ||
                     npc.Action == NpcAction.Talk && npc.DoesAnErrand(Time.time)) return; // Somebody began to talk to it meanwhile.
                 npc.StruckBy = "";
                 NpcOption choice = NpcChoice.Pick(situation.Options, chances, _npcRng.NextFloat(), _npcTuning.MinShare);

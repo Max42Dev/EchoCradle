@@ -38,7 +38,8 @@ namespace EchoCradle.Rpg
         Inventory,
         Journal,
         GodMode,
-        Map
+        Map,
+        Friends
     }
 
     /// <summary>
@@ -82,9 +83,6 @@ namespace EchoCradle.Rpg
         private HudTab _activeTab = HudTab.None;
         private WorldRepository _repo;
         private WorldGenerationCoordinator _worldArchitect;
-        private GameplayAgentService _agentService;
-        private GodModeAgentService _godService;
-        private SummaryKeeper _summaries;
         private GameClock _clock;
         private List<SaveSlotSummary> _saveSlots = new List<SaveSlotSummary>();
         private readonly Dictionary<string, int> _selectedSaveHistoryIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -209,7 +207,8 @@ namespace EchoCradle.Rpg
         /// <summary>The player is talking to someone or waits for an interactive reply.</summary>
         public bool InConversation =>
             _interactiveCalls > 0 ||
-            !string.IsNullOrEmpty(_activeNpcConversationId) && Time.realtimeSinceStartup - _lastInteractiveAt < ConversationIdleSeconds;
+            !string.IsNullOrEmpty(_activeNpcConversationId) && Time.realtimeSinceStartup - _lastInteractiveAt < ConversationIdleSeconds &&
+            !(_repo != null && _repo.IsPlayer(_activeNpcConversationId)); // Talking to a friend needs no model.
 
         private void Awake()
         {
@@ -233,6 +232,11 @@ namespace EchoCradle.Rpg
             {
                 _automated = true;
                 gameObject.AddComponent<SceneAssetSmokeDriver>();
+            }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--multiplayer-smoke") >= 0)
+            {
+                _automated = true;
+                gameObject.AddComponent<MultiplayerSmokeDriver>();
             }
 
             NpcsAreActive = !_automated; // The NPC play-test switches them on itself.
@@ -421,14 +425,12 @@ namespace EchoCradle.Rpg
         private void RebuildAgentServices(OrchestratorClient client)
         {
             _worldArchitect = new WorldGenerationCoordinator(client);
-            var model = new OrchestratorAgentModel(client);
-            _agentService = new GameplayAgentService(model);
-            _godService = new GodModeAgentService(model);
-            _summaries = new SummaryKeeper(new TextShortener(PromptLibrary.Game, client));
+            _agents = new PlayerAgents(client);
         }
 
         private void Update()
         {
+            PumpMultiplayer();
             if (_microphone != null)
             {
                 try { _microphone.Poll(); }
@@ -443,7 +445,7 @@ namespace EchoCradle.Rpg
 
             UpdateCursorCapture();
             if (_phase != GamePhase.Exploring || _repo == null) return;
-            _clock.Tick(_repo, Time.deltaTime);
+            if (_friend == null) _clock.Tick(_repo, Time.deltaTime); // The host tells a friend the time.
             UpdatePlacesStatus();
             UpdateSky();
             UpdateMap();
@@ -455,6 +457,7 @@ namespace EchoCradle.Rpg
 
             HandleExplorationMovementAndHotkeys();
             UpdatePlayerDown();
+            UpdateMotion();
             UpdateNpcs();
             if (_repo != null && Time.time >= _saveLifeAt)
             {
@@ -573,10 +576,11 @@ namespace EchoCradle.Rpg
             if (Input.GetKeyDown(KeyCode.F4) || Input.GetKeyDown(KeyCode.BackQuote)) ToggleTab(HudTab.GodMode);
             if (Input.GetKeyDown(KeyCode.F5) && _repo != null)
             {
-                _repo.SaveToDisk(restorePoint: true);
-                AppendFeed("[Save] World saved to " + _repo.SaveFolder);
+                SaveNow();
                 PlaySfx(_sfxSuccess);
             }
+
+            if (Input.GetKeyDown(KeyCode.F6)) ToggleTab(HudTab.Friends);
 
             bool typing = _textFieldFocused;
 
@@ -750,7 +754,7 @@ namespace EchoCradle.Rpg
                     if (!hit.collider.isTrigger) blocked = Mathf.Min(blocked, hit.distance);
                     continue;
                 }
-                if (candidate.Kind == WorldObjectKind.Player || hit.distance >= nearest) continue;
+                if (candidate.EntityId == _repo.PlayerId || hit.distance >= nearest) continue;
                 nearest = hit.distance;
                 view = candidate;
             }
@@ -779,7 +783,7 @@ namespace EchoCradle.Rpg
             float bestSq = maxDistance * maxDistance;
             foreach (WorldObjectView v in _spawnedViews.Values)
             {
-                if (v == null || v.Kind == WorldObjectKind.Player) continue;
+                if (v == null || v.EntityId == _repo.PlayerId) continue;
                 float sq = (v.transform.position - p).sqrMagnitude;
                 if (sq < bestSq)
                 {
@@ -975,7 +979,7 @@ namespace EchoCradle.Rpg
             return true;
         }
 
-        private void ReturnToMainMenu(string message)
+        public void ReturnToMainMenu(string message = "")
         {
             _activeNpcConversationId = "";
             if (_repo != null)
@@ -983,6 +987,7 @@ namespace EchoCradle.Rpg
                 try { _repo.SaveToDisk(restorePoint: true); }
                 catch (Exception error) { Debug.LogWarning("Save before menu failed: " + error.Message); }
             }
+            LeaveMultiplayer();
             if (_worldRoot != null) Destroy(_worldRoot);
             _worldRoot = null;
             ClosePlaces();
@@ -1033,8 +1038,8 @@ namespace EchoCradle.Rpg
             try
             {
                 _sceneAssets.BindWorld(repo);
-                await ArtDirector.EnsureAsync(_owner?.Client, repo.Campaign, _appCts.Token); // Every picture needs it.
-                _ = EnsureMenuSkinAsync(repo);
+                if (!repo.IsCopy) await ArtDirector.EnsureAsync(_owner?.Client, repo.Campaign, _appCts.Token); // Every picture needs it.
+                if (!repo.IsCopy) _ = EnsureMenuSkinAsync(repo);
                 _prepTitle = title ?? "";
                 while (true)
                 {
@@ -1120,7 +1125,7 @@ namespace EchoCradle.Rpg
         {
             OrchestratorClient client = _owner?.Client;
             int generations = _sceneAssets.GenerationsStarted;
-            if (client == null || _repo == null || !_companionReady || generations == _generationsAtWake) return;
+            if (client == null || _repo == null || _repo.IsCopy || !_companionReady || generations == _generationsAtWake) return;
             // The first loading screen always waits: the startup load may still run.
             _prepWaking = true;
             _prepWakeStartedAt = Time.realtimeSinceStartupAsDouble;
@@ -1240,7 +1245,8 @@ namespace EchoCradle.Rpg
 
             if (_phase != GamePhase.Exploring || _repo == null) return;
 
-            if (!string.IsNullOrEmpty(_activeNpcConversationId))
+            if (_repo.IsPlayer(_activeNpcConversationId)) await SayToFriendAsync(_activeNpcConversationId, text);
+            else if (!string.IsNullOrEmpty(_activeNpcConversationId))
             {
                 await TalkToNpcInternalAsync(_activeNpcConversationId, text);
             }
@@ -1266,23 +1272,25 @@ namespace EchoCradle.Rpg
             BeginInteractive();
             try
             {
-                if (_godService == null) RebuildAgentServices(_owner?.Client);
-                (string reply, List<string> mutations) = await _godService.ExecuteGodCommandAsync(_repo, cmd, null, _appCts.Token);
-                foreach (string m in mutations) AppendFeed(m);
-                if (!string.IsNullOrEmpty(reply) && !mutations.Contains(reply))
-                    AppendFeed("[GOD Architect] " + reply);
-                _narratorBanner = reply;
-                await ArtDirector.EnsureAsync(_owner?.Client, _repo.Campaign, _appCts.Token); // The command may have changed the world.
-                _ = EnsureMenuSkinAsync(_repo);
+                WorldRepository repo = _repo;
+                ActResult result = await DoAsync(new PlayerCommand { Kind = CommandKind.God, Text = cmd });
+                if (_repo != repo) return;
+                if (!result.Ok)
+                {
+                    TellNoAnswer(result.Message);
+                    if (_godInput.Length == 0) _godInput = cmd;
+                    return;
+                }
+                foreach (string m in result.Effects) AppendFeed(m);
+                if (!string.IsNullOrEmpty(result.Message) && !result.Effects.Contains(result.Message))
+                    AppendFeed("[GOD Architect] " + result.Message);
+                _narratorBanner = result.Message;
+                MovePlayerTo(result.MovedToPlace, result.MovedTo);
+                if (!repo.IsCopy) _ = EnsureMenuSkinAsync(repo);
                 RequestSceneRefresh();
                 PlaySfx(_sfxSuccess);
             }
             catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
-            catch (Exception error)
-            {
-                TellNoAnswer(error);
-                if (_godInput.Length == 0) _godInput = cmd;
-            }
             finally
             {
                 EndInteractive();
@@ -1338,7 +1346,8 @@ namespace EchoCradle.Rpg
             {
                 if (playerMessage != null) _interviewHistory.RemoveAt(_interviewHistory.Count - 1); // It is said again.
                 else _openingFailed = true;
-                TellNoAnswer(error, playerMessage);
+                Debug.LogWarning("NO_ANSWER " + error);
+                TellNoAnswer(NoAnswerException.Because(error).Message, playerMessage);
             }
             finally
             {
@@ -1355,10 +1364,8 @@ namespace EchoCradle.Rpg
         }
 
         /// <summary>The model gave no answer: says so, and puts the words back so that they can be sent again.</summary>
-        private void TellNoAnswer(Exception error, string typed = null)
+        private void TellNoAnswer(string message, string typed = null)
         {
-            string message = NoAnswerException.Because(error).Message;
-            Debug.LogWarning("NO_ANSWER " + message + " " + error);
             AppendFeed("[No answer] " + message);
             _narratorBanner = message;
             if (!string.IsNullOrEmpty(typed) && _chatInput.Length == 0) _chatInput = typed;
@@ -1366,29 +1373,19 @@ namespace EchoCradle.Rpg
 
         public void TriggerPrimaryInteraction(WorldObjectView target)
         {
-            if (target == null || IsBusy || _repo == null || _phase != GamePhase.Exploring) return;
+            if (target == null || IsBusy || WaitsForHost || _repo == null || _phase != GamePhase.Exploring) return;
             switch (target.Kind)
             {
+                case WorldObjectKind.Player:
+                    _activeNpcConversationId = target.EntityId;
+                    _focusChatRequested = true;
+                    break;
                 case WorldObjectKind.Item:
-                {
-                    SimulationResult res = RpgSimulation.PickupItem(_repo, _repo.PlayerId, target.EntityId);
-                    AppendFeed(res.Message);
-                    _narratorBanner = res.Message;
-                    PlaySfx(res.Ok ? _sfxSuccess : _sfxInteract);
-                    _repo.SaveToDisk();
-                    _ = TriggerDirectorCheckAsync();
+                    _ = PickUpAsync(target.EntityId);
                     break;
-                }
                 case WorldObjectKind.Prop:
-                {
-                    SimulationResult res = RpgSimulation.PerformPropTask(_repo, _repo.PlayerId, target.EntityId);
-                    AppendFeed(res.Message);
-                    _narratorBanner = res.Message;
-                    PlaySfx(res.Check?.Band == CheckOutcomeBand.Miss ? _sfxCombat : _sfxSuccess);
-                    _repo.SaveToDisk();
-                    _ = TriggerDirectorCheckAsync();
+                    _ = UsePropAsync(target.EntityId);
                     break;
-                }
                 case WorldObjectKind.Npc:
                 {
                     _activeNpcConversationId = target.EntityId;
@@ -1397,18 +1394,29 @@ namespace EchoCradle.Rpg
                     break;
                 }
                 case WorldObjectKind.Monster:
-                {
-                    SimulationResult res = RpgSimulation.ResolveAttack(_repo, _repo.PlayerId, target.EntityId);
-                    if (res.Ok) Strike(target.EntityId, res.Check != null && res.Check.Band != CheckOutcomeBand.Miss);
-                    PlayerStruck(target.EntityId, res);
-                    AppendFeed(res.Message);
-                    _narratorBanner = res.Message;
-                    PlaySfx(_sfxCombat);
-                    _repo.SaveToDisk();
-                    _ = TriggerDirectorCheckAsync();
+                    _ = AttackAsync(target.EntityId);
                     break;
-                }
             }
+        }
+
+        private async Task PickUpAsync(string itemId)
+        {
+            ActResult result = await DoAndTellAsync(new PlayerCommand { Kind = CommandKind.PickUp, Target = itemId });
+            PlaySfx(result.Ok ? _sfxSuccess : _sfxInteract);
+        }
+
+        private async Task UsePropAsync(string propId)
+        {
+            ActResult result = await DoAndTellAsync(new PlayerCommand { Kind = CommandKind.UseProp, Target = propId });
+            PlaySfx(result.Missed ? _sfxCombat : _sfxSuccess);
+        }
+
+        private async Task AttackAsync(string targetId)
+        {
+            _playerFights = (targetId, Time.time + 4f);
+            ActResult result = await DoAndTellAsync(new PlayerCommand { Kind = CommandKind.Attack, Target = targetId });
+            if (result.Ok) Strike(targetId, !result.Missed);
+            PlaySfx(_sfxCombat);
         }
 
         private async Task TalkToNpcInternalAsync(string npcId, string message, bool isGreeting = false)
@@ -1420,21 +1428,25 @@ namespace EchoCradle.Rpg
             var replyClock = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                (string reply, List<string> effects) = await _agentService.ConverseWithNpcAsync(_repo, npcId, message, null, _appCts.Token);
+                WorldRepository repo = _repo;
+                ActResult result = await DoAsync(new PlayerCommand { Kind = CommandKind.Talk, Target = npcId, Text = message });
+                if (_repo != repo) return;
+                if (!result.Ok)
+                {
+                    TellNoAnswer(result.Message, isGreeting ? null : message);
+                    return;
+                }
+                string reply = result.Message;
                 LastNpcReplySeconds = replyClock.Elapsed.TotalSeconds;
-                PlayerTalked(npcId, message, reply);
                 Debug.Log("NPC_REPLY seconds=" + LastNpcReplySeconds.ToString("F1") + " background=\"" + PlacesWork + "\"");
                 CharacterRecord npc = _repo.Characters.TryGetValue(npcId, out CharacterRecord c) ? c : null;
                 string speaker = npc != null ? npc.Name : npcId;
-                foreach (string ef in effects) AppendFeed("  -> " + ef);
+                foreach (string ef in result.Effects) AppendFeed("  -> " + ef);
                 AppendFeed($"[{speaker}] {reply}");
                 _narratorBanner = $"{speaker}: {reply}";
                 if (_voiceEnabled) _ = SpeakTextAsync(reply);
-                await TriggerDirectorCheckAsync();
-                _ = UpdateSummariesAsync(npcId);
             }
             catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
-            catch (Exception error) { TellNoAnswer(error, isGreeting ? null : message); }
             finally
             {
                 EndInteractive();
@@ -1461,17 +1473,22 @@ namespace EchoCradle.Rpg
             BeginInteractive();
             try
             {
-                (string narration, List<string> effects) = await _agentService.ResolveFreeformPlayerIntentAsync(_repo, intent, null, _appCts.Token);
-                foreach (string ef in effects) AppendFeed("  -> " + ef);
+                WorldRepository repo = _repo;
+                ActResult result = await DoAsync(new PlayerCommand { Kind = CommandKind.Act, Text = intent });
+                if (_repo != repo) return;
+                if (!result.Ok)
+                {
+                    TellNoAnswer(result.Message, intent);
+                    return;
+                }
+                string narration = result.Message;
+                foreach (string ef in result.Effects) AppendFeed("  -> " + ef);
                 AppendFeed($"[{_repo.Campaign.CompanionName}] {narration}");
                 _narratorBanner = narration;
                 PlaySfx(_sfxInteract);
                 if (_voiceEnabled) _ = SpeakTextAsync(narration);
-                await TriggerDirectorCheckAsync();
-                _ = UpdateSummariesAsync(ConversationRecord.NarratorId);
             }
             catch (OperationCanceledException) when (_appCts.IsCancellationRequested) { }
-            catch (Exception error) { TellNoAnswer(error, intent); }
             finally
             {
                 EndInteractive();
@@ -1480,30 +1497,10 @@ namespace EchoCradle.Rpg
             }
         }
 
-        /// <summary>Refreshes the short versions prompts use, in the background; the next save stores them.</summary>
-        private async Task UpdateSummariesAsync(string partnerId)
+        private void SaveNow()
         {
-            try { await _summaries.UpdateAsync(_repo, partnerId, _appCts.Token); }
-            catch (OperationCanceledException) { }
-            catch (Exception error) { Debug.LogWarning("Summaries not updated: " + error.Message); }
-        }
-
-        private async Task TriggerDirectorCheckAsync()
-        {
-            if (_agentService == null || _repo == null) return;
-            string beat;
-            try { beat = await _agentService.RunDirectorBeatIfDueAsync(_repo, _appCts.Token); }
-            catch (OperationCanceledException) { return; }
-            catch (NoAnswerException error)
-            {
-                Debug.LogWarning("No turn of the world: " + error.Message); // Nobody waits for it; it comes the next time.
-                return;
-            }
-            if (!string.IsNullOrEmpty(beat))
-            {
-                AppendFeed($"[World Consequence] {beat}");
-                _narratorBanner = beat;
-            }
+            _repo.SaveToDisk(restorePoint: true);
+            AppendFeed(_repo.IsCopy ? "[Save] The world is saved on the host's PC." : "[Save] World saved to " + _repo.SaveFolder);
         }
 
         /// <summary>The current place was (re)built.</summary>
@@ -1692,8 +1689,7 @@ namespace EchoCradle.Rpg
                 // Preserve live player position if staying in same region
                 if (string.Equals(_renderedRegionId, reg.Id, StringComparison.OrdinalIgnoreCase) && _playerObject != null && _repo.Player != null)
                 {
-                    Vector3 p = _playerObject.transform.position;
-                    _repo.Player.Position = new Vec3Data(p.x, 0f, p.z);
+                    StorePlayerPosition(_playerObject.transform.position); // The same object: a new one means that the rules moved the player.
                 }
             }
 
@@ -1707,6 +1703,7 @@ namespace EchoCradle.Rpg
                 int pending = 0;
 
                 PlaceGround ground = _repo.GroundOf(reg);
+                string me = _repo.PlayerId;
 
                 GameObject Spawn(string id, WorldObjectKind kind, string label, string subtitle, Vec3Data position,
                     Vector3 footprint, Quaternion rotation, bool solid, AppearanceKind? fitAs = null)
@@ -1715,7 +1712,7 @@ namespace EchoCradle.Rpg
                         OnGround(ground, position), new Bounds(Vector3.up * 0.5f, Vector3.one), solid);
                     if (!_sceneAssets.TrySpawn(plan, id, go.transform, footprint, rotation, fitAs, out Bounds fitted))
                     {
-                        if (allowPending && kind != WorldObjectKind.Player)
+                        if (allowPending && id != me)
                         {
                             pending++;
                             Destroy(go);
@@ -1732,8 +1729,8 @@ namespace EchoCradle.Rpg
                 ForEachEntity(reg, (id, kind, label, subtitle, position, footprint, rotation, solid, fitAs) =>
                 {
                     GameObject go = Spawn(id, kind, label, subtitle, position, footprint, rotation, solid, fitAs);
-                    if (kind == WorldObjectKind.Player) player = go;
-                    else if (go != null && (kind == WorldObjectKind.Npc || kind == WorldObjectKind.Monster))
+                    if (id == me) player = go;
+                    else if (go != null && (kind == WorldObjectKind.Npc || kind == WorldObjectKind.Monster || kind == WorldObjectKind.Player))
                         go.transform.rotation = Quaternion.Euler(0f, _repo.Characters[id].FacingYaw, 0f);
                 });
 
@@ -1790,7 +1787,7 @@ namespace EchoCradle.Rpg
 
             foreach (CharacterRecord ch in _repo.Characters.Values)
             {
-                if (!string.Equals(ch.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.Equals(ch.RegionId, reg.Id, StringComparison.OrdinalIgnoreCase) || _repo.IsAway(ch)) continue;
                 if (ch.Kind == EntityKind.Player) // Walks away from the camera, so its front faces +Z.
                     visit(ch.Id, WorldObjectKind.Player, ch.Name, ch.Role, ch.Position, Footprint(ch.Scale), Quaternion.identity, false, null);
                 else if (ch.IsDefeated)
@@ -1858,7 +1855,7 @@ namespace EchoCradle.Rpg
                 float gx = Screen.width * 0.2f, gy = Screen.height * 0.38f, gw = Screen.width * 0.6f;
                 float messageH = TextHeight(_busyMessage, _bannerStyle, gw - 40f, 50f);
                 GUI.Box(new Rect(gx, gy, gw, messageH + 90f), "");
-                GUI.Label(new Rect(gx, gy + 14f, gw, 44f), "Forging Playable World…", _headerStyle);
+                GUI.Label(new Rect(gx, gy + 14f, gw, 44f), _friend != null || _line != null ? "Joining the Game…" : "Forging Playable World…", _headerStyle);
                 GUI.Label(new Rect(gx + 20f, gy + 70f, gw - 40f, messageH), _busyMessage, _bannerStyle);
                 return;
             }
@@ -1910,7 +1907,7 @@ namespace EchoCradle.Rpg
                 GUI.Label(new Rect(Screen.width * 0.5f - 12f, Screen.height * 0.5f - 12f, 24f, 24f), "+", _crosshairStyle);
 
             string focused = GUI.GetNameOfFocusedControl();
-            _textFieldFocused = focused == "ChatBox" || focused == "GodBox";
+            _textFieldFocused = focused == "ChatBox" || focused == "GodBox" || focused == "PortBox";
         }
 
         private void DrawMainMenuGui()
@@ -1928,7 +1925,7 @@ namespace EchoCradle.Rpg
                 _openSaveDropdownSlotId = "";
                 StartNewWorldInterview();
             }
-            y += 58f;
+            y = DrawJoinMenu(x + 40f, y + 54f, w - 80f);
 
             _voiceEnabled = GUI.Toggle(new Rect(x + 40f, y, 250f, 26f), _voiceEnabled, " Enable Local TTS / STT Voice");
             bool isFullScreen = Screen.fullScreen;
@@ -2265,12 +2262,13 @@ namespace EchoCradle.Rpg
 
             // Top bar
             string topInfo = $"{reg?.Name} [{_repo.Campaign.WorldTheme}]  |  {WorldRepository.FormatWorldTime(_repo.Campaign.WorldMinutes)}  |  {player?.Name} Lv.{player?.Progression.Level} (XP {player?.Progression.Xp} | LP {player?.Progression.LearningPoints} | AP {player?.Progression.AttributePoints})";
-            float topInfoH = TextHeight(topInfo, _feedStyle, Screen.width - 540f, 38f);
+            float topInfoH = TextHeight(topInfo, _feedStyle, Screen.width - 644f, 38f);
             DrawBox(new Rect(8f, 8f, Screen.width - 16f, topInfoH + 6f));
-            GUI.Label(new Rect(18f, 11f, Screen.width - 540f, topInfoH), topInfo, _feedStyle);
+            GUI.Label(new Rect(18f, 11f, Screen.width - 644f, topInfoH), topInfo, _feedStyle);
             float top = topInfoH + 20f;
 
             float bx = Screen.width - 515f;
+            if (DrawButton(new Rect(bx - 104f, 13f, 100f, 34f), "Friends (F6)")) ToggleTab(HudTab.Friends);
             if (DrawButton(new Rect(bx, 13f, 88f, 34f), "Sheet (F1)")) ToggleTab(HudTab.CharacterSheet);
             if (DrawButton(new Rect(bx + 92f, 13f, 88f, 34f), "Items (F2)")) ToggleTab(HudTab.Inventory);
             if (DrawButton(new Rect(bx + 184f, 13f, 92f, 34f), "Journal (F3)")) ToggleTab(HudTab.Journal);
@@ -2279,10 +2277,7 @@ namespace EchoCradle.Rpg
             if (DrawButton(new Rect(bx + 280f, 13f, 116f, 34f), "GOD MODE (F4)")) ToggleTab(HudTab.GodMode);
             GUI.backgroundColor = prevBg;
             if (DrawButton(new Rect(bx + 400f, 13f, 54f, 34f), "Save"))
-            {
-                _repo.SaveToDisk(restorePoint: true);
-                AppendFeed("[Save] Saved to disk.");
-            }
+                SaveNow();
             bool guiWasEnabled = GUI.enabled;
             GUI.enabled = guiWasEnabled && !IsBusy;
             bool menu = DrawButton(new Rect(bx + 458f, 13f, 50f, 34f), "Menu");
@@ -2324,12 +2319,7 @@ namespace EchoCradle.Rpg
             else
             {
                 if (DrawButton(new Rect(barX + 6f, barY + 2f, 64f, 36f), "Rest"))
-                {
-                    SimulationResult restRes = RpgSimulation.Rest(_repo, _repo.PlayerId, fullRest: false);
-                    AppendFeed(restRes.Message);
-                    _narratorBanner = restRes.Message;
-                    _repo.SaveToDisk();
-                }
+                    _ = DoAndTellAsync(new PlayerCommand { Kind = CommandKind.Rest });
             }
 
             GUI.Label(new Rect(barX + 76f, barY + 8f, 95f, 28f), modeLabel, _feedStyle);
@@ -2436,7 +2426,7 @@ namespace EchoCradle.Rpg
 
             GUI.enabled = !_busy;
             string verb = target.Kind == WorldObjectKind.Item ? "Pick Up (F)"
-                : target.Kind == WorldObjectKind.Npc ? "Talk (F)"
+                : target.Kind == WorldObjectKind.Npc || target.Kind == WorldObjectKind.Player ? "Talk (F)"
                 : target.Kind == WorldObjectKind.Monster ? "Attack (F)"
                 : "Use / Attempt Check (F)";
             if (DrawButton(new Rect(rect.x + 8f, rect.yMax - 44f, rect.width - 16f, 36f), verb, _buttonStyle))
@@ -2478,14 +2468,7 @@ namespace EchoCradle.Rpg
                     GUI.Label(new Rect(rect.x + 16f, y, rect.width - 134f, rowH), line, _feedStyle);
                     if (player.Progression.AttributePoints > 0 && val < 5 &&
                         DrawButton(new Rect(rect.x + rect.width - 110f, y, 96f, 22f), "+1 AP"))
-                    {
-                        if (ProgressionKernel.SpendAttributePoint(player, _repo.Manifest, attr.Id, out string err))
-                        {
-                            AppendFeed($"[Progression] Increased {attr.Name} to {player.Progression.Attributes[attr.Id]}.");
-                            _repo.SaveToDisk();
-                        }
-                        else AppendFeed("[Progression] " + err);
-                    }
+                        _ = DoAndTellAsync(new PlayerCommand { Kind = CommandKind.SpendPoint, Target = attr.Id }, "[Progression] ");
                     y += rowH + 2f;
                 }
 
@@ -2505,19 +2488,12 @@ namespace EchoCradle.Rpg
                     GUI.Label(new Rect(rect.x + 16f, y, rect.width - 134f, rowH), skillText, _feedStyle);
                     if (st != null && st.Available && rank < 5 &&
                         DrawButton(new Rect(rect.x + rect.width - 110f, y, 96f, 24f), $"Buy R{rank + 1}"))
-                    {
-                        SimulationResult study = RpgSimulation.StudySkillRank(_repo, player.Id, sk.Id);
-                        AppendFeed("[Progression] " + study.Message);
-                        if (study.Ok)
-                        {
-                            PlaySfx(_sfxSuccess);
-                            _repo.SaveToDisk();
-                        }
-                    }
+                        _ = StudyAsync(sk.Id);
                     y += rowH + 2f;
                 }
                 return y + 8f;
             }
+            if (_activeTab == HudTab.Friends) return DrawFriends(rect);
             if (_activeTab == HudTab.Journal)
             {
                 GUI.Label(new Rect(rect.x + 12f, rect.y + 8f, rect.width - 24f, 28f), "Situations & World Journal", _buttonStyle);
@@ -2563,6 +2539,12 @@ namespace EchoCradle.Rpg
                 return qy + 40f;
             }
             return 0f;
+        }
+
+        private async Task StudyAsync(string skillId)
+        {
+            ActResult study = await DoAndTellAsync(new PlayerCommand { Kind = CommandKind.Study, Target = skillId }, "[Progression] ");
+            if (study.Ok) PlaySfx(_sfxSuccess);
         }
 
         /// <summary>One journal box, as high as its texts. Returns the y of the next one.</summary>
@@ -2747,6 +2729,7 @@ namespace EchoCradle.Rpg
                 try { await _companionBootstrapTask; }
                 catch (Exception) { }
             }
+            LeaveMultiplayer();
             if (_owner != null)
             {
                 try { await _owner.CloseAsync(); }
@@ -2787,6 +2770,7 @@ namespace EchoCradle.Rpg
             _speechCts?.Dispose();
             _speechCts = null;
             ClosePlaces();
+            LeaveMultiplayer();
             _sky?.Dispose();
             _appCts.Cancel();
             StopVoiceCapture();

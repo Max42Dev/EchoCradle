@@ -12,7 +12,7 @@ namespace EchoCradle.Rpg
     {
         private const float MinimapPixelsPerMetre = 2.4f;
         private static readonly Color Blank = new Color(0.085f, 0.085f, 0.095f), PersonColor = new Color(0.35f, 0.85f, 1f),
-            CreatureColor = new Color(1f, 0.27f, 0.2f), PlayerColor = new Color(1f, 0.93f, 0.35f), BorderColor = new Color(1f, 1f, 1f, 0.2f);
+            CreatureColor = new Color(1f, 0.27f, 0.2f), FriendColor = new Color(0.45f, 1f, 0.5f), PlayerColor = new Color(1f, 0.93f, 0.35f), BorderColor = new Color(1f, 1f, 1f, 0.2f);
 
         public readonly SquareMaps Squares = new SquareMaps();
         public readonly List<MapMarker> Markers = new List<MapMarker>();
@@ -97,7 +97,7 @@ namespace EchoCradle.Rpg
             foreach (MapMarker marker in Markers)
             {
                 Vector2 at = window.ToScreen(marker.At);
-                if (window.Shows(at, size * 0.5f)) DrawDot(at, size, marker.IsCreature ? CreatureColor : PersonColor);
+                if (window.Shows(at, size * 0.5f)) DrawDot(at, size, marker.IsPlayer ? FriendColor : marker.IsCreature ? CreatureColor : PersonColor);
             }
         }
 

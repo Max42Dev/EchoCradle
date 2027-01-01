@@ -52,8 +52,8 @@ namespace EchoCradle.Rpg
         public event Action<MotionFrame, string> Moved;
 
         public int FriendCount => _friends.Values.Count(f => f.Plays);
-        /// <summary>Names of everybody who is in or on the way in.</summary>
-        public IEnumerable<string> Names => _friends.Values.Where(f => f.Id.Length > 0).Select(f => f.Plays ? f.Name : f.Name + " (is loading the world)");
+        /// <summary>Names of those on their way in.</summary>
+        public IEnumerable<string> Loading => _friends.Values.Where(f => f.Id.Length > 0 && !f.Plays).Select(f => f.Name);
 
         /// <param name="newAgents">Makes the language model access for one friend.</param>
         /// <param name="animated">Characters of this world get animated models.</param>
@@ -304,11 +304,20 @@ namespace EchoCradle.Rpg
                     (somebody.Position.X, somebody.Position.Y, somebody.Position.Z, somebody.FacingYaw) = (b.X, 0f, b.Z, b.Yaw);
                     if (own && !b.InTheAir) _repo.SetFloor(friend.Id, b.Y);
                 }
+                foreach (ThingMotion thing in frame.Things) // Also where the host is not.
+                    if (_repo.Regions.TryGetValue(thing.Place, out RegionRecord place)) Keep(place, thing);
             }
             byte[] forOthers = null;
             foreach (Friend other in _friends.Values)
                 if (other != friend && other.Plays) other.Stream.SendLoose(GameMessage.Motion, forOthers ??= WithTime(frame));
             Moved?.Invoke(frame, friend.Id);
+        }
+
+        private static void Keep(RegionRecord place, ThingMotion t)
+        {
+            MovedThing moved = place.MovedThings.Find(m => m.Index == t.Index);
+            if (moved == null) place.MovedThings.Add(moved = new MovedThing { Index = t.Index });
+            (moved.Name, moved.Position, moved.Turn, moved.Moving) = (t.Name, new Vec3Data(t.X, t.Y, t.Z), new Vec3Data(t.TurnX, t.TurnY, t.TurnZ), !t.Rests);
         }
 
         private byte[] WithTime(MotionFrame frame)

@@ -25,6 +25,8 @@ namespace EchoCradle.Rpg
         public bool IsMoving => Body != null && !Body.isKinematic;
         /// <summary>It was moved since the place was built, so its position must be saved.</summary>
         public bool WasMoved { get; set; }
+        /// <summary>The other players' PCs know that it moves.</summary>
+        public bool WasTold { get; set; }
         /// <summary>Physics steps for which it still counts as pushed by the player, directly or through other things.</summary>
         public int PushedSteps { get; set; }
         public bool IsPushed => PushedSteps > 0;

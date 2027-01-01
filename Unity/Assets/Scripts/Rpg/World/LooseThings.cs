@@ -43,6 +43,15 @@ namespace EchoCradle.Rpg
             return thing;
         }
 
+        public LooseThing Find(int index)
+        {
+            for (int i = 0; i < _all.Count; i++)
+                if (_all[i] != null && _all[i].Index == index) return _all[i];
+            return null;
+        }
+
+        public string NameOf(LooseThing thing) => _ground.Things[thing.Index].Asset.Name;
+
         private Mesh HullOf(Mesh model)
         {
             if (!_hulls.TryGetValue(model, out Mesh hull)) _hulls[model] = hull = SimpleHull.Of(model);

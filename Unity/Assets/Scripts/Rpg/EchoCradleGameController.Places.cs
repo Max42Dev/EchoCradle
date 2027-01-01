@@ -34,6 +34,9 @@ namespace EchoCradle.Rpg
             public LooseThings Loose;
             /// <summary>People and objects as seen from the neighbouring place (not touchable).</summary>
             public GameObject Entities;
+            /// <summary>Who of them can move, and a number that changes when somebody or something came or went.</summary>
+            public readonly Dictionary<string, DistantBody> Bodies = new Dictionary<string, DistantBody>(StringComparer.OrdinalIgnoreCase);
+            public int Crowd;
             public bool Gone;
         }
 
@@ -285,6 +288,7 @@ namespace EchoCradle.Rpg
                 if (place.Region != here) continue;
                 if (place.Entities != null) Destroy(place.Entities);
                 place.Entities = null;
+                place.Bodies.Clear();
             }
             Physics.SyncTransforms();
             foreach (ShownPlace place in _places.Values) place.Loose?.Smooth(true);
@@ -404,7 +408,7 @@ namespace EchoCradle.Rpg
                     await FurnishAsync(place, token);
                     return true;
                 }
-                if (place.Entities == null && region != here && repo.CurrentRegion == here && _sceneAssets.IsReady(plan)) ShowEntitiesOf(place);
+                if (region != here && repo.CurrentRegion == here && (place.Entities == null || place.Crowd != CrowdOf(region)) && _sceneAssets.IsReady(plan)) ShowEntitiesOf(place);
             }
             LetThingsPass(repo, squares);
             return false;
@@ -424,8 +428,10 @@ namespace EchoCradle.Rpg
         private async Task<bool> WriteNextAsync(WorldRepository repo, CancellationToken token)
         {
             RegionRecord here = repo.CurrentRegion;
-            if (here?.Map == null || _playerObject == null || !MayStartBackgroundAuthoring || !NoModelsWanted(repo)) return false;
-            foreach ((int x, int y) in SquaresToPrepare(here))
+            if (repo.IsCopy || here?.Map == null || _playerObject == null || !NoModelsWanted(repo)) return false;
+            List<(int x, int y)> squares = SquaresToWrite(repo, here, out bool friendWaits);
+            if (!MayStartBackgroundAuthoring && !(friendWaits && _phase == GamePhase.Exploring)) return false;
+            foreach ((int x, int y) in squares)
             {
                 if (repo.RegionAt(x, y) != null) continue;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -435,6 +441,23 @@ namespace EchoCradle.Rpg
                 return true;
             }
             return false;
+        }
+
+        /// <summary>Around every player: first where somebody waits at the border.</summary>
+        private List<(int x, int y)> SquaresToWrite(WorldRepository repo, RegionRecord here, out bool friendWaits)
+        {
+            List<(int x, int y)> squares = SquaresToPrepare(here);
+            friendWaits = false;
+            if (_host == null) return squares;
+            var waiting = _friendsWant.Values.Where(p => WorldAtlas.Inside(p.x, p.y) && repo.RegionAt(p.x, p.y) == null).ToList();
+            friendWaits = waiting.Count > 0;
+            var around = new List<List<(int x, int y)>> { squares };
+            foreach (CharacterRecord friend in repo.PlayersHere())
+                if (friend.Id != repo.PlayerId && repo.Regions.TryGetValue(friend.RegionId ?? "", out RegionRecord there))
+                    around.Add(PlaceOrder.Around(there.PlaceX, there.PlaceY, ToVector3(friend.Position)));
+            // In turns, so that nobody's surroundings wait for all of somebody else's.
+            IEnumerable<(int x, int y)> turns = Enumerable.Range(0, 9).SelectMany(i => around.Where(a => i < a.Count).Select(a => a[i]));
+            return (_wantedPlace is (int, int) mine ? new[] { mine } : Array.Empty<(int x, int y)>()).Concat(waiting).Concat(turns).Distinct().ToList();
         }
 
         private ModelNeed NeedOf(WorldRepository repo, (int x, int y) square)
@@ -533,6 +556,7 @@ namespace EchoCradle.Rpg
             _lastPush = now;
             if (_wantedPlace == (x, y) || now - _pushedSince < 1f) return;
             _wantedPlace = (x, y);
+            if (_friend != null) _ = DoAsync(new PlayerCommand { Kind = CommandKind.WantPlace, X = x, Y = y });
             _bagCts?.Cancel();
             if (_modelsCts == null) return;
             if (_making.Serves(x, y)) _ = RaiseModelsAsync(_placesCts.Token);
@@ -542,20 +566,41 @@ namespace EchoCradle.Rpg
         private void ShowEntitiesOf(ShownPlace place)
         {
             RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, place.Region.Id);
+            if (place.Entities != null) Destroy(place.Entities);
+            place.Bodies.Clear();
+            place.Crowd = CrowdOf(place.Region);
             place.Entities = new GameObject("Entities");
             place.Entities.transform.SetParent(place.View.Root.transform, false);
             PlaceGround ground = place.View.Ground;
             lock (_repo.SyncRoot)
                 ForEachEntity(place.Region, (id, kind, label, subtitle, position, footprint, rotation, solid, fitAs) =>
                 {
-                    if (kind == WorldObjectKind.Player) return;
+                    if (id == _repo.PlayerId) return;
+                    bool moves = kind == WorldObjectKind.Npc || kind == WorldObjectKind.Monster || kind == WorldObjectKind.Player;
                     var go = new GameObject(label);
                     go.transform.SetParent(place.Entities.transform, false);
                     go.transform.localPosition = OnGround(ground, position);
-                    if (kind == WorldObjectKind.Npc || kind == WorldObjectKind.Monster)
-                        go.transform.localRotation = Quaternion.Euler(0f, _repo.Characters[id].FacingYaw, 0f);
+                    float yaw = moves ? _repo.Characters[id].FacingYaw : 0f;
+                    if (moves) go.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
                     if (!_sceneAssets.TrySpawn(plan, id, go.transform, footprint, rotation, fitAs, out _)) Destroy(go);
+                    else if (moves)
+                        place.Bodies[id] = new DistantBody
+                        {
+                            Root = go.transform, Motion = go.GetComponentInChildren<CharacterMotion>(), ShouldBe = go.transform.localPosition, ShouldYaw = yaw
+                        };
                 });
+        }
+
+        /// <summary>Another number as soon as somebody or something in the place came, went, fell or got up.</summary>
+        private int CrowdOf(RegionRecord region)
+        {
+            int all = 0;
+            lock (_repo.SyncRoot)
+                ForEachEntity(region, (id, kind, label, subtitle, position, footprint, rotation, solid, fitAs) =>
+                {
+                    if (id != _repo.PlayerId) all += id.GetHashCode() * 31 + (int)kind;
+                });
+            return all;
         }
 
         private static Vector3 OnGround(PlaceGround ground, Vec3Data p) =>
@@ -604,8 +649,15 @@ namespace EchoCradle.Rpg
             _wantedPlace = null;
             _borderMessageUntil = 0f;
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            TakeFollowersAlong(next, shift);
-            RpgSimulation.EnterPlace(_repo, next.Id, new Vec3Data(position.x, 0f, position.z));
+            var enter = new PlayerCommand { Kind = CommandKind.EnterPlace, Target = next.Id, At = new Vec3Data(position.x, 0f, position.z), Followers = TakeFollowersAlong(shift) };
+            if (_friend != null) // At once here; the host does the same a moment later.
+                lock (_repo.SyncRoot)
+                {
+                    next.Unvisited = false;
+                    foreach (PlayerCommand.Follower npc in enter.Followers) (_repo.Characters[npc.Id].RegionId, _repo.Characters[npc.Id].Position) = (next.Id, npc.At);
+                    _repo.MovePlayer(next.Id, new Vec3Data(position.x, 0f, position.z));
+                }
+            _ = DoAsync(enter);
             _groundRegionId = next.Id; // Same height on both sides of the border.
             _camera.Shift(shift);
             _tracks?.Shift(shift);
@@ -615,7 +667,6 @@ namespace EchoCradle.Rpg
             Rebuild3DRegionScene(RegionAppearancePlan.Build(_repo, next.Id), allowPending: true);
             _narratorBanner = $"{next.Name} — {next.Summary}";
             AppendFeed(first ? $"[New place] {next.Name}. {next.Summary}" : $"[Place] {next.Name}");
-            _repo.SaveToDisk();
             if (first && _voiceEnabled) _ = SpeakTextAsync(_narratorBanner);
             Debug.Log($"PLACE_ENTERED at={next.PlaceX},{next.PlaceY} name=\"{next.Name}\" first={first} ms={clock.ElapsedMilliseconds}");
         }

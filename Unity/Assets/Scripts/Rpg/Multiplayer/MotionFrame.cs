@@ -43,6 +43,7 @@ namespace EchoCradle.Rpg
                 {
                     w.Write(t.Place ?? "");
                     w.Write(t.Index);
+                    w.Write(t.Name ?? "");
                     w.Write(t.X);
                     w.Write(t.Y);
                     w.Write(t.Z);
@@ -75,7 +76,7 @@ namespace EchoCradle.Rpg
                 for (int i = r.ReadUInt16(); i > 0; i--)
                     frame.Things.Add(new ThingMotion
                     {
-                        Place = r.ReadString(), Index = r.ReadInt32(), X = Number(r), Y = Number(r), Z = Number(r),
+                        Place = r.ReadString(), Index = r.ReadInt32(), Name = r.ReadString(), X = Number(r), Y = Number(r), Z = Number(r),
                         TurnX = Number(r), TurnY = Number(r), TurnZ = Number(r), Rests = r.ReadBoolean()
                     });
                 return frame;

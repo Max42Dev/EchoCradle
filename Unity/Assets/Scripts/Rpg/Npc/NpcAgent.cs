@@ -26,6 +26,16 @@ namespace EchoCradle.Rpg
         public CharacterMotion Motion;
         public NavMeshAgent Walker;
 
+        /// <summary>Another player's character.</summary>
+        public bool IsPlayer => Record.Kind == EntityKind.Player;
+        /// <summary>Another PC moves it: here it only goes where that one saw it last.</summary>
+        public bool IsPuppet;
+        public Vector3 ShouldBe, Velocity;
+        public float ShouldYaw;
+        public CharacterMotion.Gait ShouldGait;
+        public bool InTheAir, Lies, MayBeAddressed;
+        public CharacterRagdoll Ragdoll;
+
         /// <summary>Its number among the bodies of this frame, or -1.</summary>
         public int Crowd = -1;
         /// <summary>Its body for physics, or null.</summary>

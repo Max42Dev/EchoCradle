@@ -58,7 +58,7 @@ namespace EchoCradle.Rpg
             {
                 NpcAgent npc = _npcs[i];
                 npc.Shoved = Vector2.zero;
-                if (npc.Root == null || npc.Record.IsDefeated)
+                if (npc.Root == null || npc.Record.IsDefeated || npc.Lies)
                 {
                     DropSolidBody(npc);
                     continue;
@@ -101,7 +101,7 @@ namespace EchoCradle.Rpg
             for (int i = 0; i < _npcs.Count; i++)
             {
                 NpcAgent npc = _npcs[i];
-                if (npc.Root == null || npc.Record.IsDefeated || Mathf.Abs(npc.Position.y - feet) > 1.6f) continue;
+                if (npc.Root == null || npc.Record.IsDefeated || npc.Lies || Mathf.Abs(npc.Position.y - feet) > 1.6f) continue;
                 float apart = Flat(npc.Position - to).magnitude;
                 // Walking away is always possible.
                 if (apart < (own + BodyCrowd.RadiusOf(npc.Record)) * (CanNudge(npc) ? closer : 1f) && apart < Flat(npc.Position - from).magnitude) return npc;

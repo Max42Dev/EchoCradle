@@ -7,6 +7,6 @@ namespace EchoCradle.Rpg
     {
         /// <summary>World metres, see <see cref="MapWindow"/>.</summary>
         public Vector2 At;
-        public bool IsCreature;
+        public bool IsCreature, IsPlayer;
     }
 }

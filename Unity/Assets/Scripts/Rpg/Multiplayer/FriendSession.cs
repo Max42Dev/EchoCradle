@@ -49,8 +49,9 @@ namespace EchoCradle.Rpg
 
         public event Action<WorldNotice> Noticed;
         public event Action<MotionFrame> Moved;
-        /// <summary>Friends came or left.</summary>
-        public event Action PlayersChanged;
+        /// <summary>Another player is in the world now, or left it: the id of the character.</summary>
+        public event Action<string> Came;
+        public event Action<string> Left;
         /// <summary>The game with the host is over; says why.</summary>
         public event Action<string> Ended;
 
@@ -160,9 +161,17 @@ namespace EchoCradle.Rpg
         private void TakePlayers(PlayersHere players)
         {
             foreach (string id in new List<string>(_repo.Friends))
-                if (!players.Ids.Contains(id)) _repo.SetPlaying(id, false);
-            foreach (string id in players.Ids) _repo.SetPlaying(id, true);
-            PlayersChanged?.Invoke();
+            {
+                if (players.Ids.Contains(id)) continue;
+                _repo.SetPlaying(id, false);
+                Left?.Invoke(id);
+            }
+            foreach (string id in players.Ids)
+            {
+                if (_repo.Friends.Contains(id)) continue;
+                _repo.SetPlaying(id, true);
+                if (id != _repo.PlayerId) Came?.Invoke(id);
+            }
         }
 
         private void TakeResult(NumberedCommand answer)

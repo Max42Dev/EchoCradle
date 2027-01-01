@@ -60,7 +60,7 @@ namespace EchoCradle.Rpg
             _tracks.Walker(player.position, 0.75f);
             foreach (WorldObjectView view in _spawnedViews.Values)
             {
-                if (view == null || view.Kind != WorldObjectKind.Npc && view.Kind != WorldObjectKind.Monster) continue;
+                if (view == null || view.Kind == WorldObjectKind.Prop || view.Kind == WorldObjectKind.Item || view.EntityId == _repo.PlayerId) continue;
                 Vector3 at = view.transform.position;
                 if ((at - player.position).sqrMagnitude < 900f) _tracks.Walker(at, 0.75f);
             }

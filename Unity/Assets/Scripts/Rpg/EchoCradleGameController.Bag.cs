@@ -222,6 +222,7 @@ namespace EchoCradle.Rpg
         /// <summary>Gives the things of a loaded save a place in the bag; what does not fit lies beside the player.</summary>
         private async Task PackBagAsync(WorldRepository repo)
         {
+            if (repo.IsCopy) return; // The host did it.
             List<ItemRecord> left = await Task.Run(() => RpgSimulation.PackBag(repo)); // May compute the ground.
             foreach (ItemRecord item in left) AppendFeed($"[Bag] {item.Name} does not fit in your bag. It lies on the ground near you.");
         }
@@ -559,7 +560,7 @@ namespace EchoCradle.Rpg
             {
                 over = DragOver.World;
                 WorldObjectView view = ViewAt(BagPointer ?? Input.mousePosition);
-                if (view != null && (view.Kind == WorldObjectKind.Npc || view.Kind == WorldObjectKind.Monster))
+                if (view != null && (view.Kind == WorldObjectKind.Npc || view.Kind == WorldObjectKind.Monster || view.Kind == WorldObjectKind.Player))
                 {
                     target = view;
                     Vector3 away = view.transform.position - _playerObject.transform.position;
@@ -607,21 +608,17 @@ namespace EchoCradle.Rpg
 
         private void Release(BagDrag drag, Rect grid, Vector2 mouse)
         {
-            string player = _repo.PlayerId;
             var ids = new List<string>();
             foreach (ItemRecord item in drag.Items) ids.Add(item.Id);
             switch (drag.Over)
             {
                 case DragOver.Bag:
                     (int x, int y) = SquareUnder(grid, mouse);
-                    SimulationResult moved = RpgSimulation.ArrangeItems(_repo, ids, x, y, drag.Turned);
-                    _bagVersion = -1; // The world did not change, the bag did.
-                    if (moved.Ok) _repo.SaveToDisk();
                     _bagSelectedId = drag.Items[0].Id;
-                    if (!moved.Ok) Tell(moved.Message, false);
+                    _ = ArrangeAsync(new PlayerCommand { Kind = CommandKind.Arrange, Ids = ids, X = x, Y = y, Turned = drag.Turned });
                     break;
                 case DragOver.Person:
-                    Settle(RpgSimulation.TransferItems(_repo, player, drag.Target.EntityId, ids));
+                    _ = SettleAsync(new PlayerCommand { Kind = CommandKind.Give, Target = drag.Target.EntityId, Ids = ids });
                     break;
                 case DragOver.PersonTooFar:
                     Tell($"{drag.Target.DisplayLabel} is too far away. Go closer to give the {drag.Items[0].Name}.", false);
@@ -630,19 +627,24 @@ namespace EchoCradle.Rpg
                     Tell($"{drag.Target.DisplayLabel} takes no gifts. You keep the {drag.Items[0].Name}.", false);
                     break;
                 case DragOver.World:
-                    Settle(RpgSimulation.DropItems(_repo, player, ids, SpotInReach()));
+                    _ = SettleAsync(new PlayerCommand { Kind = CommandKind.Drop, Ids = ids, At = SpotInReach() });
                     break;
             }
         }
 
-        private void UseFromBag(ItemRecord item) => Settle(RpgSimulation.UseConsumableOrItem(_repo, _repo.PlayerId, item.Id));
+        private void UseFromBag(ItemRecord item) => _ = SettleAsync(new PlayerCommand { Kind = CommandKind.UseItem, Target = item.Id });
 
-        private void Settle(SimulationResult result)
+        private async Task ArrangeAsync(PlayerCommand command)
         {
+            ActResult moved = await DoAsync(command);
+            _bagVersion = -1; // The world did not change, the bag did.
+            if (!moved.Ok) Tell(moved.Message, false);
+        }
+
+        private async Task SettleAsync(PlayerCommand command)
+        {
+            ActResult result = await DoAsync(command);
             Tell(result.Message, result.Ok);
-            if (!result.Ok) return;
-            _repo.SaveToDisk();
-            _ = TriggerDirectorCheckAsync();
         }
 
         private void Tell(string message, bool good)

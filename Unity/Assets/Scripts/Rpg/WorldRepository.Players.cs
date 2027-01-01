@@ -97,9 +97,16 @@ namespace EchoCradle.Rpg
             else _friends.TryRemove(playerId, out _);
         }
 
-        /// <summary>The character of a friend who does not play right now.</summary>
+        /// <summary>The character of a friend who does not play right now. Who asks or acts is there, also while the world still loads.</summary>
         public bool IsAway(CharacterRecord somebody) => somebody.Kind == EntityKind.Player && !_friends.ContainsKey(somebody.Id) &&
-            !string.Equals(somebody.Id, Campaign.PlayerEntityId, StringComparison.OrdinalIgnoreCase);
+            !string.Equals(somebody.Id, Campaign.PlayerEntityId, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(somebody.Id, PlayerId, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The characters of everybody who plays now.</summary>
+        public List<CharacterRecord> PlayersHere()
+        {
+            lock (_sync) return Characters.Values.Where(c => c.Kind == EntityKind.Player && !IsAway(c)).ToList();
+        }
 
         /// <summary>
         /// The player whose PC moves the NPCs of a place: the host where the host is, else the first of the
@@ -125,11 +132,10 @@ namespace EchoCradle.Rpg
         /// The conversation of the acting player with a partner. Every player has an own one: the first player's has the
         /// partner's ID, as in a world with one player.
         /// </summary>
-        public string TalkId(string partnerId)
-        {
-            string id = PlayerId;
-            return string.Equals(id, Campaign.PlayerEntityId, StringComparison.OrdinalIgnoreCase) ? partnerId : partnerId + "@" + id;
-        }
+        public string TalkId(string partnerId) => TalkId(partnerId, PlayerId);
+
+        public string TalkId(string partnerId, string playerId) =>
+            string.Equals(playerId, Campaign.PlayerEntityId, StringComparison.OrdinalIgnoreCase) ? partnerId : partnerId + "@" + playerId;
 
         /// <summary>
         /// How far the floor or bridge a player stands on is above the land; 0 on the land. The game keeps it
