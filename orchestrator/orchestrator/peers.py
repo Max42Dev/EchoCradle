@@ -1,8 +1,9 @@
 """Other PCs' orchestrators that run jobs for this one (multiplayer, one service per player).
 
 There is no second protocol: this service is an ordinary client of the other one
-(``ServiceClient``) and gives it jobs over the same API the game uses. The scheduler
-decides which PC runs a job (see ``scheduler.Place``), ``Peer.run`` runs it there.
+(``ServiceClient``) and gives it jobs over the same API the game uses, through the
+connection that the friend opened (``multiplayer.py``). The scheduler decides which PC
+runs a job (see ``scheduler.Place``), ``Peer.run`` runs it there.
 
 * Each job carries everything it needs: the whole conversation, input pictures and models
   are uploaded first. A peer keeps nothing, so any peer can run the next job.
@@ -233,15 +234,17 @@ class Peer:
     """One connected PC (``scheduler.Place``). What it offers is refreshed in the background,
     so the scheduler never waits for the network."""
 
-    def __init__(self, url: str, token: str, *, pipeline: Callable[[str], str | None],
-                 changed: Callable[[], None], gone: Callable[[Peer], None]) -> None:
+    def __init__(self, name: str, url: str, token: str, *,
+                 pipeline: Callable[[str], str | None], changed: Callable[[], None],
+                 gone: Callable[[Peer], None]) -> None:
         """``pipeline(role)``: this PC's own pipeline of a role (``None``: it has none)."""
-        self.name = url.split("://", 1)[1]
+        self.name = name
         self._pipeline, self._changed, self._gone = pipeline, changed, gone
         self._link = _Link(url=url, token=token)
         self.instance_id = self._link._instance
         self.reachable = True
-        #: role -> {"slots": jobs at once, "loaded": in memory}; replaced as a whole.
+        #: role -> {"slots": jobs at once, "price": seconds that having the model costs, 0 when
+        #: it is loaded}; replaced as a whole.
         self._offers: Mapping[str, dict[str, Any]] = {}
         self._closed = threading.Event()
         try:
@@ -259,8 +262,8 @@ class Peer:
     def slots(self, role: str) -> int:
         return self._offers.get(role, {}).get("slots", 0)
 
-    def loaded(self, role: str) -> bool:
-        return self._offers.get(role, {}).get("loaded", False)
+    def price(self, role: str) -> float:
+        return self._offers.get(role, {}).get("price", 0.0)
 
     # -- jobs --------------------------------------------------------------------------
 
@@ -306,7 +309,7 @@ class Peer:
             own = self._pipeline(role)
             if entry.get("state") == "ready" and own in (None, entry.get("pipeline_id")):
                 offers[role] = {"slots": int(entry.get("slots", 1)),
-                                "loaded": entry.get("loaded") is True}
+                                "price": float(entry.get("price") or 0.0)}
         was, self._offers = (self.reachable, self._offers), offers
         self.reachable = True
         if was != (True, offers):
@@ -341,9 +344,9 @@ class Peer:
 class Peers:
     """The connected PCs of this service (thread-safe)."""
 
-    def __init__(self, *, instance_id: str, pipeline: Callable[[str], str | None],
+    def __init__(self, *, pipeline: Callable[[str], str | None],
                  changed: Callable[[], None]) -> None:
-        self.instance_id, self._pipeline, self._changed = instance_id, pipeline, changed
+        self._pipeline, self._changed = pipeline, changed
         self._lock = threading.Lock()
         self._peers: tuple[Peer, ...] = ()
         self._closed = False
@@ -357,38 +360,29 @@ class Peers:
     def describe(self) -> list[dict[str, Any]]:
         return [peer.describe() for peer in self._peers]
 
-    def join(self, port: int, token: str) -> Peer:
-        """Connect to the service on ``port`` of this PC (blocking). A PC that is connected
-        already is connected anew."""
+    def join(self, name: str, url: str, token: str) -> None:
+        """A friend's orchestrator answers at ``url`` (blocking)."""
         try:
-            peer = Peer(f"http://127.0.0.1:{port}", token, pipeline=self._pipeline,
-                        changed=self._changed, gone=self._remove)
+            peer = Peer(name, url, token, pipeline=self._pipeline, changed=self._changed,
+                        gone=self._remove)
         except ServiceClientError as error:
-            raise ServiceError("PEER_UNAVAILABLE", "No orchestrator accepted the connection "
-                                                   f"({error.code}).", 503) from error
-        if peer.instance_id == self.instance_id:
-            peer.close()
-            raise ServiceError("INVALID_SPEC", "A service cannot be its own peer.")
+            log.warning("%s cannot take jobs: %s", name, error.code)
+            return
         with self._lock:
             closed = self._closed
-            old = [other for other in self._peers if other.name == peer.name]
             if not closed:
-                self._peers = (*(p for p in self._peers if p not in old), peer)
+                self._peers = (*self._peers, peer)
         if closed:
             peer.close()
-            raise ServiceError("NOT_READY", "The service is draining.", 503)
-        for other in old:
-            other.close()
-        log.info("Peer %s joined: %s", peer.name, ", ".join(peer.describe()["roles"]) or "-")
+            return
+        log.info("%s takes jobs: %s", name, ", ".join(peer.describe()["roles"]) or "-")
         self._changed()
-        return peer
 
     def leave(self, name: str) -> None:
-        """Disconnect one PC (blocking); its unfinished jobs are queued here again."""
-        peer = next((peer for peer in self._peers if peer.name == name), None)
-        if peer is None:
-            raise ServiceError("PEER_NOT_FOUND", "Unknown peer.", 404)
-        self._remove(peer)
+        """A friend left (blocking); their PC's unfinished jobs are queued here again."""
+        for peer in self._peers:
+            if peer.name == name:
+                self._remove(peer)
 
     def _remove(self, peer: Peer) -> None:
         with self._lock:

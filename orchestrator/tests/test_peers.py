@@ -1,8 +1,10 @@
-"""Two service processes on two ports that share jobs, with stand-in models (no GPU)."""
+"""Two service processes that share jobs through the encrypted connection of a multiplayer
+game, with stand-in models (no GPU)."""
 
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -29,7 +31,8 @@ class Service:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
-        self.name = f"127.0.0.1:{self.port}"
+        #: What the host calls this PC.
+        self.name = f"Player {self.port}"
         self.http: Any = None
         self.process = subprocess.Popen(
             [sys.executable, str(PROGRAM), "--port", str(self.port), "--store-root",
@@ -40,12 +43,12 @@ class Service:
     def wait_ready(self) -> None:
         assert json.loads(self.process.stdout.readline())["port"] == self.port
         self.http = httpx.Client(
-            base_url=f"http://{self.name}", trust_env=False, timeout=20,
+            base_url=f"http://127.0.0.1:{self.port}", trust_env=False, timeout=20,
             headers={"Authorization": f"Bearer {read_token(self.port)}"})
         wait_for(lambda: self.http.get("/v1/health/ready").status_code == 200)
 
     def client(self) -> ServiceClient:
-        return ServiceClient.attach(f"http://{self.name}", token=read_token(self.port))
+        return ServiceClient.attach(f"http://127.0.0.1:{self.port}", token=read_token(self.port))
 
     def submit(self, **job: Any) -> str:
         answer = self.http.post("/v1/jobs", json={"priority": "blocking", **job})
@@ -58,6 +61,19 @@ class Service:
     def done(self, identifier: str) -> dict[str, Any]:
         wait_for(lambda: self.job(identifier)["state"] in ("succeeded", "failed", "cancelled"))
         return self.job(identifier)
+
+    def host(self, game_port: int = 9) -> str:
+        """Open a multiplayer game here; returns the invitation."""
+        answer = self.http.post("/v1/multiplayer/host", json={"port": 0, "game_port": game_port})
+        assert answer.status_code == 201, answer.text
+        return "127.0.0.1:{port}#{code}".format(**answer.json())
+
+    def join(self, invitation: str) -> httpx.Response:
+        return self.http.post("/v1/multiplayer/join",
+                              json={"invitation": invitation, "name": self.name})
+
+    def peers(self) -> list[dict[str, Any]]:
+        return self.http.get("/v1/capabilities").json()["peers"]
 
     def stop(self) -> None:
         if self.http is not None:
@@ -86,9 +102,10 @@ def pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         for service in services:
             service.wait_ready()
         host, helper = services
-        answer = host.http.post("/v1/peers", json={"port": helper.port})
+        answer = helper.join(host.host())
         assert answer.status_code == 201, answer.text
-        assert answer.json()["peers"][0]["roles"]["object_3d"] == {"slots": 5, "loaded": True}
+        wait_for(lambda: bool(host.peers()))
+        assert host.peers()[0]["roles"]["object_3d"] == {"slots": 5, "price": 0.0}
         yield host, helper
     finally:
         for service in services:
@@ -125,6 +142,7 @@ def test_an_area_is_made_on_both_pcs(pair: tuple[Service, Service]) -> None:
         assert artifact.status_code == 200 and artifact.content
 
 
+@pytest.mark.parametrize("pair", [2.0], indirect=True)
 def test_tools_of_a_model_on_the_other_pc_run_in_this_game(
         pair: tuple[Service, Service]) -> None:
     host, helper = pair
@@ -194,12 +212,13 @@ def test_disconnecting_and_cancelling(pair: tuple[Service, Service]) -> None:
     away = next(job for job in jobs if host.job(job)["place"] == helper.name)
     host.http.post(f"/v1/jobs/{away}/cancel")
     wait_for(lambda: host.job(away)["host_pending"] is False, 2)  # It was stopped there too.
-    answer = host.http.delete(f"/v1/peers/{helper.name}")
-    assert answer.json() == {"peers": []}
-    assert host.http.delete(f"/v1/peers/{helper.name}").status_code == 404
+    assert helper.http.delete("/v1/multiplayer").json() == {"role": None}
+    wait_for(lambda: host.peers() == [])
+    assert host.http.get("/v1/multiplayer").json()["friends"] == []
     assert host.job(away)["state"] == "cancelled"
 
 
+@pytest.mark.parametrize("pair", [2.0], indirect=True)
 def test_a_tool_never_runs_twice(pair: tuple[Service, Service]) -> None:
     host, helper = pair
     busy(host)
@@ -220,27 +239,107 @@ def test_a_tool_never_runs_twice(pair: tuple[Service, Service]) -> None:
     assert asked == ["give_item"]
 
 
-def test_refused_connections(pair: tuple[Service, Service]) -> None:
+def test_nobody_enters_without_the_code(pair: tuple[Service, Service]) -> None:
     host, helper = pair
+    place, code = host.host().split("#")  # A new game: the friend of the old one is out.
+    wait_for(lambda: host.peers() == [])
+    for invitation, error in ((f"{place}#{'A' * len(code)}", "WRONG_CODE"),
+                              (f"127.0.0.1:1#{code}", "HOST_UNREACHABLE"),
+                              (place, "INVALID_INVITATION")):
+        assert helper.join(invitation).json()["error"]["code"] == error
+    address = ("127.0.0.1", int(place.rpartition(":")[2]))
+    with socket.create_connection(address, 5) as plain:  # No encryption at all.
+        plain.sendall(b"GET /v1/capabilities HTTP/1.1\r\n\r\n")
+        assert b"HTTP" not in plain.recv(1000)
+    context = ssl._create_unverified_context()  # Encryption without the code.
+    with pytest.raises((ssl.SSLError, OSError)), socket.create_connection(address, 5) as raw:
+        with context.wrap_socket(raw) as channel:
+            channel.recv(1)
+    assert helper.join(f"{place}#{code}").status_code == 201
 
-    def join(**body: Any) -> tuple[int, str]:
-        answer = host.http.post("/v1/peers", json=body)
-        return answer.status_code, answer.json()["error"]["code"]
 
-    assert join(port=host.port) == (422, "INVALID_SPEC")  # Itself.
-    assert join(port=helper.port, token="wrong") == (503, "PEER_UNAVAILABLE")
-    assert join(port=1) == (503, "PEER_UNAVAILABLE")
-    assert len(host.http.get("/v1/capabilities").json()["peers"]) == 1
+def test_a_friend_opens_nothing_but_jobs_and_files(tmp_path: Path) -> None:
+    """What the host could do with the friend's token, and what it learns."""
+    from fastapi.testclient import TestClient
+
+    from orchestrator.service import ServiceConfig, create_app
+    from service_fakes import facade
+
+    app = create_app(ServiceConfig(store_root=tmp_path), token="owner")
+    runtime = app.state.service
+    runtime._load_profile = lambda: setattr(runtime, "facade", facade()) or {
+        "probe": {"gpus": ["secret"]}, "planned": {}, "actual": {}}
+    with TestClient(app, base_url="http://127.0.0.1:12345") as http:
+        friend = {"Authorization": f"Bearer {runtime.friend_token}"}
+        for method, path in (("POST", "/v1/control/shutdown"), ("POST", "/v1/decide"),
+                             ("GET", "/v1/multiplayer"), ("POST", "/v1/multiplayer/host"),
+                             ("POST", "/v1/plans"), ("POST", "/v1/batches")):
+            assert http.request(method, path, headers=friend, json={}).status_code == 403, path
+        seen = http.get("/v1/capabilities", headers=friend).json()
+        assert set(seen) == {"service_instance_id", "protocol_version", "state", "probe", "kinds"}
+        assert seen["probe"] == {}
+        job = {"kind": "text", "text": "hi", "priority": "blocking"}
+        assert http.post("/v1/jobs", headers=friend, json=job).status_code == 403
+        speech = {"kind": "tts", "text": "hi", "priority": "blocking", "local_only": True}
+        assert http.post("/v1/jobs", headers=friend, json=speech).status_code == 403
 
 
-def test_jobs_do_not_travel_on(pair: tuple[Service, Service]) -> None:
-    """Both PCs help each other: a job from the other one stays."""
+def test_the_games_talk_through_the_same_port(pair: tuple[Service, Service]) -> None:
     host, helper = pair
-    assert helper.http.post("/v1/peers", json={"port": host.port}).status_code == 201
-    threads = [threading.Thread(target=lambda s=s: [s.done(s.submit(
-        kind="image", text="thing", seed=i)) for i in range(2)]) for s in (host, helper) * 2]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(30)
-        assert not thread.is_alive()
+    with socket.create_server(("127.0.0.1", 0)) as game:
+        answer = helper.join(host.host(game.getsockname()[1])).json()
+        with socket.create_connection(("127.0.0.1", answer["game_port"]), 5) as player:
+            game.settimeout(5)
+            there, _ = game.accept()
+            with there:
+                player.sendall(b"hello")
+                assert there.recv(100) == b"hello"
+                there.sendall(b"x" * 300_000)
+                received = 0
+                while received < 300_000:
+                    received += len(player.recv(65536))
+
+
+def test_the_host_learns_when_a_friend_comes_back(pair: tuple[Service, Service]) -> None:
+    host, _ = pair
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    from orchestrator.multiplayer import Guest, Host
+
+    arrived: list[str] = []
+    left: list[str] = []
+    first = Host(port=port, game_port=9, arrived=lambda *a: arrived.append(a[0]),
+                 left=left.append)
+    guest = Guest(f"127.0.0.1:{port}#{first.code}", name="Anna", service_port=host.port,
+                  token="t" * 32)
+    try:
+        wait_for(lambda: arrived == ["Anna"])
+        hello = next(iter(first._friends))
+        writers = [task.get_coro().cr_frame.f_locals["writer"] for task in list(first._tasks)]
+        for writer in writers:  # A router on the way loses all connections.
+            first._loop.call_soon_threadsafe(writer.transport.abort)
+        wait_for(lambda: left == ["Anna"] and arrived == ["Anna", "Anna"])
+        assert next(iter(first._friends)) != hello
+        assert guest.describe()["connected"] is True
+    finally:
+        guest.close()
+        first.close()
+
+
+def test_announced_work_is_planned_and_forgotten(pair: tuple[Service, Service]) -> None:
+    host, _ = pair
+    made = host.http.post("/v1/plans", json={"tasks": [
+        {"ref": "people", "kind": "text", "priority": "blocking"},
+        {"ref": "faces", "kind": "image", "priority": "blocking", "after": ["people"],
+         "jobs": 3}]})
+    assert made.status_code == 201, made.text
+    plan = made.json()["plan_id"]
+    assert made.json()["open"] == 2
+    job = host.submit(kind="text", text="who lives here?", task=f"{plan}/people")
+    assert host.done(job)["state"] == "succeeded"
+    path = f"/v1/plans/{plan}"
+    assert host.http.post(path, json={"done": ["people"]}).json()["open"] == 1
+    assert host.http.post(path, json={"tasks": [
+        {"ref": "x", "kind": "image_to_3d", "priority": "blocking"}]}).status_code == 422
+    assert host.http.post(path, json={"done": ["faces"]}).json()["open"] == 0

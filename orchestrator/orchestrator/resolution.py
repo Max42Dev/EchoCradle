@@ -87,6 +87,8 @@ class HardwareSnapshot:
     #: Memory Windows can still promise to programs (RAM plus swap file, GPU memory
     #: included); ``None`` where the system sets no such limit.
     available_commit_gib: float | None = None
+    #: Physical RAM of the PC; ``None``: unknown.
+    total_ram_gib: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.devices, (tuple, list)) or any(
@@ -109,6 +111,7 @@ class HardwareSnapshot:
                 "available_ram_gib": self.available_ram_gib,
                 "free_disk_gib": self.free_disk_gib, "probed_at": self.probed_at,
                 "available_commit_gib": self.available_commit_gib,
+                "total_ram_gib": self.total_ram_gib,
                 "assumptions": list(self.assumptions)}
 
 
@@ -203,6 +206,7 @@ def hardware_from_report(report: ProbeReport, *,
     return HardwareSnapshot(
         devices=tuple(devices), available_ram_gib=ram, free_disk_gib=report.free_disk_gb,
         probed_at=report.probed_at, available_commit_gib=_available_commit_gib(),
+        total_ram_gib=report.ram_gb or None,
         assumptions=(
             "Legacy GB fields are binary GiB (MiB/1024 and bytes/1024**3)",
             "Legacy total RAM, pooled free VRAM and old reserve/slack are not used",
@@ -377,6 +381,21 @@ def _fits(cost: tuple[float, float], budget: ResourceBudget) -> bool:
     return cost[0] <= budget.ai_vram_gib and cost[1] <= budget.ai_ram_gib
 
 
+def _ever_fits(pipeline: PipelineDescriptor, config: OrchestratorConfig,
+               hardware: HardwareSnapshot, device: GPUDevice | None) -> bool:
+    """Could this PC run the pipeline alone, with every other program closed?"""
+    if "cpu" not in pipeline.devices and (device is None
+                                          or device.backend not in pipeline.devices):
+        return False
+    resources = config.resources
+    vram = 0.0 if device is None else device.total_vram_gib * (
+        1 - resources.vram_safety_margin_fraction) - resources.game_vram_reserve_gib
+    peak_vram, peak_ram = _cost((_placed(pipeline, max(0.0, vram)),))
+    return peak_vram <= max(0.0, vram) and (
+        hardware.total_ram_gib is None
+        or peak_ram <= hardware.total_ram_gib - resources.game_ram_reserve_gib)
+
+
 def _accounting(selected: tuple[PipelineDescriptor, ...], residency: str,
                 score: float) -> PortfolioAccounting:
     resident = _cost(selected)
@@ -406,8 +425,9 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
     Normalize each role's eligible catalog qualities to unique ordinal ranks in
     [0, 1] (a single quality gets 1). Hardware filtering does not renormalize.
     Equal score: lower scheduled VRAM, then RAM, then resident VRAM/RAM, stable
-    pipeline IDs in canonical capability order, then device ID. Disk is not a
-    selection input. Search is bounded and fails explicitly, never approximately.
+    pipeline IDs in canonical capability order, then device ID. A role that no permitted
+    device of this PC could ever run is left out: in a multiplayer game another PC does that
+    work. Disk is not a selection input. Search is bounded and fails explicitly, never approximately.
     """
     if not isinstance(config, OrchestratorConfig) or not isinstance(pipelines, PipelineCatalog):
         raise ConfigurationError("Expected validated configuration and pipeline catalog")
@@ -456,6 +476,15 @@ def resolve_configuration(config: OrchestratorConfig, hardware: HardwareSnapshot
         roles.append(role)
 
     devices = _device_candidates(config, hardware)
+    possible = {role: tuple(p for p in candidates[role] if any(
+        _ever_fits(p, config, hardware, device) for device in devices)) for role in roles}
+    if any(possible.values()):  # Otherwise the search below reports what is missing.
+        for role in [role for role in roles if not possible[role]]:
+            roles.remove(role)
+            for pipeline in candidates.pop(role):
+                excluded[pipeline.id] = ("This PC can never run it: too little memory, or no "
+                                         "suitable graphics card",)
+            reasons[role] = ("Not possible on this PC",)
     policies = (config.resources.residency,)
     evaluations = 0
     failures: dict[str, Any] = {}

@@ -3,7 +3,7 @@ name = "echocradle-orchestrator"
 version = "0.1.0"
 description = "EchoCradle Model Orchestrator: one local API for text, speech and (later) image/3D/audio models."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 license = { text = "MIT" }
 dependencies = []
 

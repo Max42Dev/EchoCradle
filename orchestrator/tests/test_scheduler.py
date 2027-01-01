@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from orchestrator.admission import RuntimeAdmission
-from orchestrator.scheduler import INTERACTIVE_ROLES, Scheduler
+from orchestrator.scheduler import INTERACTIVE_ROLES, Scheduler, Task
 from orchestrator.storage import ManagedStorage
 from test_resolution import config, hardware, pipeline
 
@@ -55,6 +55,8 @@ class Rig:
             resolved, self.storage, self.hosts, self.snapshot,
             lambda role: self.hosts[role].load(), retain=INTERACTIVE_ROLES)
         self.clock = [1000.0]
+        #: What having a model that is not loaded costs.
+        self.price: dict[str, float] = {}
         self.running: dict[str, object] = {}
         self.failed: dict[str, BaseException] = {}
         self.warmed: list[str] = []
@@ -75,7 +77,7 @@ class Rig:
             preempt=self.preempt, parallel=self.admission.parallel,
             idle=lambda: self.idled.append(self.clock[0]),
             places=lambda: places, here=lambda role: role not in missing,
-            loaded=self.admission.loaded,
+            price=lambda role: 0.0 if self.admission.loaded(role) else self.price.get(role, 30.0),
             clock=lambda: self.clock[0])
         self.provisioning: dict[str, Future] = {}
 
@@ -749,8 +751,8 @@ class Helper:
     def slots(self, role):
         return self.roles.get(role, 0)
 
-    def loaded(self, role):
-        return self.is_loaded
+    def price(self, role):
+        return 0.0 if self.is_loaded else 30.0
 
 
 def places_of(r, *keys):
@@ -792,14 +794,61 @@ def test_memory_short_here_sends_the_job_away(rig):
     assert r.hosts["agentic"].unloads == 0
 
 
-def test_without_a_helper_slot_this_pc_makes_room_as_before(rig):
+def test_a_job_waits_for_a_busy_pc_rather_than_unload_a_model(rig):
     r = rig({"agentic": 10, "image": 10}, resident={"agentic": 10}, places=(Helper(image=1),))
+    r.price["image"] = 90.0  # Load the picture model, and later the text model again.
     r.submit("chat", "agentic", "interactive")
     r.finish("chat")
     r.submit("one", "image")
-    r.submit("two", "image")
-    assert places_of(r, "one", "two") == ["helper", None]
-    assert r.hosts["agentic"].unloads == 1
+    r.submit("two", "image")  # 60 s of waiting are cheaper.
+    assert places_of(r, "one") == ["helper"]
+    assert r.phase("two") == ("waiting_resources", {"reason": "model_busy"})
+    assert r.hosts["agentic"].unloads == 0
+    r.submit("three", "image")  # Two jobs wait there already: now it is worth it.
+    assert places_of(r, "three") == [None] and r.hosts["agentic"].unloads == 1
+
+
+def test_little_memory_writes_everything_first(rig):
+    """The whole job list is known: the text model goes once, after the last text."""
+    r = rig({"agentic": 10, "image": 10}, resident={"agentic": 10})
+    r.scheduler.announce([Task("people", "agentic", "blocking"),
+                          Task("build", "agentic", "blocking", jobs=3),
+                          Task("faces", "image", "blocking", frozenset({"people"}), 2)])
+    r.scheduler.submit("text-1", "agentic", "blocking", task="people")
+    r.scheduler.pump()
+    r.finish("text-1")
+    r.scheduler.announce([], ["people"])
+    r.scheduler.submit("face-1", "image", "blocking", task="faces")
+    r.scheduler.pump()
+    assert r.phase("face-1")[0] == "waiting_resources"  # Between two texts of the builder.
+    for number in range(3):
+        r.scheduler.submit(f"build-{number}", "agentic", "blocking", task="build")
+        r.scheduler.pump()
+        r.finish(f"build-{number}")
+    assert r.hosts["agentic"].unloads == 0
+    r.scheduler.announce([], ["build"])
+    r.scheduler.pump()
+    assert places_of(r, "face-1") == [None] and r.hosts["agentic"].unloads == 1
+
+
+@pytest.mark.parametrize("total,places", [(32, ()), (16, (Helper(image=1),))])
+def test_more_memory_or_pcs_work_beside_the_writing(rig, total, places):
+    r = rig({"agentic": 10, "image": 10}, resident={"agentic": 10}, total=total, places=places)
+    r.scheduler.announce([Task("build", "agentic", "blocking", jobs=3)])
+    r.scheduler.submit("build-1", "agentic", "blocking", task="build")
+    r.submit("face", "image")
+    assert places_of(r, "build-1", "face") == [None, places[0].name if places else None]
+
+
+def test_announced_work_counts_for_the_longest_chain(rig):
+    r = rig({"image": 1, "animation": 1})
+    r.submit("running", "image")
+    r.scheduler.announce([Task("person", "image", "blocking"),
+                          Task("moves", "animation", "blocking", frozenset({"person"}))])
+    r.scheduler.submit("stone", "image", "blocking")
+    r.scheduler.submit("person", "image", "blocking", task="person")
+    r.finish("running")
+    assert places_of(r, "person") == [None]
 
 
 def test_the_last_text_slot_of_a_helper_is_the_players(rig):
@@ -857,3 +906,16 @@ def test_local_jobs_stay(rig):
     r.scheduler.submit("mine", "image", "blocking", local_only=True)
     r.scheduler.pump()
     assert places_of(r, "mine") == [None]
+
+
+def test_the_price_of_a_model_counts_what_must_go_for_it(rig):
+    r = rig({"agentic": 10, "image": 10, "image_to_3d": 4}, resident={"agentic": 10})
+    budget = r.admission.resolved.budget
+    budget.ai_vram_gib, budget.ai_ram_gib = 16, 64
+    r.admission.load_seconds.update(agentic=90, image=20, image_to_3d=30)
+    assert r.admission.price("image") == 20
+    r.submit("chat", "agentic", "interactive")
+    r.admission.load_seconds["agentic"] = 90
+    assert r.admission.price("agentic") == 0
+    assert r.admission.price("image") == 20 + 90
+    assert r.admission.price("image_to_3d") == 30  # Fits beside it.

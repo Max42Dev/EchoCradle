@@ -314,6 +314,10 @@ class ModelOrchestrator:
         """Whether the model of ``capability`` is resident now."""
         return self._admission.loaded(self._role(capability))
 
+    def price(self, capability: str | Modality) -> float:
+        """Seconds that having this model loaded costs (see ``RuntimeAdmission.price``)."""
+        return self._admission.price(self._role(capability))
+
     @contextmanager
     def admitted(self, ticket: Ticket) -> Iterator[Any]:
         """Run one job under an admitted ticket: load if needed, then yield the host."""

@@ -43,6 +43,8 @@ PHASES = frozenset({"queued", "waiting_dependency", "waiting_resources", "runnin
                     "waiting_tool"})
 BATCH_LIMIT = 32
 DEPENDENCY_LIMIT = 16
+#: Announced tasks of one plan.
+PLAN_LIMIT = 256
 #: Answer tokens of one text call (a reasoning call's thinking allowance comes on
 #: top, see ``TextModelParams.reasoning_allowance``); the per-call context window
 #: budget (prompt + images + allowance + max_tokens) is the binding limit below this.
@@ -328,7 +330,9 @@ class JobSpec:
     ``SUBJECTS``); only a ``living`` model can be the input of an ``animate_3d`` job.
 
     ``local_only``: this service runs the job itself and never passes it on to a peer
-    (see ``peers.py``, which sets it, so a job travels one step at most)."""
+    (see ``peers.py``, which sets it, so a job travels one step at most).
+
+    ``task`` (``<plan_id>/<ref>``): the announced task this job belongs to (``PlanSpec``)."""
 
     kind: Literal["text", "tts", "stt", "image", "image_to_3d", "animate_3d"]
     priority: str = "interactive"
@@ -360,13 +364,14 @@ class JobSpec:
     input_job: str | None = None
     ref: str | None = None
     local_only: bool = False
+    task: str | None = None
 
     def wire(self) -> dict[str, Any]:
         """The job as JSON for another service: what to do, without this service's IDs
         (session, inputs, dependencies), which the sender replaces."""
         names = (set(self.__dataclass_fields__)
                  - {"session_id", "turn_id", "input_artifact_id", "input_job", "depends_on",
-                    "ref", "idempotency_key", "streaming", "local_only"})
+                    "ref", "idempotency_key", "streaming", "local_only", "task"})
         default = JobSpec(kind=self.kind)
         # Fields that do not belong to the kind keep their default and are left out.
         changed = {name: getattr(self, name) for name in names
@@ -380,7 +385,7 @@ class JobSpec:
         (resolved by the service) and forbids sessions and per-job idempotency."""
         if not isinstance(data, dict):
             raise ServiceError("INVALID_SPEC", "Expected a job object.")
-        common = {"priority", "depends_on", "local_only"} | ({"ref"} if batch else set())
+        common = {"priority", "depends_on", "local_only", "task"} | ({"ref"} if batch else set())
         if type(data.get("local_only", False)) is not bool:
             raise ServiceError("INVALID_SPEC", "local_only must be boolean.")
         if data.get("priority") not in PRIORITIES:
@@ -393,11 +398,13 @@ class JobSpec:
         depends_on, input_job = _references(data, batch)
         meta = dict(priority=data["priority"], depends_on=depends_on,
                     ref=data["ref"] if batch else None,
-                    local_only=data.get("local_only", False))
+                    local_only=data.get("local_only", False),
+                    task=(string(data["task"], 128, empty=False)
+                          if data.get("task") is not None else None))
         if isinstance(data.get("kind"), str) and data["kind"] in VISUAL_KINDS:
             kind = data["kind"]
             allowed = {"kind", "seed", "deadline_ms", *common}
-            required = {"kind", "seed", *common - {"depends_on", "local_only"}}
+            required = {"kind", "seed", *common - {"depends_on", "local_only", "task"}}
             if not batch:
                 allowed.add("idempotency_key")
             if kind == "image":
@@ -663,6 +670,61 @@ class BatchSpec:
             parsed.append(spec)
         key = data.get("idempotency_key")
         return cls(tuple(parsed), string(key, 128, empty=False) if key is not None else None)
+
+
+@dataclass(frozen=True)
+class PlannedTask:
+    ref: str
+    kind: str
+    subject: str | None
+    priority: str
+    after: tuple[str, ...]
+    jobs: int
+
+
+@dataclass(frozen=True)
+class PlanSpec:
+    """What a caller is going to ask for, before the jobs exist: ``tasks`` (kind, number of
+    jobs, and the tasks whose answers they need) and, in an update, the tasks that are
+    ``done``. An update may add tasks and correct numbers. Jobs name their task (``task``);
+    the caller turns the answer of one task into the input of the next."""
+
+    tasks: tuple[PlannedTask, ...]
+    done: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, data: dict[str, Any]) -> PlanSpec:
+        fields(data, {"tasks", "done"})
+        tasks, done = data.get("tasks", []), data.get("done", [])
+        if (not isinstance(tasks, list) or not isinstance(done, list)
+                or len(tasks) > PLAN_LIMIT or len(done) > PLAN_LIMIT):
+            raise ServiceError("INVALID_SPEC", f"A plan holds at most {PLAN_LIMIT} tasks.")
+        return cls(tuple(cls._task(task) for task in tasks), tuple(map(_plan_ref, done)))
+
+    @staticmethod
+    def _task(data: Any) -> PlannedTask:
+        if not isinstance(data, dict):
+            raise ServiceError("INVALID_SPEC", "Expected a task object.")
+        fields(data, {"ref", "kind", "subject", "priority", "after", "jobs"},
+               {"ref", "kind", "priority"})
+        kind, subject, after = data["kind"], data.get("subject"), data.get("after", [])
+        if kind not in ("text", *VISUAL_KINDS):
+            raise ServiceError("INVALID_SPEC", "Tasks are text, image, image_to_3d or animate_3d.")
+        if (kind == "image_to_3d") != (subject is not None) or (
+                subject is not None and subject not in SUBJECTS):
+            raise ServiceError("INVALID_SPEC", "image_to_3d tasks name their subject.")
+        if data["priority"] not in PRIORITIES:
+            raise ServiceError("INVALID_SPEC", "Unknown priority.")
+        if not isinstance(after, list) or len(after) > DEPENDENCY_LIMIT:
+            raise ServiceError("INVALID_SPEC", "after lists the refs of other tasks.")
+        return PlannedTask(_plan_ref(data["ref"]), kind, subject, data["priority"],
+                           tuple(map(_plan_ref, after)), integer(data.get("jobs", 1), 0, 1000))
+
+
+def _plan_ref(value: Any) -> str:
+    if not isinstance(value, str) or not _REF.fullmatch(value):
+        raise ServiceError("INVALID_SPEC", "A task ref is 1..64 [A-Za-z0-9_.-] characters.")
+    return value
 
 
 def _is_uuid(value: str) -> bool:

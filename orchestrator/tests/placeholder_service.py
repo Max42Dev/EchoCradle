@@ -110,6 +110,7 @@ def main(arguments: list[str]) -> int:
     def load(self: Any) -> dict[str, Any]:
         self.facade = facade(
             stop=lambda: None, regrow=lambda: None, loaded=lambda role: True,
+            price=lambda role: 0.0,
             text=PlaceholderText(port, seconds),
             resolved=SimpleNamespace(selections=selections, to_dict=lambda: {}),
             capabilities=lambda: {"capabilities": states, "provisioning": {}},

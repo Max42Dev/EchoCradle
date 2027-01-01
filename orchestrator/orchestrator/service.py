@@ -55,16 +55,17 @@ from orchestrator.hosts.decision import DecisionInputError
 from orchestrator.hosts.text import ContextLimitError, ImageInputError
 from orchestrator.images import (IMAGE_MEDIA_TYPES, IMAGES_BYTES_LIMIT, ImageError,
                                  inspect_image, text_only, tool_images)
+from orchestrator.multiplayer import Guest, Host
 from orchestrator.paths import model_store_dir
 from orchestrator.peers import PeerFailed, Peers, Work
 from orchestrator.runtimes import RuntimeCatalog
-from orchestrator.scheduler import INTERACTIVE_ROLES, Away, Scheduler
+from orchestrator.scheduler import INTERACTIVE_ROLES, Away, Scheduler, Task
 from orchestrator.service_protocol import (
     ARTIFACT_LIMIT, BATCH_LIMIT, DECISION_QUESTIONS_LIMIT, INPUT_KINDS, JSON_LIMIT,
     MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES, PROTOCOL_VERSION, SITUATION_LIMIT, TERMINAL,
     TEXT_OUTPUT_LIMIT, TOOL_LIMIT, TTL_SECONDS, VISUAL_KINDS,
     VISUAL_LIMIT,
-    BatchSpec, DecisionSpec, JobSpec, ServiceError,
+    BatchSpec, DecisionSpec, JobSpec, PlanSpec, ServiceError,
     decode, decode_value, encode, envelope, fields, integer, session_spec, string, uuid_string,
 )
 from orchestrator.store import ModelStore
@@ -76,6 +77,13 @@ KIND_ROLES = {"text": "agentic", "tts": "tts", "stt": "stt", "image": "image",
 #: ``image_to_3d`` subject -> admission role (objects: Dust; living: the reconstruction).
 SUBJECT_ROLES = {"object": "object_3d", "living": "image_to_3d"}
 ROLES = (*KIND_ROLES.values(), "object_3d")
+#: All that other PCs of a multiplayer game may use: what this one can do, jobs, files.
+FRIEND_PATHS = ("/v1/health/", "/v1/capabilities", "/v1/sessions", "/v1/jobs", "/v1/artifacts")
+FRIEND_KINDS = ("text", *VISUAL_KINDS)
+SESSIONS_LIMIT = 16
+PLANS_LIMIT = 32
+#: A plan whose caller sent nothing for this long is dropped.
+PLAN_SECONDS = 120.0
 #: Role -> the key of its capabilities/diagnostics entry (text jobs use the kind name).
 ROLE_KEYS = {"agentic": "text", "animation": "animate_3d"}
 #: Jobs that may run on other PCs at the same time (each waits in a thread of its own).
@@ -205,12 +213,24 @@ class StoreWriterLock:
             self._file = None
 
 
-def _authorize(scope: dict[str, Any], token: str, config: ServiceConfig) -> None:
+def _from_friend(request: Any) -> bool:
+    return request.scope.get("friend") is True
+
+
+def _authorize(scope: dict[str, Any], token: str, friend_token: str,
+               config: ServiceConfig) -> None:
     headers: dict[bytes, list[bytes]] = {}
     for key, value in scope.get("headers", []):
         headers.setdefault(key.lower(), []).append(value)
     auth = headers.get(b"authorization", [])
     expected = f"Bearer {token}".encode("ascii")
+    if (len(auth) == 1
+            and hmac.compare_digest(auth[0], f"Bearer {friend_token}".encode("ascii"))):
+        # Another PC of the game; its requests come through that PC's own port number.
+        if not scope["path"].startswith(FRIEND_PATHS):
+            raise ServiceError("FORBIDDEN", "Not for other PCs.", 403)
+        scope["friend"] = True
+        return
     if len(auth) != 1 or not hmac.compare_digest(auth[0], expected):
         raise ServiceError("UNAUTHORIZED", "Bearer authentication required.", 401)
     hosts = headers.get(b"host", [])
@@ -238,15 +258,16 @@ def _authorize(scope: dict[str, Any], token: str, config: ServiceConfig) -> None
 class _BoundaryMiddleware:
     """Authenticate before reading; count chunked bodies before FastAPI parses."""
 
-    def __init__(self, app: Any, token: str, config: ServiceConfig) -> None:
+    def __init__(self, app: Any, token: str, friend_token: str, config: ServiceConfig) -> None:
         self.app, self.token, self.config = app, token, config
+        self.friend_token = friend_token
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         try:
-            _authorize(scope, self.token, self.config)
+            _authorize(scope, self.token, self.friend_token, self.config)
             if scope["type"] == "websocket":
                 await self.app(scope, receive, send)
                 return
@@ -268,7 +289,9 @@ class _BoundaryMiddleware:
                     raise ServiceError("PAYLOAD_TOO_LARGE", "Body exceeds its byte limit.", 413)
             # Buffer one bounded body before routing, including unrecognized routes.
             body = bytearray()
-            body_deadline = asyncio.get_running_loop().time() + 5
+            # A friend's upload comes over the internet.
+            body_deadline = asyncio.get_running_loop().time() + (
+                60 if scope.get("friend") else 5)
             while True:
                 remaining = body_deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
@@ -393,6 +416,14 @@ class _Batch:
     job_ids: tuple[str, ...]
     request_hash: str
     idempotency_key: str | None = None
+
+
+@dataclass
+class _Plan:
+    """Announced tasks (scheduler keys) of one caller and when it was last heard of."""
+
+    tasks: set[str] = field(default_factory=set)
+    touched: float = 0.0
 
 
 @dataclass
@@ -569,8 +600,12 @@ class _Runtime:
         }
         self.executors["peers"] = concurrent.futures.ThreadPoolExecutor(
             max_workers=PEER_JOBS, thread_name_prefix="peers")
-        self.peers = Peers(instance_id=self.instance_id, pipeline=self._pipeline,
-                           changed=self._peers_changed)
+        self.peers = Peers(pipeline=self._pipeline, changed=self._peers_changed)
+        #: The multiplayer game this PC takes part in.
+        self.multiplayer: Host | Guest | None = None
+        #: What friends' orchestrators show to send jobs here (see ``FRIEND_PATHS``).
+        self.friend_token = secrets.token_urlsafe(32)
+        self.plans: dict[str, _Plan] = {}
         self.scheduler: Scheduler | None = None
         self.startup_task: asyncio.Task[Any] | None = None
         self.housekeeping: asyncio.Task[Any] | None = None
@@ -762,7 +797,7 @@ class _Runtime:
                 parallel=self._parallel,
                 places=self.peers.places,
                 here=lambda role: self._pipeline(role) is not None,
-                loaded=lambda role: self.facade.loaded(role),
+                price=lambda role: self.facade.price(role),
             )
         return self.scheduler
 
@@ -775,17 +810,51 @@ class _Runtime:
         pipeline = self.facade.resolved.selections.get(role) if self.facade else None
         return pipeline.id if pipeline is not None else None
 
-    async def join_peer(self, port: int, token: str | None) -> None:
-        """Let the orchestrator on ``port`` run jobs for this one; without ``token`` it is
-        read from that service's token file."""
-        self.require_ready()
-        if token is None:
-            try:
-                token = service_token.read_token(port)
-            except (OSError, ValueError):
-                raise ServiceError("PEER_UNAVAILABLE",
-                                   "No standalone service runs on that port.", 503) from None
-        await self.native_call("peers", self.peers.join, port, token)
+    async def open_multiplayer(self, create: Callable[[], Host | Guest]) -> dict[str, Any]:
+        """Host or join a game (``create`` blocks until the connection stands)."""
+        if self._stopping():
+            raise ServiceError("NOT_READY", "The service is draining.", 503)
+        await self.close_multiplayer()
+        line = await self.native_call("peers", create)
+        if self._stopping() or self.multiplayer is not None:
+            await self.native_call("peers", line.close)
+            raise ServiceError("CONFLICT", "Another connection was made meanwhile.", 409)
+        self.multiplayer = line
+        return line.describe()
+
+    async def close_multiplayer(self) -> None:
+        line, self.multiplayer = self.multiplayer, None
+        if line is not None:
+            await self.native_call("peers", line.close)
+
+    def announce(self, identifier: str, spec: PlanSpec) -> dict[str, Any]:
+        """Add a plan or correct it: the scheduler then knows what is coming."""
+        plan = self.plans.get(identifier)
+        if plan is None:
+            if len(self.plans) >= PLANS_LIMIT:
+                raise ServiceError("RESOURCE_BUSY", "Too many plans.", 429)
+            plan = self.plans[identifier] = _Plan()
+        plan.touched = time.monotonic()
+        keys = {task.ref: f"{identifier}/{task.ref}" for task in spec.tasks}
+        done = {f"{identifier}/{ref}" for ref in spec.done}
+        self._new_scheduler().announce([Task(
+            keys[task.ref],
+            SUBJECT_ROLES[task.subject] if task.subject else KIND_ROLES[task.kind],
+            task.priority, frozenset(f"{identifier}/{ref}" for ref in task.after), task.jobs)
+            for task in spec.tasks], done)
+        plan.tasks = (plan.tasks | set(keys.values())) - done
+        if not plan.tasks:
+            del self.plans[identifier]
+        return {"plan_id": identifier, "open": len(plan.tasks)}
+
+    def forget_plan(self, identifier: str) -> None:
+        plan = self.plans.pop(identifier, None)
+        if plan is not None:
+            self._new_scheduler().announce([], plan.tasks)
+
+    def _price(self, role: str) -> float | None:
+        price = getattr(self.facade, "price", None) if self._pipeline(role) else None
+        return round(price(role), 1) if callable(price) else None
 
     def _parallel(self, role: str) -> int:
         """Jobs of ``role`` that run at once (its selected pipeline's ``parallel_jobs``)."""
@@ -928,6 +997,7 @@ class _Runtime:
                 "state": "queued" if self.state == "starting" else (
                     "unsupported"),
                 "loaded": loaded, "warm": loaded, "slots": self._parallel(capability),
+                "price": self._price(capability),
                 **self.diagnostics["planned"].get(kind, {}),
                 **diagnostic, **self.diagnostics["actual"].get(kind, {}),
             }
@@ -944,7 +1014,7 @@ class _Runtime:
                         "preload": {name: dict(entry) for name, entry in self.preloads.items()}},
             "kinds": kinds, **self.diagnostics,
             "limits": {
-                "sessions": 4, "queued_active_jobs": ACTIVE_LIMIT,
+                "sessions": SESSIONS_LIMIT, "queued_active_jobs": ACTIVE_LIMIT,
                 "retained_jobs": RETAINED_LIMIT, "batch_jobs": BATCH_LIMIT,
                 "json_bytes": JSON_LIMIT, "tool_bytes": TOOL_LIMIT,
                 "pcm_upload_bytes": PCM_LIMIT, "artifact_bytes": ARTIFACT_LIMIT,
@@ -969,6 +1039,18 @@ class _Runtime:
                           if self.state == "ready" and callable(
                               getattr(self.facade, "residency", None)) else None),
         }
+
+    def friend_view(self) -> dict[str, Any]:
+        """The capabilities for another PC: what it can do, nothing about the machine."""
+        full = self.capabilities()
+        private = ("reasons", "error", "message")
+        def public(entry: dict[str, Any]) -> dict[str, Any]:
+            if "subjects" in entry:
+                return {"subjects": {k: public(v) for k, v in entry["subjects"].items()}}
+            return {k: v for k, v in entry.items() if k not in private}
+        return {"service_instance_id": self.instance_id, "protocol_version": PROTOCOL_VERSION,
+                "state": self.state, "probe": {},
+                "kinds": {kind: public(entry) for kind, entry in full["kinds"].items()}}
 
     def visual_availability(self) -> dict[str, dict[str, Any]]:
         """Visual capability entries by role key (objects: ``object_3d``)."""
@@ -1190,7 +1272,8 @@ class _Runtime:
         if (capability["state"] in ("unsupported", "disabled", "unavailable")
                 and (spec.local_only or not self.peers.offers(role))):
             raise ServiceError("UNSUPPORTED_KIND", "Capability is not enabled.")
-        if spec.image_parts() and capability.get("vision") is not True:
+        if (spec.image_parts() and capability.get("vision") is not True
+                and (spec.local_only or not self.peers.offers(role))):
             raise ServiceError("VISION_UNSUPPORTED", "The agentic model cannot see images.")
         session = self.get_session(spec.session_id) if spec.session_id else None
         if spec.json_schema is not None and session and session.tools:
@@ -1297,7 +1380,10 @@ class _Runtime:
             # refuses the job before anything is registered.
             entry = self._new_scheduler().submit(
                 job.id, job.role, spec.priority, pending, group=spec.conversation_id,
-                local_only=spec.local_only)
+                local_only=spec.local_only, task=spec.task)
+            plan = self.plans.get((spec.task or "").partition("/")[0])
+            if plan is not None:
+                plan.touched = time.monotonic()
         except ValueError as exc:
             raise ServiceError("DEPENDENCY_FAILED", "A dependency already failed.", 409) from exc
         self.jobs[job.id] = job
@@ -1932,6 +2018,8 @@ class _Runtime:
             def loaded(job: _Job = job) -> None:
                 job.ready_at = time.monotonic()
                 job.deadline = job.ready_at + job.spec.deadline_ms / 1000
+                if self.scheduler is not None:
+                    self.scheduler.ready(job.id)
                 service_log.record(log, "ready", job=job.id[:8])
 
             ticket.on_loaded = loaded
@@ -2055,6 +2143,13 @@ class _Runtime:
         while True:
             await asyncio.sleep(0.2)
             self.prune()
+            for identifier, plan in list(self.plans.items()):
+                if any((job.spec.task or "").startswith(identifier) and job.state not in TERMINAL
+                       for job in self.jobs.values()):
+                    plan.touched = time.monotonic()
+                elif time.monotonic() - plan.touched >= PLAN_SECONDS:
+                    log.warning("Plan %s was abandoned", identifier)
+                    self.forget_plan(identifier)
             for job in list(self.jobs.values()):
                 if job.state not in TERMINAL and time.monotonic() >= job.deadline:
                     self.cancel_job(job, deadline=True)
@@ -2112,6 +2207,7 @@ class _Runtime:
             # A task cancellation is not proof that native loading/inference ended.
             if self.native_pending:
                 await asyncio.gather(*self.native_pending, return_exceptions=True)
+            await self.close_multiplayer()
             await self.loop.run_in_executor(self.executors["peers"], self.peers.close)
             if self.startup_task and self.startup_task not in pending:
                 await asyncio.gather(self.startup_task, return_exceptions=True)
@@ -2161,7 +2257,8 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.service = runtime
-    app.add_middleware(_BoundaryMiddleware, token=token, config=config)
+    app.add_middleware(_BoundaryMiddleware, token=token, friend_token=runtime.friend_token,
+                       config=config)
 
     @app.exception_handler(ServiceError)
     async def service_error(request: Request, exc: ServiceError) -> Any:
@@ -2200,15 +2297,15 @@ def create_app(
                             status_code=200 if runtime.state == "ready" else 503)
 
     @app.get("/v1/capabilities")
-    async def capabilities() -> dict[str, Any]:
-        return runtime.capabilities()
+    async def capabilities(request: Request) -> dict[str, Any]:
+        return runtime.friend_view() if _from_friend(request) else runtime.capabilities()
 
     @app.post("/v1/sessions", status_code=201)
     async def create_session(request: Request) -> dict[str, Any]:
         if runtime.state in ("draining", "stopped"):
             raise ServiceError("NOT_READY", "The service is draining.", 503)
         tools = session_spec(await body(request))
-        if len(runtime.sessions) >= 4:
+        if len(runtime.sessions) >= SESSIONS_LIMIT:
             raise ServiceError("RESOURCE_BUSY", "Session quota exhausted.", 429)
         identifier = str(uuid4())
         runtime.sessions[identifier] = _Session(identifier, tools)
@@ -2232,23 +2329,53 @@ def create_app(
     async def decide(request: Request) -> dict[str, Any]:
         return await runtime.decide(DecisionSpec.parse(await body(request)))
 
-    @app.post("/v1/peers", status_code=201)
-    async def join_peer(request: Request) -> dict[str, Any]:
-        data = await body(request)
-        fields(data, {"port", "token"}, {"port"})
-        token = data.get("token")
-        await runtime.join_peer(integer(data["port"], 1, 65535),
-                                None if token is None else string(token, 256, empty=False))
-        return {"peers": runtime.peers.describe()}
+    @app.get("/v1/multiplayer")
+    async def multiplayer() -> dict[str, Any]:
+        line = runtime.multiplayer
+        return {"role": None} if line is None else line.describe()
 
-    @app.delete("/v1/peers/{name}")
-    async def leave_peer(name: str) -> dict[str, Any]:
-        await runtime.native_call("peers", runtime.peers.leave, name)
-        return {"peers": runtime.peers.describe()}
+    @app.post("/v1/multiplayer/host", status_code=201)
+    async def host_game(request: Request) -> dict[str, Any]:
+        data = await body(request)
+        fields(data, {"port", "game_port"}, {"port", "game_port"})
+        port, game = integer(data["port"], 0, 65535), integer(data["game_port"], 1, 65535)
+        return await runtime.open_multiplayer(lambda: Host(
+            port=port, game_port=game, arrived=runtime.peers.join, left=runtime.peers.leave))
+
+    @app.post("/v1/multiplayer/join", status_code=201)
+    async def join_game(request: Request) -> dict[str, Any]:
+        data = await body(request)
+        fields(data, {"invitation", "name"}, {"invitation", "name"})
+        invitation, name = string(data["invitation"], 512, empty=False), string(data["name"], 80)
+        return await runtime.open_multiplayer(lambda: Guest(
+            invitation, name=name, service_port=config.port, token=runtime.friend_token))
+
+    @app.delete("/v1/multiplayer")
+    async def leave_game() -> dict[str, Any]:
+        await runtime.close_multiplayer()
+        return {"role": None}
+
+    @app.post("/v1/plans", status_code=201)
+    async def new_plan(request: Request) -> dict[str, Any]:
+        runtime.require_ready()
+        return runtime.announce(str(uuid4()), PlanSpec.parse(await body(request)))
+
+    @app.post("/v1/plans/{plan_id}")
+    async def correct_plan(plan_id: str, request: Request) -> dict[str, Any]:
+        runtime.require_ready()
+        return runtime.announce(uuid_string(plan_id), PlanSpec.parse(await body(request)))
+
+    @app.delete("/v1/plans/{plan_id}")
+    async def drop_plan(plan_id: str) -> dict[str, Any]:
+        runtime.forget_plan(plan_id)
+        return {"plan_id": plan_id, "open": 0}
 
     @app.post("/v1/jobs", status_code=202)
     async def submit_job(request: Request) -> dict[str, Any]:
-        job = runtime.submit(JobSpec.parse(await body(request)))
+        spec = JobSpec.parse(await body(request))
+        if _from_friend(request) and not (spec.local_only and spec.kind in FRIEND_KINDS):
+            raise ServiceError("FORBIDDEN", "Not for other PCs.", 403)
+        job = runtime.submit(spec)
         return runtime.job_snapshot(job)
 
     @app.post("/v1/batches", status_code=202)
@@ -2510,7 +2637,8 @@ def main(argv: list[str] | None = None) -> int:
             "mode": "a", "encoding": "utf-8", "errors": "backslashreplace",
             "formatter": "service",
         }
-        for name in (log.name, "orchestrator.admission", "orchestrator.peers"):
+        for name in (log.name, "orchestrator.admission", "orchestrator.peers",
+                     "orchestrator.multiplayer"):
             logging_config["loggers"][name] = {
                 "handlers": ["default", "service"], "level": "INFO", "propagate": False,
             }

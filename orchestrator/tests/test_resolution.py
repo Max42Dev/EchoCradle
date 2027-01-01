@@ -342,3 +342,18 @@ def test_a_managed_swap_file_grows_to_an_eighth_of_the_drive(monkeypatch):
     assert resolution._swap_growth_gib(20) == 0
     files[0] = "C:\\pagefile.sys 1024 4096"  # Set by hand: it keeps its size.
     assert resolution._swap_growth_gib(12) == 0
+
+
+def test_a_pc_without_enough_memory_for_a_role_leaves_it_out() -> None:
+    """Another PC may do that work (multiplayer); full memory now is no reason."""
+    catalog = PipelineCatalog([pipeline("text", vram=12), pipeline("picture", "image", vram=4),
+                               pipeline("voice", "tts", 0, 0.8)])
+    small = replace(hardware(8), total_ram_gib=32)
+    result = resolve_configuration(config(), small, catalog)
+    assert set(result.selections) == {"image", "tts"}
+    assert result.reasons["agentic"] == ("Not possible on this PC",)
+    busy = HardwareSnapshot((GPUDevice("cuda:0", 24, 2),), 32, 1, 123)
+    assert set(resolve_configuration(config(), busy, catalog).selections) == {
+        "agentic", "image", "tts"}
+    without_gpu = HardwareSnapshot((), 32, 1, 123)
+    assert set(resolve_configuration(config(), without_gpu, catalog).selections) == {"tts"}

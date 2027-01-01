@@ -169,6 +169,40 @@ class RuntimeAdmission:
             return (role in self._leases and role not in self._loading
                     and self.hosts[role].loaded_model_id is not None)
 
+    def price(self, role: str) -> float:
+        """Seconds that having ``role`` loaded costs: nothing if it is, else its load, plus
+        loading again what must go for it (the cheapest idle models). Arithmetic on the
+        estimates, without a probe: for comparing PCs, never for admission."""
+        # Atomic copies instead of the lock, like ``status``: the event loop asks this.
+        if (role in self._leases and role not in self._loading
+                and self.hosts[role].loaded_model_id is not None):
+            return 0.0
+        seconds = self._reload_cost(role)
+        pipeline, budget = self.resolved.selections[role], self.resolved.budget
+        others = [other for other in list(self._leases) if other != role]
+        for resource, limit in (("vram", budget.ai_vram_gib), ("ram", budget.ai_ram_gib)):
+            cap = self._cap(role)
+            # A split takes what is there, down to its smallest size.
+            needed = (self._least_vram(role) if cap is not None and resource == "vram"
+                      else float((pipeline.peak_vram_gib if resource == "vram"
+                                  else pipeline.peak_ram_gib) or 0))
+            held = {other: (self._least_vram(other) if self._cap(other) is not None
+                            and resource == "vram" else self._share(other, resource))
+                    for other in others}
+            missing = needed + sum(held.values()) - limit
+            for other in sorted(others, key=self._reload_cost):
+                if missing <= 0:
+                    break
+                if held[other] > 0:
+                    missing -= held[other]
+                    seconds += self._reload_cost(other)
+                    others.remove(other)
+        return seconds
+
+    def _least_vram(self, role: str) -> float:
+        placement = self.resolved.selections[role].placement
+        return placement.gpu_base_vram_gib + MIN_EXPERT_CACHE_GIB
+
     def active(self, role: str) -> bool:
         with self._condition:
             return role in self._active
@@ -316,6 +350,9 @@ class RuntimeAdmission:
         """Seconds to load ``other`` again: measured, else ~1 s per resident GiB."""
         if other in self.load_seconds:
             return self.load_seconds[other]
+        if self._cap(other) is not None:
+            plan = self.resolved.selections[other].placement.plan(self._cap(other))
+            return plan.vram_gib + plan.ram_gib
         return self._share(other, "vram") + self._share(other, "ram")
 
     def _victims(self, role: str, protected: frozenset[str],
