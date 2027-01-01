@@ -2334,7 +2334,7 @@ namespace EchoCradle.Rpg
             {
                 float statusH = TextHeight(_placesStatus, _statusStyle, 500f, 34f);
                 bottom -= statusH;
-                GUI.Label(new Rect(Screen.width - 508f, bottom, 500f, statusH), _placesStatus, _statusStyle);
+                DrawNote(new Rect(Screen.width - 508f, bottom, 500f, statusH), _placesStatus, _statusStyle);
                 bottom -= 4f;
             }
             if (_busy)

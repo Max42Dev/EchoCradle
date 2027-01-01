@@ -72,7 +72,7 @@ namespace EchoCradle.Rpg
             // The same hue, dark enough for white text.
             Color.RGBToHSV(new Color(r / 255f / solid, g / 255f / solid, b / 255f / solid), out float hue, out float saturation, out _);
             Color ground = Color.HSVToRGB(hue, Mathf.Min(saturation * 1.3f, 0.6f), 0.11f);
-            ground.a = 0.86f;
+            ground.a = 0.95f; // A bright scene behind it must not wash out the text.
             return ground;
         }
 
