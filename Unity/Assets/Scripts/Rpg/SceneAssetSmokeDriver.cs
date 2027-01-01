@@ -18,6 +18,7 @@ namespace EchoCradle.Rpg
     /// With --scene-asset-smoke-quick it talks, walks into the next place and talks again.
     /// With --scene-asset-smoke-feel it talks with somebody (soft background) and fights until a blow lands.
     /// With --scene-asset-smoke-bag it wishes for things, looks at the bag, gives, drops and carries too much.
+    /// With --scene-asset-smoke-npcs the NPCs decide for themselves; in all other runs they stand still.
     /// With --scene-asset-smoke-motion it stops after the animation checks (everybody's idle, the player's walk, run, jump).
     /// </summary>
     public sealed partial class SceneAssetSmokeDriver : MonoBehaviour
@@ -134,6 +135,13 @@ namespace EchoCradle.Rpg
             if (Array.IndexOf(args, "--scene-asset-smoke-bag") >= 0)
             {
                 yield return CheckBag(report, steps);
+                Finish(report, steps.All(x => (bool?)x["ok"] == true));
+                yield break;
+            }
+
+            if (Array.IndexOf(args, "--scene-asset-smoke-npcs") >= 0)
+            {
+                yield return CheckNpcs(steps);
                 Finish(report, steps.All(x => (bool?)x["ok"] == true));
                 yield break;
             }

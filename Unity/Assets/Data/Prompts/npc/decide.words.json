@@ -1,0 +1,61 @@
+{
+  "question": "What does {self} do next?",
+  "nobody": "nobody.",
+  "away": "away",
+  "only_heard": "heard but not seen",
+  "options": {
+    "move_to": { "name": "go to {target}", "text": "walk to {target} and look at it" },
+    "wander": { "name": "wander", "text": "walk around slowly nearby" },
+    "idle": { "name": "stay", "text": "stand still and watch" },
+    "greet": { "name": "greet {target}", "text": "say a short hello to {target}" },
+    "talk": { "name": "talk to {target}", "text": "go to {target} and start a conversation" },
+    "follow": { "name": "follow {target}", "text": "walk along with {target}" },
+    "attack": { "name": "attack {target}", "text": "start a fight with {target}" },
+    "flee": { "name": "run away from {target}", "text": "flee from {target} because of danger" }
+  },
+  "beings": {
+    "person": "a person",
+    "stranger": "a stranger",
+    "enemy": "a dangerous enemy",
+    "monster": "a monster",
+    "dangerous_monster": "a dangerous monster"
+  },
+  "feelings": {
+    "friend": "{self} trusts {target} a lot.",
+    "trust": "{self} trusts {target} a little.",
+    "distrust": "{self} does not trust {target}.",
+    "hate": "{self} is angry with {target}.",
+    "fear": "{self} is afraid of {target}."
+  },
+  "doing": {
+    "idle": "is standing still",
+    "wander": "is walking around",
+    "greet": "is greeting {target}",
+    "talk": "is talking with {target}",
+    "follow": "is walking along with {target}",
+    "move_to": "is walking to {target}",
+    "attack": "is fighting {target}",
+    "flee": "is running away from {target}",
+    "walk": "is walking",
+    "run": "is running",
+    "comes_closer": "is coming closer",
+    "goes_away": "is walking away"
+  },
+  "acts": {
+    "greet": "{self} greeted {target}.",
+    "talk": "{self} talked with {target}.",
+    "said": "{self} said to {target}: \"{text}\"",
+    "hit": "{self} hit {target}.",
+    "missed": "{self} attacked {target} and missed.",
+    "down": "{self} defeated {target}.",
+    "flee": "{self} ran away from {target}."
+  },
+  "where": {
+    "front": "in front",
+    "behind": "behind",
+    "left": "on the left",
+    "right": "on the right"
+  },
+  "metres": { "one": "1 metre", "many": "{text} metres" },
+  "ago": { "seconds": "{text} seconds ago", "minute": "1 minute ago", "minutes": "{text} minutes ago" }
+}

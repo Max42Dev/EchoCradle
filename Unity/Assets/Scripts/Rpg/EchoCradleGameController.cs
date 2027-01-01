@@ -230,6 +230,8 @@ namespace EchoCradle.Rpg
                 gameObject.AddComponent<SceneAssetSmokeDriver>();
             }
 
+            NpcsAreActive = !_automated; // The NPC play-test switches them on itself.
+
             _companionBootstrapTask = BootstrapOrchestratorAsync();
         }
 
@@ -446,6 +448,7 @@ namespace EchoCradle.Rpg
             if (_phase != GamePhase.Exploring) return;
 
             HandleExplorationMovementAndHotkeys();
+            UpdateNpcs();
             UpdateFeel();
         }
 
@@ -1423,6 +1426,7 @@ namespace EchoCradle.Rpg
                 {
                     SimulationResult res = RpgSimulation.ResolveAttack(_repo, _repo.Campaign.PlayerEntityId, target.EntityId);
                     if (res.Ok) Strike(target.EntityId, res.Check != null && res.Check.Band != CheckOutcomeBand.Miss);
+                    PlayerStruck(target.EntityId, res);
                     AppendFeed(res.Message);
                     _narratorBanner = res.Message;
                     PlaySfx(_sfxCombat);
@@ -1444,6 +1448,7 @@ namespace EchoCradle.Rpg
             {
                 (string reply, List<string> effects) = await _agentService.ConverseWithNpcAsync(_repo, npcId, message, null, _appCts.Token);
                 LastNpcReplySeconds = replyClock.Elapsed.TotalSeconds;
+                PlayerTalked(npcId, message, reply);
                 Debug.Log("NPC_REPLY seconds=" + LastNpcReplySeconds.ToString("F1") + " background=\"" + _placesWork + "\"");
                 CharacterRecord npc = _repo.Characters.TryGetValue(npcId, out CharacterRecord c) ? c : null;
                 string speaker = npc != null ? npc.Name : npcId;
@@ -1527,6 +1532,7 @@ namespace EchoCradle.Rpg
                 _groundRegionId = _repo.CurrentRegion.Id;
                 StandOnGround();
             }
+            BindNpcs();
             StartPlacesWork();
         }
 
@@ -1746,6 +1752,8 @@ namespace EchoCradle.Rpg
                 {
                     GameObject go = Spawn(id, kind, label, subtitle, position, footprint, rotation, solid, fitAs);
                     if (kind == WorldObjectKind.Player) player = go;
+                    else if (go != null && (kind == WorldObjectKind.Npc || kind == WorldObjectKind.Monster))
+                        go.transform.rotation = Quaternion.Euler(0f, _repo.Characters[id].FacingYaw, 0f);
                 });
 
                 if (missing != null)
@@ -1809,7 +1817,7 @@ namespace EchoCradle.Rpg
                         false, AppearanceKind.Object);
                 else
                     visit(ch.Id, ch.IsHostile ? WorldObjectKind.Monster : WorldObjectKind.Npc, ch.Name, $"{ch.Role} ({ch.Mood})", ch.Position,
-                        Footprint(ch.Scale), FaceCamera, true, null);
+                        Footprint(ch.Scale), Quaternion.identity, true, null);
             }
         }
 
@@ -2256,6 +2264,8 @@ namespace EchoCradle.Rpg
                 float guiY = Screen.height - sp.y;
                 bool isSelected = _selectedTarget != null && _selectedTarget.EntityId == v.EntityId;
                 string txt = isSelected ? v.SelectedLabel : v.DisplayLabel;
+                string does = NpcStatus(v.EntityId);
+                if (does.Length > 0) txt += " " + does;
                 _measured.text = txt;
                 float bw = Mathf.Max(84f, _tagStyle.CalcSize(_measured).x + 8f);
                 DrawTag(new Rect(sp.x - bw * 0.5f, guiY - 24f, bw, 24f), txt);

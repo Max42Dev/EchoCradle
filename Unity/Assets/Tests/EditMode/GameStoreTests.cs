@@ -56,6 +56,9 @@ public sealed class GameStoreTests
         {
             ["npc/talk"] = Player().Set("input", "Hello"),
             ["npc/greeting"] = Player(),
+            ["npc/approach"] = Player().Set("npc.memories", "").Set("npc.sees", "nobody."),
+            ["npc/chat"] = Empty(Player(), "npc.memories", "other.name", "other.role", "other.mood", "other.personality", "other.goals"),
+            ["npc/decide"] = Empty(Player(), "self.kind", "npc.things", "npc.doing", "npc.memories", "npc.sees"),
             ["narrator/action"] = store.Values(PromptAudience.PlayerFacing).Set("input", "Look"),
             ["storyteller/wake"] = store.Values(PromptAudience.PlayerFacing),
             ["director/beat"] = store.Values(PromptAudience.Author).Set("events.new", "\n- x"),

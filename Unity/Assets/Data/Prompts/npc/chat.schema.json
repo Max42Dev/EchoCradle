@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "lines": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": { "type": "string", "maxLength": 240, "description": "What one of them says, in turns. Only the words, without the name." }
+    }
+  },
+  "required": ["lines"],
+  "additionalProperties": false
+}

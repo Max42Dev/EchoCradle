@@ -1,0 +1,22 @@
+{
+  "decisionSeconds": 5,
+  "longestErrandSeconds": 20,
+  "minShare": 0.2,
+  "wanderRadius": 10,
+  "wanderSpeed": 1.3,
+  "walkSpeed": 3,
+  "runSpeed": 6,
+  "followDistance": 2.4,
+  "talkDistance": 2,
+  "strikeDistance": 1.7,
+  "secondsBetweenBlows": 2.5,
+  "fleeDistance": 14,
+  "greetAgainSeconds": 180,
+  "talkAgainSeconds": 180,
+  "saveSeconds": 15,
+  "longestCompanySeconds": 30,
+  "visitAgainSeconds": 120,
+  "mercySeconds": 60,
+  "rememberSeconds": 90,
+  "rememberTalkSeconds": 600
+}

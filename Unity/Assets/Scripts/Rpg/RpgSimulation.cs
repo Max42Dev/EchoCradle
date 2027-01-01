@@ -13,6 +13,8 @@ namespace EchoCradle.Rpg
         public ActionCheckResult Check { get; set; }
         public int XpAwarded { get; set; }
         public string EventId { get; set; } = "";
+        /// <summary>The player lost a fight and woke up later.</summary>
+        public bool PlayerKnockedOut { get; set; }
         public JObject Data { get; set; } = new JObject();
 
         public static SimulationResult Fail(string code, string message) =>
@@ -114,7 +116,9 @@ namespace EchoCradle.Rpg
             }
         }
 
-        public static SimulationResult ResolveAttack(WorldRepository repo, string attackerId, string defenderId)
+        /// <summary>One blow. The same rules for the player, people and monsters, on both sides.</summary>
+        /// <param name="witnesses">Who noticed it; everybody in the place when null.</param>
+        public static SimulationResult ResolveAttack(WorldRepository repo, string attackerId, string defenderId, IReadOnlyCollection<string> witnesses = null)
         {
             lock (repo.SyncRoot)
             {
@@ -142,8 +146,13 @@ namespace EchoCradle.Rpg
                     attacker, repo.Manifest, repo.Rng, attrId, combatSkill?.Id, target, equipBonus, ep.Id);
 
                 string integrityId = ProgressionKernel.GetIntegrityResourceId(repo.Manifest);
-                repo.AdvanceTime(2);
-                defender.IsHostile = true;
+                bool byPlayer = attacker.Kind == EntityKind.Player, atPlayer = defender.Kind == EntityKind.Player;
+                // Only what the player does takes game time by itself; the clock runs for all others.
+                if (byPlayer) repo.AdvanceTime(2);
+                // Hostile means: fights with the player.
+                CharacterRecord enemy = byPlayer ? defender : atPlayer ? attacker : null;
+                bool looksDifferent = enemy != null && !enemy.IsHostile;
+                if (enemy != null) enemy.IsHostile = true;
                 AdjustRelationship(defender, attacker.Id, trustDelta: -3, fearDelta: 1, note: "Attacked in combat");
 
                 var msgParts = new List<string>();
@@ -194,7 +203,8 @@ namespace EchoCradle.Rpg
                 int xp = 0;
                 if (defender.IsDefeated || attacker.IsDefeated)
                 {
-                    if (defender.IsDefeated) defender.Mood = "defeated";
+                    if (defender.IsDefeated && !atPlayer) defender.Mood = "defeated";
+                    looksDifferent = true;
                     if (attacker.IsDefeated && attacker.Kind != EntityKind.Player) attacker.Mood = "defeated";
                     bool won = defender.IsDefeated && !attacker.IsDefeated;
                     xp = repo.CloseEpisodeAndAward(ep.Id, objectiveCompleted: won, discoveryMade: false, attacker.Id, defender.Id);
@@ -209,20 +219,25 @@ namespace EchoCradle.Rpg
                 }
 
                 // Player incapacitation recovery policy: never hard-lock; wake up battered after time loss.
-                if (attacker.Kind == EntityKind.Player && attacker.IsDefeated)
+                CharacterRecord fighter = byPlayer ? attacker : atPlayer ? defender : null;
+                bool knockedOut = fighter != null && fighter.IsDefeated;
+                if (knockedOut)
                 {
-                    if (attacker.Progression.Resources.TryGetValue(integrityId, out ResourcePoolState pool))
+                    if (fighter.Progression.Resources.TryGetValue(integrityId, out ResourcePoolState pool))
                         pool.Current = Math.Max(1, pool.Maximum / 3);
-                    attacker.IsDefeated = false;
+                    fighter.IsDefeated = false;
                     repo.AdvanceTime(60);
-                    msgParts.Add($"{attacker.Name} was knocked out, losing an hour before staggering back up.");
+                    msgParts.Add($"{fighter.Name} was knocked out, losing an hour before staggering back up.");
                 }
 
                 string fullSummary = string.Join(" ", msgParts);
                 DurableEvent ev = repo.RecordEvent("combat.exchange",
-                    fullSummary.Replace($" ({check.Summary})", "").Replace($" (+{xp} XP)", ""), attacker.Id, defender.Id, detail: fullSummary);
-                repo.BumpSceneVersion();
-                return SimulationResult.Success(fullSummary, check, xp, ev.Id);
+                    fullSummary.Replace($" ({check.Summary})", "").Replace($" (+{xp} XP)", ""), attacker.Id, defender.Id,
+                    witnesses == null || witnesses.Contains(repo.Campaign.PlayerEntityId), witnesses, fullSummary);
+                if (looksDifferent) repo.BumpSceneVersion(); // Not for every blow: it makes the whole scene new.
+                SimulationResult result = SimulationResult.Success(fullSummary, check, xp, ev.Id);
+                result.PlayerKnockedOut = knockedOut;
+                return result;
             }
         }
 
@@ -463,9 +478,12 @@ namespace EchoCradle.Rpg
                 if (prop.Scale == null || prop.Scale.Y <= 0.1f) prop.Scale = new Vec3Data(1.6f, 1.4f, 1.6f);
             }
             foreach (CharacterRecord ch in characters ?? Array.Empty<CharacterRecord>())
+            {
+                if (ch.Kind != EntityKind.Player && IsZero(ch.Position)) ch.FacingYaw = 180f; // Towards the arriving player.
                 ch.Position = ch.Kind == EntityKind.Player
                     ? new Vec3Data(region.SpawnPoint.X, 0f, region.SpawnPoint.Z)
                     : Keep(ch.Position, 1.4f, ch.IsHostile ? 26f : 13f);
+            }
             foreach (ItemRecord item in groundItems ?? Array.Empty<ItemRecord>())
                 if (string.IsNullOrEmpty(item.OwnerEntityId)) item.Position = Keep(item.Position, 1f, 18f);
         }

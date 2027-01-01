@@ -7,6 +7,9 @@ change or restart is needed.
 | --- | --- |
 | `npc/talk` + `.tools` | A character answers the player |
 | `npc/greeting` | What the player says when starting a talk |
+| `npc/decide` + `.words` | What an NPC or monster knows when it decides what to do next, every few seconds (the fast decision model, not Qwen4). `.words.json` has the question, the options and the short texts the situation is put together from |
+| `npc/approach` | An NPC walks up to the player and speaks first |
+| `npc/chat` + `.schema` | Two NPCs talk with each other |
 | `narrator/action` + `.tools` | The player types a free action |
 | `director/beat` + `.tools` | The world reacts to what the player did |
 | `god/command` + `.tools` | God Mode |
@@ -65,7 +68,7 @@ Read from the save when used (`Scripts/Rpg/GameStore.cs`).
 `mood`, `inventory`, `relationships`, `nearby`, `region.name`, `region.summary`, `memories.summary`,
 `memories.recent`, `conversation.summary`. For pictures it is the thing shown: `name`, `appearance`.
 
-Some files get extra values from their caller: `input`, `events.new`, `god.world`, `area.*`, `place.*`, `builder.notes`, `world.heavens`, `retry`,
+Some files get extra values from their caller: `npc.*` (what an NPC sees, does and noticed just now), `other.*` (whom it talks with), `input`, `events.new`, `god.world`, `area.*`, `place.*`, `builder.notes`, `world.heavens`, `retry`,
 `recorded`, `missing`, `question`, `opening`, `text`, `words`.
 
 Memories, events and the player's lines in `# history` start with a mark made by the game, for example

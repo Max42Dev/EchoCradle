@@ -142,6 +142,36 @@ public sealed class OrchestrationTransportTests
         }
     }
 
+    [Test]
+    public async Task Decide_ReturnsTheChancesInTheOrderAsked_AndRejectsOtherAnswers()
+    {
+        using (var service = new FakeService())
+        {
+            OrchestratorClient client = await OrchestratorClient.ConnectAsync(service.Url, "test-token");
+            var options = new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("wander", "walk around"), new KeyValuePair<string, string>("greet Mara", "say hello")
+            };
+            try
+            {
+                service.Chances = new JObject { ["greet Mara"] = 0.75, ["wander"] = 0.25 };
+                Assert.That(await client.DecideAsync("Pim sees Mara.", "What next?", options), Is.EqualTo(new[] { 0.25, 0.75 }));
+                Assert.That((string)service.Decision.SelectToken("questions.next.type"), Is.EqualTo("choice"));
+                Assert.That((string)service.Decision.SelectToken("questions.next.options['greet Mara']"), Is.EqualTo("say hello"));
+                foreach (JObject bad in new[] { new JObject { ["greet Mara"] = 1 }, new JObject { ["wander"] = 0.5, ["fly"] = 0.5 }, new JObject { ["wander"] = "x", ["greet Mara"] = 1 } })
+                {
+                    service.Chances = bad;
+                    Assert.That(async () => await client.DecideAsync("s", "q", options),
+                        Throws.InstanceOf<OrchestratorException>().With.Property("Code").EqualTo("PROTOCOL_ERROR"));
+                }
+                options.Add(options[0]);
+                Assert.That(async () => await client.DecideAsync("s", "q", options),
+                    Throws.InstanceOf<OrchestratorException>().With.Property("Code").EqualTo("INVALID_SPEC"), "No option twice.");
+            }
+            finally { await client.CloseAsync(); }
+        }
+    }
+
     /// <summary>Points ECHOCRADLE_HOME (where token files live) to an empty folder during a test.</summary>
     private sealed class TemporaryHome : IDisposable
     {
@@ -670,6 +700,7 @@ public sealed class OrchestrationTransportTests
         /// <summary>Jobs report running until then.</summary>
         public DateTime RunningUntil = DateTime.MinValue;
         public int Submissions;
+        public JObject Chances, Decision;
         public int Deletes, Cancels, Shutdowns;
 
         public FakeService()
@@ -882,6 +913,11 @@ public sealed class OrchestrationTransportTests
                         response.Headers["X-Sample-Rate"] = "24000";
                         response.Headers["X-Sample-Count"] = "2";
                         response.Headers["X-Content-SHA256"] = BadDigest ? "wrong" : (string)Snapshot()["result"]["sha256"];
+                    }
+                    else if (path == "/v1/decide")
+                    {
+                        using (var reader = new StreamReader(request.InputStream)) Decision = JObject.Parse(await reader.ReadToEndAsync());
+                        body["answers"] = new JObject { ["next"] = new JObject { ["type"] = "choice", ["probabilities"] = Chances } };
                     }
                     else if (path == "/v1/control/shutdown") Shutdowns++;
                     raw = raw ?? Encoding.UTF8.GetBytes(body.ToString(Newtonsoft.Json.Formatting.None));

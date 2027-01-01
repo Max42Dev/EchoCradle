@@ -263,6 +263,7 @@ namespace EchoCradle.Rpg
             _surfaces.Clear();
             _map.Dispose();
             ForgetFeel();
+            ForgetNpcs();
             _skyTo = null;
             _sky?.ShowMenu();
             _wantedPlace = null;
@@ -452,6 +453,8 @@ namespace EchoCradle.Rpg
                     var go = new GameObject(label);
                     go.transform.SetParent(place.Entities.transform, false);
                     go.transform.localPosition = OnGround(ground, position);
+                    if (kind == WorldObjectKind.Npc || kind == WorldObjectKind.Monster)
+                        go.transform.localRotation = Quaternion.Euler(0f, _repo.Characters[id].FacingYaw, 0f);
                     if (!_sceneAssets.TrySpawn(plan, id, go.transform, footprint, rotation, fitAs, out _)) Destroy(go);
                 });
         }
@@ -502,6 +505,7 @@ namespace EchoCradle.Rpg
             _wantedPlace = null;
             _borderMessageUntil = 0f;
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            TakeFollowersAlong(next, shift);
             RpgSimulation.EnterPlace(_repo, next.Id, new Vec3Data(position.x, 0f, position.z));
             _groundRegionId = next.Id; // Same height on both sides of the border.
             _camera.Shift(shift);

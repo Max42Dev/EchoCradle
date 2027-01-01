@@ -3,6 +3,7 @@
   "rootNamespace": "EchoCradle",
   "references": [
     "EchoCradle.CharacterPreview",
+    "Unity.AI.Navigation",
     "Unity.RenderPipelines.Core.Runtime",
     "Unity.RenderPipelines.Universal.Runtime"
   ],
