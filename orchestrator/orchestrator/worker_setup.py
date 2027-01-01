@@ -37,7 +37,7 @@ from typing import Any
 
 from .deployment import RuntimeAssets
 from .errors import OrchestratorError
-from .paths import app_dir
+from .paths import FAST_DISK_FILE, app_dir
 from .runtimes import RuntimeCatalog
 from .store import ModelStore
 
@@ -241,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
         staged.write_text(json.dumps(deployment, indent=4) + "\n", encoding="utf-8")
         staged.replace(args.output)
         print(f"[setup] wrote {args.output}", flush=True)
+        if (home / FAST_DISK_FILE).exists():
+            (home / FAST_DISK_FILE).unlink()  # That copy no longer matches this setup.
+            print("[setup] copy the models and visual.json to the fast disk again to use it", flush=True)
     except (SetupError, OrchestratorError, OSError, KeyError, json.JSONDecodeError) as exc:
         print(f"[setup] failed: {exc}", file=sys.stderr)
         return 1
