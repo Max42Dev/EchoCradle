@@ -697,7 +697,7 @@ namespace EchoCradle.Rpg
 
         /// <summary>
         /// Genre-neutral offline seed generator used ONLY when <c>OrchestratorClient</c> is null
-        /// (e.g. headless EditMode unit tests or explicit <c>--offline-fallback</c> flag).
+        /// (headless EditMode unit tests, or the service could not be started).
         /// Contains zero sci-fi or genre-specific nouns like 'Control Node' or 'Medkit'.
         /// </summary>
         private static void PopulateOfflineDeterministicRegion(

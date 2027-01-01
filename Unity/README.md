@@ -125,7 +125,7 @@ model/runtime licences before shipping.
 
 The game uses a standalone service that is already running (see `orchestrator/README.md`)
 and starts its own only when there is none. It finds the service by its token file;
-`--orchestrator 127.0.0.1:PORT` insists on one port. With `--orchestrator-config`, `--orchestrator-python`
+`--orchestrator 127.0.0.1:PORT` looks at one port first; the game still starts its own when none runs. With `--orchestrator-config`, `--orchestrator-python`
 or `--orchestrator-root` the game always starts its own. Never place a
 token in config, arguments or source. Attached clients never shut down the
 service; owned clients request graceful shutdown and contain descendants in a

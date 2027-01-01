@@ -42,13 +42,12 @@ namespace EchoCradle.Rpg
             Debug.Log("SCENE_ASSET_SMOKE_START " + _out);
 
             float boot = Time.realtimeSinceStartup + 300f;
-            while (!_game.CompanionReady && Array.IndexOf(args, "--offline-fallback") < 0 && Time.realtimeSinceStartup < boot) yield return new WaitForSeconds(0.5f);
+            while (!_game.CompanionReady && Time.realtimeSinceStartup < boot) yield return new WaitForSeconds(0.5f);
             report["companionReady"] = _game.CompanionReady;
             report["objectMeshPipeline"] = _game.SceneAssets.ObjectMeshPipelineId;
             report["livingMeshPipeline"] = _game.SceneAssets.LivingMeshPipelineId;
             report["imagePipeline"] = _game.SceneAssets.ImagePipelineId;
 
-            if (Array.IndexOf(args, "--offline-fallback") >= 0) _game.SuspendPlacesForTest(); // Nothing can be made in the background.
             float started = Time.realtimeSinceStartup;
             Task enter = load != null
                 ? _game.LoadSavedWorldAsync(load)

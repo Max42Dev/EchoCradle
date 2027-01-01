@@ -55,6 +55,21 @@ namespace EchoCradle.Orchestration
             });
         }
 
+        /// <summary>
+        /// The running service the game uses: the one on <paramref name="port"/> when given, else any on
+        /// this PC. Null when none runs, so the caller starts one. Throws when the service on the given
+        /// port runs but cannot be used.
+        /// </summary>
+        public static async Task<OwnedOrchestrator> FindRunningAsync(int? port, CancellationToken cancellationToken = default)
+        {
+            if (port is int wanted)
+            {
+                try { return await AttachAsync(wanted, cancellationToken).ConfigureAwait(false); }
+                catch (OrchestratorException error) when (error.Code == "ORCHESTRATOR_NOT_RUNNING") { }
+            }
+            return await AttachToRunningAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         private static async Task<bool> ListensAsync(int port)
         {
             using (var probe = new TcpClient())
@@ -78,6 +93,8 @@ namespace EchoCradle.Orchestration
                 string token;
                 try { token = File.ReadAllText(TokenPath(port)).Trim(); }
                 catch (Exception) { throw new OrchestratorException("ORCHESTRATOR_NOT_RUNNING"); }
+                // A service that was killed leaves its token file behind.
+                if (!await ListensAsync(port).ConfigureAwait(false)) throw new OrchestratorException("ORCHESTRATOR_NOT_RUNNING");
                 using (var answer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
                     // A running service answers at once, also while it still loads models.

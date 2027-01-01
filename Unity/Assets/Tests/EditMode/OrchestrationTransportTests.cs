@@ -213,6 +213,28 @@ public sealed class OrchestrationTransportTests
     }
 
     [Test]
+    public async Task FindRunning_NothingOnTheGivenPort_UsesAnotherServiceOrNone()
+    {
+        using (new TemporaryHome())
+        using (var service = new FakeService())
+        {
+            var unused = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            unused.Start();
+            int dead = ((IPEndPoint)unused.LocalEndpoint).Port;
+            unused.Stop();
+            Assert.That(await OwnedOrchestrator.FindRunningAsync(dead), Is.Null, "No service: the game starts one.");
+            File.WriteAllText(OwnedOrchestrator.TokenPath(dead), "old-token");
+            Assert.That(await OwnedOrchestrator.FindRunningAsync(dead), Is.Null, "A killed service: the game starts one.");
+
+            File.WriteAllText(OwnedOrchestrator.TokenPath(new Uri(service.Url).Port), "test-token");
+            OwnedOrchestrator game = await OwnedOrchestrator.FindRunningAsync(dead);
+            Assert.That(game, Is.Not.Null, "Only one service can own the models, so a running one is used.");
+            Assert.That(game.IsOwned, Is.False);
+            await game.CloseAsync();
+        }
+    }
+
+    [Test]
     public async Task Attach_NoServiceOnThePort_FailsClearly()
     {
         using (new TemporaryHome())

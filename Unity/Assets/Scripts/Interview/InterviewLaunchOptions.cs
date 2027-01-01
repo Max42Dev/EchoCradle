@@ -13,7 +13,7 @@ namespace EchoCradle.Interview
         public string PackageRoot { get; }
         public string ConfigPath { get; }
 
-        /// <summary>Port of the running service to use (<c>--orchestrator 127.0.0.1:PORT</c>); null finds a running one or starts an own one.</summary>
+        /// <summary>Port to look at first for a running service (<c>--orchestrator 127.0.0.1:PORT</c>). When none runs, the game starts its own.</summary>
         public int? OrchestratorPort { get; }
 
         /// <summary>The command line describes the service to start, so a running one is not used instead.</summary>

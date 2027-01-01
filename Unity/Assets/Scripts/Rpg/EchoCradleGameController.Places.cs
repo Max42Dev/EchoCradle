@@ -392,10 +392,12 @@ namespace EchoCradle.Rpg
                 _modelsCts = stop;
                 try
                 {
-                    Task<PreparationResult> preparing = _sceneAssets.PrepareRegionAsync(RegionAppearancePlan.Build(_repo, region.Id), stop.Token, background: true);
+                    RegionAppearancePlan plan = RegionAppearancePlan.Build(_repo, region.Id);
+                    Task<PreparationResult> preparing = _sceneAssets.PrepareRegionAsync(plan, stop.Token, background: true);
                     if (IsUrgent(region)) await RaiseModelsAsync(token);
                     PreparationResult result = await preparing;
-                    if (result.Ok) _modelTries.Remove(region.Id);
+                    // Without the AI service a stored animation cannot be shown: that is a failed try too, or it would be tried forever.
+                    if (result.Ok && _sceneAssets.IsReady(plan)) _modelTries.Remove(region.Id);
                     else _modelTries[region.Id] = ModelTries(region) + 1;
                     return result;
                 }

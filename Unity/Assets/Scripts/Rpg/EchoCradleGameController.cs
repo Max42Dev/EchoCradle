@@ -328,24 +328,13 @@ namespace EchoCradle.Rpg
 
         private async Task BootstrapOrchestratorAsync()
         {
-            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--offline-fallback") >= 0)
-            {
-                _companionReady = false;
-                _companionStatus = "Offline deterministic mode (--offline-fallback); only already-generated 3D models can be shown.";
-                RebuildAgentServices(null);
-                _sceneAssets.Configure(null, null, null, null);
-                return;
-            }
-
             _companionStatus = "Connecting to local Model Orchestrator…";
             StartupTiming.Mark("orchestrator-spawn");
             OwnedOrchestrator owner = null;
             try
             {
-                if (_launchOptions.OrchestratorPort is int port)
-                    owner = await OwnedOrchestrator.AttachAsync(port, _appCts.Token);
-                else if (!_launchOptions.StartsOwnService)
-                    owner = await OwnedOrchestrator.AttachToRunningAsync(_appCts.Token);
+                if (!_launchOptions.StartsOwnService)
+                    owner = await OwnedOrchestrator.FindRunningAsync(_launchOptions.OrchestratorPort, _appCts.Token);
                 if (owner == null)
                     owner = await OwnedOrchestrator.StartAsync(
                         _launchOptions.Python,
@@ -413,7 +402,7 @@ namespace EchoCradle.Rpg
                 {
                     _companionStatus = "Cannot use the Model Orchestrator at 127.0.0.1:" + port + " (" +
                         (ex is OrchestratorException failure ? failure.Code : ex.GetType().Name) +
-                        "). Start it first, or start the game without --orchestrator.";
+                        "). Stop it, or start the game without --orchestrator.";
                     Debug.LogError(_companionStatus);
                 }
                 RebuildAgentServices(null);
