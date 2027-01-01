@@ -66,6 +66,28 @@ namespace EchoCradle.Rpg
             foreach (PlaceWay way in ways)
                 Pave(ground, new Curve { Points = way.Points, Width = way.Width, Line = new MapLine { Name = way.Name, Surface = way.Surface } }, ground.Bank);
             Level(ground, sites);
+            SinkUnderBridges(ground);
+        }
+
+        /// <summary>The ground stays below a bridge where it begins and ends on land.</summary>
+        private static void SinkUnderBridges(PlaceGround ground)
+        {
+            foreach (Bridge bridge in ground.Bridges)
+            foreach (Vector3 p in bridge.Points)
+                Sink(ground, new PlaceBox(new Vector2(p.x, p.z), bridge.Width, bridge.Width, 0f), p.y - Bridge.Above);
+        }
+
+        /// <summary>No ground under the box, nor in the squares its sides cut, lies higher. The border never changes.</summary>
+        public static void Sink(PlaceGround ground, PlaceBox box, float most)
+        {
+            const float reach = 1.42f; // The diagonal of a square of the ground.
+            (Vector2 low, Vector2 high) = box.Cover();
+            for (int iz = Mathf.Max(2, PointAt(low.y - reach)); iz <= Mathf.Min(N - 3, PointAt(high.y + reach) + 1); iz++)
+            for (int ix = Mathf.Max(2, PointAt(low.x - reach)); ix <= Mathf.Min(N - 3, PointAt(high.x + reach) + 1); ix++)
+            {
+                int i = PlaceGround.Index(ix, iz);
+                if (ground.Heights[i] > most && box.Distance(new Vector2(ix - PlaceGround.Half - 1, iz - PlaceGround.Half - 1)) < reach) ground.Heights[i] = most;
+            }
         }
 
         /// <summary>Paints an area with its surface; later areas and all ways lie on top.</summary>
@@ -453,10 +475,18 @@ namespace EchoCradle.Rpg
                 {
                     level[k] = TerrainNoise.Lerp(level[a], level[b], b == a ? 0f : (k - a) / (float)(b - a));
                     Vector2 p = path.Points[k];
-                    if (Mathf.Abs(p.x) <= PlaceGround.Half + 0.5f && Mathf.Abs(p.y) <= PlaceGround.Half + 0.5f)
-                        bridge.Points.Add(new Vector3(p.x, level[k] + 0.06f, p.y));
+                    if (!Inside(p)) // Exactly to the border: the neighbour builds the other half.
+                    {
+                        Vector2 q = k > a && Inside(path.Points[k - 1]) ? path.Points[k - 1] : k < b && Inside(path.Points[k + 1]) ? path.Points[k + 1] : p;
+                        if (q == p) continue;
+                        float Share(float from, float to) => Mathf.Abs(to) <= PlaceGround.Half ? 1f : (PlaceGround.Half - Mathf.Abs(from)) / (Mathf.Abs(to) - Mathf.Abs(from));
+                        p = Vector2.Lerp(q, p, Mathf.Min(Share(q.x, p.x), Share(q.y, p.y)));
+                    }
+                    bridge.Points.Add(new Vector3(p.x, level[k] + Bridge.Above, p.y));
                 }
-                if (bridge.Points.Count > 1) ground.Bridges.Add(bridge);
+                if (bridge.Points.Count < 2) continue;
+                LiftOverOthers(ground.Bridges, bridge);
+                ground.Bridges.Add(bridge);
             }
             level = Smoothed(level, 10);
             Along(path, half + 4f, (i, d, at) =>
@@ -473,6 +503,43 @@ namespace EchoCradle.Rpg
                 float show = (1f - TerrainNoise.Step(half - 0.6f, half + 0.7f, d)) * inner * (bank[i] > -0.5f && dry ? 1f : 0f);
                 Paint(ground, i, show, surface);
             });
+        }
+
+        /// <summary>Bridges over the same liquid have the same height: where they cross or share their way, the later one lies on top.</summary>
+        private static void LiftOverOthers(List<Bridge> others, Bridge bridge)
+        {
+            const float apart = 0.04f;
+            float width = bridge.Width;
+            var touches = new bool[others.Count];
+            for (int i = 0; i < bridge.Points.Count; i++)
+            {
+                Vector3 p = bridge.Points[i];
+                var near = new List<float>();
+                for (int o = 0; o < others.Count; o++)
+                {
+                    // Already up where the edges meet: the next point is up to 1.5 m away.
+                    float closest = (width + others[o].Width) * 0.5f + 0.5f + 1.6f, height = float.NaN;
+                    foreach (Vector3 q in others[o].Points)
+                    {
+                        float d = new Vector2(p.x - q.x, p.z - q.z).magnitude;
+                        if (d < closest) { closest = d; height = q.y; }
+                    }
+                    if (float.IsNaN(height)) continue;
+                    near.Add(height);
+                    touches[o] |= Mathf.Abs(height - p.y) < 0.3f;
+                }
+                near.Sort();
+                foreach (float height in near)
+                    if (Mathf.Abs(p.y - height) < apart) p.y = height + apart;
+                bridge.Points[i] = p;
+            }
+            // Their sides, ends and posts do not lie in one plane either.
+            float more = 0.03f * touches.Count(t => t);
+            if (more == 0f) return;
+            bridge.Width += 2f * more;
+            List<Vector3> old = bridge.Points.ToList();
+            for (int i = 0; i < old.Count; i++)
+                bridge.Points[i] += more * (old[Mathf.Min(i + 1, old.Count - 1)] - old[Mathf.Max(i - 1, 0)]).normalized;
         }
 
         private static float BankAt(float[] bank, Vector2 p)

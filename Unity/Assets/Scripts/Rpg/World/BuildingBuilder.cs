@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -66,6 +67,13 @@ namespace EchoCradle.Rpg
             return walls + (asset.Roof == "gable" ? (narrow * 0.5f + 0.6f) * 0.85f + 0.2f : asset.Roof == "dome" ? 0.3f + narrow * 0.4f : asset.Roof == "flat" ? 0.9f : 0f);
         }
 
+        /// <summary>Metres up per metre on a gable roof.</summary>
+        public static float RoofRise(MapAsset asset)
+        {
+            float half = Mathf.Min(asset.Width, asset.Depth) * 0.5f + 0.6f;
+            return (half * 0.85f + 0.35f) / half;
+        }
+
         public static Mesh Build(MapAsset spot, uint seed)
         {
             var parts = new Parts();
@@ -84,12 +92,12 @@ namespace EchoCradle.Rpg
             float hw = w * 0.5f, hd = d * 0.5f;
             parts.Box(1, new Vector3(-hw - 0.12f, -Foundation, -hd - 0.12f), new Vector3(hw + 0.12f, 0.08f, hd + 0.12f));
             for (int f = 1; f < floors; f++)
-                parts.Box(1, new Vector3(-hw - 0.05f, f * Storey - 0.2f, -hd - 0.05f), new Vector3(hw + 0.05f, f * Storey, hd + 0.05f));
+                parts.Box(1, new Vector3(-hw - 0.05f, f * Storey - 0.2f, -hd - 0.05f), new Vector3(hw + 0.05f, f * Storey + 0.02f, hd + 0.05f)); // A little above the tops of the walls below.
             foreach (int sx in new[] { -1, 1 })
             foreach (int sz in new[] { -1, 1 })
             {
                 var c = new Vector3(sx * hw, 0f, sz * hd);
-                parts.Box(1, c + new Vector3(-0.2f, 0f, -0.2f), c + new Vector3(0.2f, top, 0.2f));
+                parts.Box(1, c + new Vector3(-0.2f, 0f, -0.2f), c + new Vector3(0.2f, top + 0.03f, 0.2f));
             }
             Roof(parts, spot.Roof, hw, hd, top);
             var mesh = new Mesh { name = spot.Name, indexFormat = IndexFormat.UInt32, subMeshCount = 3 };
@@ -111,16 +119,19 @@ namespace EchoCradle.Rpg
             for (int b = 0; b < bays; b++)
             {
                 float x0 = left + b * bay, x1 = x0 + bay, y0 = f * Storey, y1 = y0 + Storey, mid = (x0 + x1) * 0.5f;
+                float foot = f == 0 ? -0.04f : y0; // Lower than the posts and door frames, inside the foundation.
                 float half, low, high;
                 bool isDoor = f == 0 && b == door;
                 if (isDoor) { half = DoorWidth * 0.5f; low = y0; high = y0 + DoorHeight; }
                 else if (bay > 1.8f && (floors > 1 || TerrainNoise.Random(b, f, seed) < 0.75f))
                 { half = Mathf.Min(window, bay - 0.9f) * 0.5f; low = y0 + 1f; high = y0 + 2.4f; }
-                else { parts.Box(0, new Vector3(x0, y0, 0f), new Vector3(x1, y1, Wall)); continue; }
-                parts.Box(0, new Vector3(x0, y0, 0f), new Vector3(mid - half, y1, Wall));
-                parts.Box(0, new Vector3(mid + half, y0, 0f), new Vector3(x1, y1, Wall));
-                parts.Box(0, new Vector3(mid - half, high, 0f), new Vector3(mid + half, y1, Wall));
-                parts.Box(0, new Vector3(mid - half, y0, 0f), new Vector3(mid + half, low, Wall));
+                else { parts.Box(0, new Vector3(x0, foot, 0f), new Vector3(x1, y1, Wall)); continue; }
+                // The hole in the wall is a little bigger than the opening: its sides end behind the frame, not in its faces.
+                const float g = 0.02f;
+                parts.Box(0, new Vector3(x0, foot, 0f), new Vector3(mid - half - g, y1, Wall));
+                parts.Box(0, new Vector3(mid + half + g, foot, 0f), new Vector3(x1, y1, Wall));
+                parts.Box(0, new Vector3(mid - half - g, high + g, 0f), new Vector3(mid + half + g, y1, Wall));
+                if (!isDoor) parts.Box(0, new Vector3(mid - half - g, foot, 0f), new Vector3(mid + half + g, low - g, Wall));
                 // Frame around the opening.
                 const float r = 0.12f, o = Wall + 0.06f;
                 parts.Box(1, new Vector3(mid - half - r, low, -0.02f), new Vector3(mid - half, high + r, o));
@@ -192,19 +203,41 @@ namespace EchoCradle.Rpg
         public static Mesh Deck(Bridge bridge)
         {
             var parts = new Parts();
-            float half = bridge.Width * 0.5f + 0.2f;
-            for (int i = 0; i < bridge.Points.Count - 1; i++)
+            float half = bridge.Width * 0.5f + 0.213f; // Uneven, so it never lies in the plane of a wall.
+            List<Vector3> points = bridge.Points.Where((p, i) => i == 0 || (p - bridge.Points[i - 1]).magnitude > 0.01f).ToList();
+            if (points.Count < 2) points.Add(points[0] + Vector3.forward * 0.1f);
+            int last = points.Count - 1;
+            // To the right at every point; the pieces meet exactly, so nothing lies inside or over another piece.
+            var right = new Vector3[points.Count];
+            for (int i = 0; i <= last; i++)
             {
-                Vector3 a = bridge.Points[i], b = bridge.Points[i + 1], along = b - a;
-                if (along.magnitude < 0.01f) continue;
-                parts.Frame = Matrix4x4.TRS(a, Quaternion.LookRotation(along), Vector3.one);
-                float length = along.magnitude + 0.12f;
-                parts.Box(0, new Vector3(-half, -0.3f, 0f), new Vector3(half, 0f, length));
-                foreach (int s in new[] { -1, 1 })
+                Vector3 before = Along(Mathf.Max(0, i - 1)), after = Along(Mathf.Min(last - 1, i)), middle = (before + after).normalized;
+                right[i] = Vector3.Cross(Vector3.up, middle) / Mathf.Max(0.7f, Vector3.Dot(middle, after));
+            }
+            Vector3 Along(int i) => new Vector3(points[i + 1].x - points[i].x, 0f, points[i + 1].z - points[i].z).normalized;
+            void Beam(float x0, float x1, float y0, float y1)
+            {
+                Vector3 P(int x, int y, int i) => points[i] + right[i] * (x == 0 ? x0 : x1) + Vector3.up * (y == 0 ? y0 : y1);
+                for (int i = 0; i < last; i++)
                 {
-                    parts.Box(0, new Vector3(s * half - 0.08f, 0.85f, 0f), new Vector3(s * half + 0.08f, 0.98f, length));
-                    if (i % 2 == 0) parts.Box(0, new Vector3(s * half - 0.1f, -0.3f, 0f), new Vector3(s * half + 0.1f, 1.05f, 0.2f));
+                    parts.Quad(0, P(0, 1, i), P(0, 1, i + 1), P(1, 1, i + 1), P(1, 1, i));
+                    parts.Quad(0, P(0, 0, i + 1), P(0, 0, i), P(1, 0, i), P(1, 0, i + 1));
+                    parts.Quad(0, P(0, 0, i + 1), P(0, 1, i + 1), P(0, 1, i), P(0, 0, i));
+                    parts.Quad(0, P(1, 0, i), P(1, 1, i), P(1, 1, i + 1), P(1, 0, i + 1));
                 }
+                parts.Quad(0, P(0, 0, 0), P(0, 1, 0), P(1, 1, 0), P(1, 0, 0));
+                parts.Quad(0, P(1, 0, last), P(1, 1, last), P(0, 1, last), P(0, 0, last));
+            }
+            Beam(-half, half, -0.3f, 0f);
+            foreach (int s in new[] { -1, 1 })
+            {
+                Beam(s * half - 0.08f, s * half + 0.08f, 0.85f, 0.98f);
+                for (int i = 0; i < last; i += 2)
+                {
+                    parts.Frame = Matrix4x4.TRS(points[i], Quaternion.LookRotation(Along(i)), Vector3.one);
+                    parts.Box(0, new Vector3(s * half - 0.1f, -0.33f, -0.02f), new Vector3(s * half + 0.1f, 1.05f, 0.18f));
+                }
+                parts.Frame = Matrix4x4.identity;
             }
             var mesh = new Mesh { name = "Bridge", indexFormat = IndexFormat.UInt32 };
             mesh.SetVertices(parts.Vertices);
