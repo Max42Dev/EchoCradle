@@ -23,6 +23,7 @@ echocradle-service = "orchestrator.service:main"
 
 [project.gui-scripts]
 echocradle-config = "orchestrator.configuration_gui:main"
+echocradle-inspector = "orchestrator.inspector:main"
 
 [build-system]
 requires = ["setuptools>=68"]

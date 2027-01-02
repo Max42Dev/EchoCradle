@@ -117,6 +117,24 @@ preview, explicit confirmation and revalidation. Today's default draft cannot
 resolve; an all-disabled control-plane-only draft can. Non-cleanup configuration
 operations do not instantiate `ModelStore` or open `ManagedStorage`.
 
+## The inspector
+
+`python -m orchestrator.inspector` (or installed `echocradle-inspector`) opens a window that
+shows what the running orchestrator does, refreshed every 5 seconds:
+
+- the queue: running jobs at the bottom, the next one just above them;
+- this PC and every PC connected to it, each with its VRAM and RAM to scale, the part the
+  orchestrator may use, and the loaded models with what they hold now;
+- a line from each job to its model. A dashed line is where a waiting job would run as things
+  are now; the scheduler decides only when it can start.
+
+Point at a model to see its jobs. Memory is measured per process (`usage.py`, Windows); a
+dashed edge marks an estimate (speech runs inside the service, and a model that still loads).
+
+The window only looks. It finds every orchestrator on this PC, also one the game started, and
+waits when none runs. Friends in a multiplayer game see each other's memory sizes, models and
+number of jobs, never what the jobs are about.
+
 ## The model store
 
 **The store location is a constant and must not change between experiments:**

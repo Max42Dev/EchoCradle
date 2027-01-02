@@ -55,7 +55,7 @@ from orchestrator.hosts.decision import DecisionInputError
 from orchestrator.hosts.text import ContextLimitError, ImageInputError
 from orchestrator.images import (IMAGE_MEDIA_TYPES, IMAGES_BYTES_LIMIT, ImageError,
                                  inspect_image, text_only, tool_images)
-from orchestrator.multiplayer import Guest, Host
+from orchestrator.multiplayer import FRIENDS_LIMIT, Guest, Host
 from orchestrator.paths import model_store_dir
 from orchestrator.peers import PeerFailed, Peers, Work
 from orchestrator.runtimes import RuntimeCatalog
@@ -78,7 +78,11 @@ KIND_ROLES = {"text": "agentic", "tts": "tts", "stt": "stt", "image": "image",
 SUBJECT_ROLES = {"object": "object_3d", "living": "image_to_3d"}
 ROLES = (*KIND_ROLES.values(), "object_3d")
 #: All that other PCs of a multiplayer game may use: what this one can do, jobs, files.
-FRIEND_PATHS = ("/v1/health/", "/v1/capabilities", "/v1/sessions", "/v1/jobs", "/v1/artifacts")
+FRIEND_PATHS = ("/v1/health/", "/v1/capabilities", "/v1/sessions", "/v1/jobs", "/v1/artifacts",
+                "/v1/inspection")
+INSPECTION_PATH = "/v1/inspection"
+#: A look at this PC's memory is at most this old (it asks the GPU and Windows).
+MACHINE_SECONDS = 2.0
 FRIEND_KINDS = ("text", *VISUAL_KINDS)
 SESSIONS_LIMIT = 16
 PLANS_LIMIT = 32
@@ -217,13 +221,13 @@ def _from_friend(request: Any) -> bool:
     return request.scope.get("friend") is True
 
 
-def _authorize(scope: dict[str, Any], token: str, friend_token: str,
+def _authorize(scope: dict[str, Any], token: str, friend_token: str, inspect_token: str,
                config: ServiceConfig) -> None:
     headers: dict[bytes, list[bytes]] = {}
     for key, value in scope.get("headers", []):
         headers.setdefault(key.lower(), []).append(value)
     auth = headers.get(b"authorization", [])
-    expected = f"Bearer {token}".encode("ascii")
+    accepted = [token, *([inspect_token] if scope["path"] == INSPECTION_PATH else [])]
     if (len(auth) == 1
             and hmac.compare_digest(auth[0], f"Bearer {friend_token}".encode("ascii"))):
         # Another PC of the game; its requests come through that PC's own port number.
@@ -231,7 +235,8 @@ def _authorize(scope: dict[str, Any], token: str, friend_token: str,
             raise ServiceError("FORBIDDEN", "Not for other PCs.", 403)
         scope["friend"] = True
         return
-    if len(auth) != 1 or not hmac.compare_digest(auth[0], expected):
+    if len(auth) != 1 or not any(
+            hmac.compare_digest(auth[0], f"Bearer {one}".encode("ascii")) for one in accepted):
         raise ServiceError("UNAUTHORIZED", "Bearer authentication required.", 401)
     hosts = headers.get(b"host", [])
     try:
@@ -258,16 +263,17 @@ def _authorize(scope: dict[str, Any], token: str, friend_token: str,
 class _BoundaryMiddleware:
     """Authenticate before reading; count chunked bodies before FastAPI parses."""
 
-    def __init__(self, app: Any, token: str, friend_token: str, config: ServiceConfig) -> None:
+    def __init__(self, app: Any, token: str, friend_token: str, inspect_token: str,
+                 config: ServiceConfig) -> None:
         self.app, self.token, self.config = app, token, config
-        self.friend_token = friend_token
+        self.friend_token, self.inspect_token = friend_token, inspect_token
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         try:
-            _authorize(scope, self.token, self.friend_token, self.config)
+            _authorize(scope, self.token, self.friend_token, self.inspect_token, self.config)
             if scope["type"] == "websocket":
                 await self.app(scope, receive, send)
                 return
@@ -378,6 +384,8 @@ class _Job:
     ticket: Any = None
     #: The peer that runs it (or ran it last); ``None``: this PC.
     place: str | None = None
+    #: Another PC of the game sent it.
+    from_friend: bool = False
 
     @property
     def role(self) -> str:
@@ -408,6 +416,11 @@ class _Job:
             "timing": {"queued_ms": _ms(self.queued_at), "started_ms": _ms(self.started_at),
                        "ready_ms": _ms(self.ready_at), "finished_ms": _ms(self.completed)},
         }
+
+
+def _at_work(job: _Job) -> bool:
+    """It occupies a model, also while a cancelled one still comes to its end."""
+    return job.state != "queued" and (job.state not in TERMINAL or job.host_pending)
 
 
 @dataclass
@@ -598,6 +611,11 @@ class _Runtime:
                 thread_name_prefix=name)
             for name in (*ROLES, "decision", "control")
         }
+        #: Looks at this PC and the connected ones for the inspector (they block).
+        self.executors["inspection"] = concurrent.futures.ThreadPoolExecutor(
+            max_workers=FRIENDS_LIMIT + 2, thread_name_prefix="inspection")
+        self._machine_lock = threading.Lock()
+        self._machine: tuple[float, dict[str, Any] | None] = (-math.inf, None)
         self.executors["peers"] = concurrent.futures.ThreadPoolExecutor(
             max_workers=PEER_JOBS, thread_name_prefix="peers")
         self.peers = Peers(pipeline=self._pipeline, changed=self._peers_changed)
@@ -605,6 +623,8 @@ class _Runtime:
         self.multiplayer: Host | Guest | None = None
         #: What friends' orchestrators show to send jobs here (see ``FRIEND_PATHS``).
         self.friend_token = secrets.token_urlsafe(32)
+        #: What the inspector shows; it opens only ``INSPECTION_PATH``.
+        self.inspect_token = secrets.token_urlsafe(32)
         self.plans: dict[str, _Plan] = {}
         self.scheduler: Scheduler | None = None
         self.startup_task: asyncio.Task[Any] | None = None
@@ -1041,7 +1061,8 @@ class _Runtime:
         }
 
     def friend_view(self) -> dict[str, Any]:
-        """The capabilities for another PC: what it can do, nothing about the machine."""
+        """The capabilities for another PC: what it can do. Of the machine it may see only
+        the memory and the models (``friend_inspection``)."""
         full = self.capabilities()
         private = ("reasons", "error", "message")
         def public(entry: dict[str, Any]) -> dict[str, Any]:
@@ -1051,6 +1072,68 @@ class _Runtime:
         return {"service_instance_id": self.instance_id, "protocol_version": PROTOCOL_VERSION,
                 "state": self.state, "probe": {},
                 "kinds": {kind: public(entry) for kind, entry in full["kinds"].items()}}
+
+    # -- inspection (inspector.py) ---------------------------------------------------
+
+    def machine(self) -> dict[str, Any] | None:
+        """This PC's memory and loaded models (blocking); ``None`` until it is ready."""
+        with self._machine_lock:
+            taken, machine = self._machine
+            if time.monotonic() - taken >= MACHINE_SECONDS:
+                look = getattr(self.facade, "inspection", None) if self.state == "ready" else None
+                machine = look() if callable(look) else None
+                self._machine = (time.monotonic(), machine)
+            return machine
+
+    def friend_inspection(self) -> dict[str, Any]:
+        """What the other PCs of a game may see (blocking): sizes, models and how many jobs
+        each runs, never what the jobs are about."""
+        machine = self.machine()
+        running: dict[str, int] = {}
+        for job in list(self.jobs.values()):
+            if job.place is None and _at_work(job):
+                running[job.role] = running.get(job.role, 0) + 1
+        return {"service_instance_id": self.instance_id, "protocol_version": PROTOCOL_VERSION,
+                "state": self.state, "machine": machine, "running": running}
+
+    async def inspection(self) -> dict[str, Any]:
+        """This PC, the connected ones, and the queue from the next job to the last one,
+        followed by what runs."""
+        scheduler, line, peers = self.scheduler, self.multiplayer, self.peers.places()
+        own = self.native_call("inspection", self.friend_inspection)
+        outlook = (self.native_call("inspection", scheduler.outlook)
+                   if scheduler is not None else None)
+        looks = [(peer.name, "friend", peer.inspection) for peer in peers]
+        if isinstance(line, Guest):
+            looks.append(("Host", "host", line.inspection))
+        seen = await asyncio.gather(*(self.native_call("inspection", look)
+                                      for _, _, look in looks))
+        view = {**await own, "places": [
+            {"name": name, "kind": kind, "reachable": answer is not None,
+             "machine": (answer or {}).get("machine"), "running": (answer or {}).get("running", {})}
+            for (name, kind, _), answer in zip(looks, seen, strict=True)]}
+        queue = await outlook if outlook is not None else []
+        now = time.monotonic()
+
+        def entry(job: _Job, expected: str | None) -> dict[str, Any]:
+            queued = job.state == "queued"
+            return {"id": job.id, "kind": job.spec.kind, "role": job.role,
+                    "priority": job.spec.priority, "state": "queued" if queued else "running",
+                    "stopping": job.state in TERMINAL, "from_friend": job.from_friend,
+                    "loading": not queued and job.ready_at is None,
+                    "place": expected if queued else job.place,
+                    "seconds": round(now - (job.queued_at if queued else
+                                            job.started_at or now), 1),
+                    "wait": job.wait if queued else None,
+                    "ref": job.spec.ref, "task": job.spec.task,
+                    "conversation": job.spec.conversation_id,
+                    "spoken": (job.spec.text or "")[:80] if job.spec.kind == "tts" else None}
+
+        waiting = [entry(job, place) for key, place in queue
+                   if (job := self.jobs.get(key)) is not None and job.state == "queued"]
+        running = sorted((job for job in self.jobs.values() if _at_work(job)),
+                         key=lambda job: -(job.started_at or now))
+        return {**view, "jobs": [*waiting, *(entry(job, None) for job in running)]}
 
     def visual_availability(self) -> dict[str, dict[str, Any]]:
         """Visual capability entries by role key (objects: ``object_3d``)."""
@@ -2258,7 +2341,7 @@ def create_app(
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.service = runtime
     app.add_middleware(_BoundaryMiddleware, token=token, friend_token=runtime.friend_token,
-                       config=config)
+                       inspect_token=runtime.inspect_token, config=config)
 
     @app.exception_handler(ServiceError)
     async def service_error(request: Request, exc: ServiceError) -> Any:
@@ -2300,6 +2383,12 @@ def create_app(
     async def capabilities(request: Request) -> dict[str, Any]:
         return runtime.friend_view() if _from_friend(request) else runtime.capabilities()
 
+    @app.get(INSPECTION_PATH)
+    async def inspection(request: Request) -> dict[str, Any]:
+        if _from_friend(request):
+            return await runtime.native_call("inspection", runtime.friend_inspection)
+        return await runtime.inspection()
+
     @app.post("/v1/sessions", status_code=201)
     async def create_session(request: Request) -> dict[str, Any]:
         if runtime.state in ("draining", "stopped"):
@@ -2340,7 +2429,8 @@ def create_app(
         fields(data, {"port", "game_port"}, {"port", "game_port"})
         port, game = integer(data["port"], 0, 65535), integer(data["game_port"], 1, 65535)
         return await runtime.open_multiplayer(lambda: Host(
-            port=port, game_port=game, arrived=runtime.peers.join, left=runtime.peers.leave))
+            port=port, game_port=game, arrived=runtime.peers.join, left=runtime.peers.leave,
+            look=runtime.friend_inspection))
 
     @app.post("/v1/multiplayer/join", status_code=201)
     async def join_game(request: Request) -> dict[str, Any]:
@@ -2376,6 +2466,7 @@ def create_app(
         if _from_friend(request) and not (spec.local_only and spec.kind in FRIEND_KINDS):
             raise ServiceError("FORBIDDEN", "Not for other PCs.", 403)
         job = runtime.submit(spec)
+        job.from_friend = _from_friend(request)
         return runtime.job_snapshot(job)
 
     @app.post("/v1/batches", status_code=202)
@@ -2589,6 +2680,7 @@ def main(argv: list[str] | None = None) -> int:
     listener: socket.socket | None = None
     lock: StoreWriterLock | None = None
     token_file: Path | None = None
+    inspect_file: Path | None = None
     try:
         import uvicorn
 
@@ -2648,6 +2740,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout_keep_alive=5, timeout_graceful_shutdown=5, limit_concurrency=32,
             log_config=logging_config,
         ))
+        inspect_file = service_token.write_inspect_token(port, app.state.service.inspect_token)
         app.state.service.shutdown_callback = lambda: setattr(server, "should_exit", True)
         bootstrap.write(json.dumps({"port": port,
                                     "service_instance_id": app.state.service.instance_id,
@@ -2665,6 +2758,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if token_file:
             token_file.unlink(missing_ok=True)
+        if inspect_file:
+            inspect_file.unlink(missing_ok=True)
         if listener:
             listener.close()
         # Retain an acquired lock if native workers still run; the OS releases

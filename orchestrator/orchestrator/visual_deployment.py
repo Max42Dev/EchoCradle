@@ -104,6 +104,11 @@ class VisualHost:
             return None
         return self.pipeline_id
 
+    @property
+    def pids(self) -> tuple[int, ...]:
+        """The processes whose trees hold the model (see ``usage``)."""
+        return getattr(self.worker, "pids", ())
+
     def availability(self) -> dict[str, Any]:
         """Snapshot only; checks run on the provisioning/inference worker."""
         with self._lock:

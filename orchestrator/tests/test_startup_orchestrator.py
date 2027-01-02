@@ -683,3 +683,28 @@ def test_runtime_publication_is_managed_and_atomic_across_all_archives(tmp_path)
         assert not list(store.root.glob(".staging-*"))
     finally:
         store.close()
+
+def test_inspection_shows_what_the_models_hold_and_may_use(factory, monkeypatch):
+    """The limit is the free memory plus what the models hold, less reserve and margin; a
+    model that only begins to load holds nothing yet."""
+    from orchestrator import orchestrator as module
+    from orchestrator.usage import Usage
+
+    made = factory(pipelines=[pipeline("text-fixture", vram=4), pipeline("ears-fixture", "stt", 0)])
+    made._hosts["agentic"].pids, made._hosts["stt"].pids = (7,), ()
+    for host in made._hosts.values():
+        host.loaded_model_id = "loaded"
+    status = {"loaded": ["agentic"], "loading": ["stt"]}
+    monkeypatch.setattr(made._admission, "status", lambda: status)
+    monkeypatch.setattr(module.usage, "measure", lambda roots: (
+        {"agentic": Usage(3.0, 2.0)} if roots["agentic"] == (7,) else {}))
+    seen = made.inspection()
+    text, ears = seen["models"]
+    assert (text["vram_gib"], text["ram_gib"], text["measured"]) == (3.0, 2.0, True)
+    assert (ears["loading"], ears["measured"]) == (True, False)
+    hardware = made._admission.hardware()
+    device, budget = hardware.devices[0], made.resolved.budget
+    assert seen["vram"]["limit_gib"] == pytest.approx(min(
+        device.total_vram_gib, device.free_vram_gib + 3.0 - budget.safety_margin_gib
+        - budget.unconsumed_game_vram_reserve_gib), abs=0.02)
+    assert seen["ram"]["limit_gib"] <= seen["ram"]["total_gib"]

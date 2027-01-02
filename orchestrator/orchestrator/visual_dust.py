@@ -76,6 +76,11 @@ class DustWorker:
         return self.server.alive
 
     @property
+    def pids(self) -> tuple[int, ...]:
+        builder = self._builder
+        return (*self.server.pids, *(builder.pids if builder is not None else ()))
+
+    @property
     def memory(self) -> dict[str, int]:
         builder = self._builder
         return {f"builder_{key}": value for key, value in (builder.memory if builder else {}).items()}

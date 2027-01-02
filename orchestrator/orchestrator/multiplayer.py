@@ -13,6 +13,7 @@ The first line on a connection says what it is for:
   sends jobs through it to the friend's orchestrator, which accepts them with a token that
   opens nothing but jobs and files (``service.FRIEND_PATHS``).
 * ``game``: from a friend's game to the host's game.
+* ``look``: a friend asks for the host's memory and models (``inspector.py``); one line answers.
 
 Everything behind the connection stays on each PC's own loopback address.
 """
@@ -45,6 +46,8 @@ CONNECT_SECONDS = 10.0
 #: A stranger has this long for the handshake and the first line.
 GREETING_SECONDS = 5.0
 RECONNECT_SECONDS = 2.0
+#: How long the host may take to describe its memory and models.
+LOOK_SECONDS = 4.0
 #: Friends at once, and open connections of all of them together.
 FRIENDS_LIMIT = 7
 CONNECTIONS_LIMIT = 256
@@ -212,12 +215,14 @@ class Host(_Line):
     """The side with the open port."""
 
     def __init__(self, *, port: int, game_port: int,
-                 arrived: Callable[[str, str, str], None], left: Callable[[str], None]) -> None:
+                 arrived: Callable[[str, str, str], None], left: Callable[[str], None],
+                 look: Callable[[], dict[str, Any]]) -> None:
         """``arrived(name, url, token)``: a friend's orchestrator answers at ``url`` (on this
-        PC's loopback address); ``left(name)``. Both run on their own thread."""
+        PC's loopback address); ``left(name)``; ``look()``: what friends may see of this PC's
+        memory and models. All run on their own thread."""
         super().__init__()
         self.code, self.game_port = new_code(), game_port
-        self._arrived, self._left = arrived, left
+        self._arrived, self._left, self._look = arrived, left, look
         self._friends: dict[str, _Friend] = {}
         self._open = 0
         try:
@@ -242,6 +247,8 @@ class Host(_Line):
             elif purpose == "game":
                 await _join((reader, writer),
                             await asyncio.open_connection(LOOPBACK, self.game_port))
+            elif purpose == "look" and identity in self._friends:
+                await _send(writer, **await asyncio.to_thread(self._look))
             elif purpose == "work" and identity in self._friends:
                 used = asyncio.Event()
                 self._friends[identity].spare.put_nowait(((reader, writer), used))
@@ -405,6 +412,22 @@ class Guest(_Line):
             await _join(far, near)
         except OSError:
             await _close(far[1])
+
+    def inspection(self) -> dict[str, Any] | None:
+        """The host's memory and models (blocking); ``None`` when it does not answer."""
+        async def ask() -> dict[str, Any]:
+            far = await self._dial(**{"for": "look"})
+            try:
+                return await _receive(far[0], LOOK_SECONDS)
+            finally:
+                await _close(far[1])
+
+        if not self._connected:
+            return None
+        try:
+            return self._run(asyncio.wait_for(ask(), LOOK_SECONDS), LOOK_SECONDS + 1)
+        except (ServiceError, OSError, TimeoutError):
+            return None
 
     async def _game(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

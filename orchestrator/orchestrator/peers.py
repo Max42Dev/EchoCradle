@@ -45,6 +45,8 @@ POLL_SECONDS = 0.2
 SILENT_SECONDS = 10.0
 #: A job that waits in a peer's queue for this long is given back, if another PC can do it.
 UNSTARTED_SECONDS = 15.0
+#: How long a peer may take to describe its memory and models.
+LOOK_SECONDS = 3.0
 #: Extra time for a tool result that travels to the game and back.
 TOOL_TRAVEL_MS = 2000
 #: No limit of its own for the client: the peer bounds the run time of each job.
@@ -328,6 +330,14 @@ class Peer:
                     log.info("Peer %s does not answer", self.name)
                     self.reachable = False
                     self._changed()
+
+    def inspection(self) -> dict[str, Any] | None:
+        """That PC's memory and models (blocking); ``None`` when it does not answer."""
+        try:
+            return self._link._request("GET", "/v1/inspection", identity=True,
+                                       deadline=time.monotonic() + LOOK_SECONDS)
+        except ServiceClientError:
+            return None
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "service_instance_id": self.instance_id,

@@ -384,6 +384,28 @@ class Scheduler:
                     "away": {name: dict(jobs) for name, jobs in self._away.items()},
                     "restore": list(self._restore), "requeued": list(self.requeued)}
 
+    def outlook(self) -> list[tuple[str, str | None]]:
+        """The queued jobs, next one first, each with the PC that would run it as things are
+        now (``None``: this one). Only ``pump`` decides, when a job can start."""
+        with self._lock:
+            ordered = self._ordered()
+        prices = ({role: self._price(role) for role in {entry.role for entry in ordered}
+                   if self._here(role)} if any(self._places()) else {})
+        waiting: dict[str | None, list[str]] = {}
+        expected = []
+        with self._lock:
+            for entry in ordered:
+                place: Place | None = None
+                offering = self._offering(entry)
+                if offering:
+                    options = [*([None] if self._here(entry.role) else []), *offering]
+                    place = self._soonest(entry, options, prices.get(entry.role, 0.0),
+                                          waiting)[0]
+                name = None if place is None else place.name
+                waiting.setdefault(name, []).append(entry.role)
+                expected.append((entry.key, name))
+        return expected
+
     def start(self) -> None:
         with self._lock:
             if self._thread is None:

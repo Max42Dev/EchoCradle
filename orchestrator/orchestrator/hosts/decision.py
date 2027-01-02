@@ -56,6 +56,12 @@ class DecisionHost:
         server = self._server
         return self._model_id if server is not None and server.alive else None
 
+    @property
+    def pids(self) -> tuple[int, ...]:
+        """The processes whose trees hold the model (see ``usage``)."""
+        server = self._server
+        return server.pids if server is not None else ()
+
     def load(self, model: InstalledModel,
              should_stop: Callable[[], bool] | None = None) -> None:
         if self.loaded_model_id == model.descriptor.id:

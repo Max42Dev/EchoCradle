@@ -217,6 +217,14 @@ class RuntimeAdmission:
                 "evictions": list(self.evictions), "load_seconds": dict(self.load_seconds),
                 "loads": self.loads}
 
+    def hardware(self) -> HardwareSnapshot:
+        """What the PC has free right now (a probe)."""
+        return self._snapshot()
+
+    def estimate(self, role: str) -> tuple[float, float]:
+        """(VRAM, RAM) a loaded ``role`` is expected to hold, in GiB."""
+        return self._share(role, "vram"), self._share(role, "ram")
+
     def pending_ram_gib(self) -> float:
         """RAM that active jobs may still allocate (their remaining workspace)."""
         with self._condition:

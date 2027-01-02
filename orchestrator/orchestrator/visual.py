@@ -655,6 +655,11 @@ class ResidentWorker:
         process = self._process
         return process is not None and process.poll() is None
 
+    @property
+    def pids(self) -> tuple[int, ...]:
+        process = self._process
+        return (process.pid,) if process is not None else ()
+
     @contextmanager
     def using(self) -> Iterator[None]:
         """Held by a job from before its first to after its last ``call``."""

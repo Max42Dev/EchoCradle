@@ -236,6 +236,7 @@ validation/admission, with no download/inference in the request handler.
 | `PUT /v1/sessions/{id}/telemetry` | Bounded timestamped game resource observations; acknowledgements include freshness/unknowns. |
 | `PUT /v1/sessions/{id}/history` | Reconcile bounded plain-data history/delivery/action snapshot using expected revision; idle/reconciling only; 409 on conflict. |
 | `DELETE /v1/sessions/{id}` | Cancel work, close streams, expire runtime context; does not delete Unity's save. |
+| `GET /v1/inspection` | For the inspector window (`orchestrator.inspector`): this PC's memory, limit and loaded models, the same of each connected PC, and the queue with the expected place of each job. Another PC of the game gets only the memory, the models and the number of jobs. |
 | `POST /v1/decide` | System 1: typed questions (choice, yes/no, score) about a short situation, answered at once with probabilities. No job, no queue; the model is always loaded. |
 | `POST /v1/jobs` | Submit bounded typed spec, optional session/turn IDs, seed, deadline and idempotency key; returns job ID/state. |
 | `GET /v1/jobs/{id}` | State, result/artifact IDs, error, revision and selected-model diagnostics. |

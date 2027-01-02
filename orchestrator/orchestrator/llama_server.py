@@ -45,6 +45,11 @@ class LlamaServer:
         process = self._process
         return process is not None and process.poll() is None
 
+    @property
+    def pids(self) -> tuple[int, ...]:
+        process = self._process
+        return (process.pid,) if process is not None else ()
+
     def start(self, *, timeout: float,
               should_stop: Callable[[], bool] | None = None) -> None:
         """Start the server and wait until its model is loaded; ends it on any failure."""

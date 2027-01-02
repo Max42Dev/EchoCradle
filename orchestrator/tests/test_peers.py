@@ -310,7 +310,7 @@ def test_the_host_learns_when_a_friend_comes_back(pair: tuple[Service, Service])
     arrived: list[str] = []
     left: list[str] = []
     first = Host(port=port, game_port=9, arrived=lambda *a: arrived.append(a[0]),
-                 left=left.append)
+                 left=left.append, look=dict)
     guest = Guest(f"127.0.0.1:{port}#{first.code}", name="Anna", service_port=host.port,
                   token="t" * 32)
     try:
@@ -343,3 +343,33 @@ def test_announced_work_is_planned_and_forgotten(pair: tuple[Service, Service]) 
     assert host.http.post(path, json={"tasks": [
         {"ref": "x", "kind": "image_to_3d", "priority": "blocking"}]}).status_code == 422
     assert host.http.post(path, json={"done": ["faces"]}).json()["open"] == 0
+
+
+def test_each_side_sees_the_other_ones_memory_and_models(pair: tuple[Service, Service]) -> None:
+    host, helper = pair
+    job = busy(host)
+    seen = host.http.get("/v1/inspection").json()
+    assert [(one["id"], one["state"], one["place"]) for one in seen["jobs"]] == [
+        (job, "running", None)]
+    friend, = seen["places"]
+    assert (friend["name"], friend["kind"], friend["reachable"]) == (helper.name, "friend", True)
+    assert friend["machine"]["vram"]["total_gib"] == 24.0
+    there, = helper.http.get("/v1/inspection").json()["places"]
+    assert (there["kind"], there["running"]) == ("host", {"agentic": 1})
+    assert there["machine"] == seen["machine"]
+    assert "jobs" not in there
+
+
+def test_the_inspector_token_opens_nothing_else(pair: tuple[Service, Service]) -> None:
+    from orchestrator.inspector import look
+    from orchestrator.service_token import inspectable
+
+    host, _ = pair
+    port, view = look(host.port)
+    assert port == host.port and view["state"] == "ready"
+    token = next(one.token for one in inspectable() if one.port == host.port)
+    with httpx.Client(base_url=f"http://127.0.0.1:{host.port}", trust_env=False,
+                      headers={"Authorization": f"Bearer {token}"}) as http:
+        assert http.get("/v1/inspection").status_code == 200
+        assert http.get("/v1/capabilities").status_code == 401
+        assert http.post("/v1/jobs", json={}).status_code == 401

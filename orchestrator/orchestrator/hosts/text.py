@@ -133,6 +133,12 @@ class TextHost:
         return self._model.descriptor.id if self._model else None
 
     @property
+    def pids(self) -> tuple[int, ...]:
+        """The processes whose trees hold the model (see ``usage``)."""
+        process = self._process
+        return (process.pid,) if process is not None else ()
+
+    @property
     def vision(self) -> bool:
         """True when the loaded model sees images (its catalog entry ships an mmproj)."""
         return self._model is not None and _sees_images(self._model)

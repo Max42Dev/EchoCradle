@@ -92,6 +92,18 @@ class Visuals:
         self._run("animate_3d", mesh, output, **options)
 
 
+def machine() -> dict[str, Any]:
+    """A PC that is as real as the models."""
+    sizes = {"agentic": (12.4, 13.9), "image": (2.2, 1.8), "object_3d": (5.2, 1.4)}
+    names = {"agentic": "qwen4-35b-a3b-ud-q4kxl:cuda", "image": "dreamshaper-8:cuda",
+             "object_3d": "dust-research-v1-4b-q4km:cuda"}
+    return {"gpu": "Stand-in GPU", "vram": {"total_gib": 24.0, "limit_gib": 20.0},
+            "ram": {"total_gib": 32.0, "limit_gib": 24.0},
+            "models": [{"role": role, "model": names[role], "loading": False, "vram_gib": vram,
+                        "ram_gib": ram, "measured": True, "slots": SLOTS.get(role, 1)}
+                       for role, (vram, ram) in sizes.items()]}
+
+
 def main(arguments: list[str]) -> int:
     seconds = 0.5
     if "--seconds" in arguments:
@@ -110,7 +122,7 @@ def main(arguments: list[str]) -> int:
     def load(self: Any) -> dict[str, Any]:
         self.facade = facade(
             stop=lambda: None, regrow=lambda: None, loaded=lambda role: True,
-            price=lambda role: 0.0,
+            price=lambda role: 0.0, inspection=machine,
             text=PlaceholderText(port, seconds),
             resolved=SimpleNamespace(selections=selections, to_dict=lambda: {}),
             capabilities=lambda: {"capabilities": states, "provisioning": {}},

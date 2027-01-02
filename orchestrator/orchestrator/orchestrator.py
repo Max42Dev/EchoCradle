@@ -12,6 +12,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from orchestrator import usage
 from orchestrator.catalog import Catalog, Modality
 from orchestrator.admission import AdmissionError, RuntimeAdmission, Ticket
 from orchestrator.config import (ALWAYS_LOADED, ConfigurationError, OrchestratorConfig,
@@ -24,7 +25,7 @@ from orchestrator.hosts.text import TextHost
 from orchestrator.pipelines import PipelineCatalog
 from orchestrator.probe import ProbeReport, probe
 from orchestrator.provisioning import ProvisioningCoordinator, ProvisioningFailed, asset_adapters
-from orchestrator.resolution import (HardwareSnapshot, hardware_from_report,
+from orchestrator.resolution import (HardwareSnapshot, _budget, hardware_from_report,
                                      resolve_configuration)
 from orchestrator.runtimes import RuntimeCatalog
 from orchestrator.scheduler import INTERACTIVE_ROLES
@@ -454,6 +455,50 @@ class ModelOrchestrator:
         return {**self._admission.status(),
                 "visual": {role: host.resident_status()
                            for role, host in self._visual_hosts.items()}}
+
+    def inspection(self) -> dict[str, Any]:
+        """The PC's memory, the part the models may use, and what each one holds (blocking:
+        it asks the GPU and Windows). For looking at, never for admission.
+
+        The limit is the admission budget without the models themselves: what other programs
+        use, the game's reserve and the safety margin are off it, so it moves with them."""
+        hardware, status = self._admission.hardware(), self._admission.status()
+        loading = set(status["loading"])
+        roles = [*status["loaded"], *status["loading"]]
+        measured = usage.measure({role: tuple(getattr(self._hosts[role], "pids", ()))
+                                  for role in roles})
+        models = []
+        for role in roles:
+            vram, ram = self._admission.estimate(role)
+            found = measured.get(role)
+            if found is not None:
+                ram = found.ram_gib
+                vram = vram if found.vram_gib is None else found.vram_gib
+            pipeline = self.resolved.selections[role]
+            models.append({
+                "role": role, "model": pipeline.id, "loading": role in loading,
+                "vram_gib": round(vram, 2), "ram_gib": round(ram, 2),
+                "measured": found is not None and found.vram_gib is not None,
+                "slots": pipeline.parallel_jobs})
+        budget = self.resolved.budget
+        device = next((d for d in hardware.devices if d.id == budget.device_id), None)
+        # The estimate of a model that only begins to load is not in use yet.
+        holding = [model for model in models if model["measured"] or not model["loading"]]
+        held_vram = sum(model["vram_gib"] for model in holding)
+        held_ram = sum(model["ram_gib"] for model in holding)
+
+        def size(total: float, limit: float) -> dict[str, float]:
+            return {"total_gib": round(total, 2), "limit_gib": round(min(total, max(0, limit)), 2)}
+
+        now = _budget(self.resolved.config, hardware, device)
+        return {
+            "gpu": device.name if device is not None else None,
+            "vram": None if device is None else size(
+                device.total_vram_gib, now.free_vram_gib + held_vram
+                - now.unconsumed_game_vram_reserve_gib - now.safety_margin_gib),
+            "ram": size(hardware.total_ram_gib or hardware.available_ram_gib + held_ram,
+                        now.available_ram_gib + held_ram - now.game_ram_reserve_gib),
+            "models": models}
 
     # -- quick decisions (System 1) ----------------------------------------
 
