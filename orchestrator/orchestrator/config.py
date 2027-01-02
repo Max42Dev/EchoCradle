@@ -23,9 +23,9 @@ CAPABILITIES = ("agentic", "tts", "stt", "decision", "image", "object_3d", "imag
 # reasoning LLM, then 3D/visual generation (needed only for newly entering entities).
 DEFAULT_PRIORITY = ("stt", "tts", "decision", "agentic", "image", "object_3d", "image_to_3d",
                     "animation")
-#: Loaded at the start and never unloaded for another model: a reaction that first waits for
-#: its model is no reaction. Their memory is not offered to any other role.
-ALWAYS_LOADED = frozenset({"decision"})
+#: Once loaded (at their first use), never unloaded for another model: a reaction that first
+#: waits for its model is no reaction. Their memory is never offered to any other role.
+KEPT_LOADED = frozenset({"decision"})
 #: Most jobs of one role that may run at once (a pipeline's ``parallel_jobs``).
 PARALLEL_JOBS_LIMIT = 8
 #: Text requests the loaded text model answers at once. The scheduler keeps the last one
@@ -80,16 +80,12 @@ class ResourceConfig:
 @dataclass(frozen=True)
 class ProvisioningConfig:
     startup_prefetch: bool = True
-    #: Load each selected model into memory in ``priority`` order after startup (no inference).
-    preload: bool = True
-    #: Download and load order (first = earliest).
+    #: Download order (first = earliest). A model is loaded into memory when it is first needed.
     priority: tuple[str, ...] = DEFAULT_PRIORITY
 
     def __post_init__(self) -> None:
         if type(self.startup_prefetch) is not bool:
             raise ConfigurationError("startup_prefetch must be a boolean")
-        if type(self.preload) is not bool:
-            raise ConfigurationError("preload must be a boolean")
         if (not isinstance(self.priority, (list, tuple))
                 or any(not isinstance(v, str) or v not in CAPABILITIES for v in self.priority)
                 or len(set(self.priority)) != len(self.priority)):
@@ -155,7 +151,6 @@ class OrchestratorConfig:
             "pipelines": dict(self.pipelines),
             "provisioning": {
                 "startup_prefetch": self.provisioning.startup_prefetch,
-                "preload": self.provisioning.preload,
                 "priority": list(self.provisioning.priority),
             },
             "storage": {f.name: getattr(self.storage, f.name) for f in fields(StorageConfig)},

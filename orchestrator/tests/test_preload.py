@@ -1,4 +1,4 @@
-"""Background preload: loads into free memory only, never runs inference, never evicts."""
+"""Loads without a job: into free memory only, no inference, no eviction, none at the start."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -81,72 +81,27 @@ def test_demand_still_evicts_when_a_preload_was_skipped(tmp_path):
     assert hosts["agentic"].loaded_model_id is None
 
 
-def test_service_preload_follows_priority_skips_what_does_not_fit_and_logs_timeline():
+def test_a_ready_service_loads_nothing_until_a_model_is_needed():
     import asyncio
-    import time
 
-    from orchestrator.service import _Runtime
+    from test_service_contract import dispose, runtime
 
-    calls: list[str] = []
+    service = runtime()
+    touched: list[str] = []
+    service.facade.preload = lambda role, **_: touched.append(f"load {role}")
+    service.facade.admit = lambda role, **_: touched.append(f"admit {role}")
+    service._load_profile = lambda: {}
+    service.state = "starting"
 
-    class Facade:
-        config = SimpleNamespace(provisioning=SimpleNamespace(
-            priority=("stt", "tts", "agentic", "image")))
-        resolved = SimpleNamespace(selections=dict.fromkeys(("agentic", "stt", "tts", "image")))
+    async def start():
+        service.loop = asyncio.get_running_loop()
+        await service.load_profile()
+        await asyncio.sleep(0.5)  # Several passes of the scheduler.
+        service.scheduler.stop()
 
-        def preload(self, capability, *, should_stop=None, mark=None):
-            calls.append(capability)
-            mark("provisioned")
-            if capability == "tts":
-                raise AdmissionError("tts", code="INSUFFICIENT_RESOURCES")
-            mark("loaded")
-
-    runtime = _Runtime.__new__(_Runtime)  # Only the preload state; no server or store.
-    runtime.facade = Facade()
-    runtime.state = "ready"
-    runtime._t0 = time.monotonic()
-    runtime.timeline = []
-    runtime.preloads = {}
-    runtime.jobs = {}
-    asyncio.run(runtime.preload_all())
-
-    assert calls == ["stt", "tts", "agentic", "image"]
-    assert runtime.preloads["stt"]["state"] == "loaded"
-    assert runtime.preloads["tts"]["state"] == "skipped"
-    assert runtime.preloads["tts"]["reason"] == "INSUFFICIENT_RESOURCES"
-    events = [entry["event"] for entry in runtime.timeline]
-    assert events[0] == "preload_started" and events[-1] == "preload_done"
-    assert "stt.loaded" in events and "tts.skipped" in events
-
-
-def test_preload_of_other_models_waits_until_no_job_needs_the_machine(monkeypatch):
-    import asyncio
-    import time
-
-    import orchestrator.service as service
-
-    monkeypatch.setattr(service, "IDLE_SECONDS", 0.2)
-    calls: list[str] = []
-
-    class Facade:
-        config = SimpleNamespace(provisioning=SimpleNamespace(priority=("stt", "image")))
-        resolved = SimpleNamespace(selections=dict.fromkeys(("stt", "image")))
-
-        def preload(self, capability, *, should_stop=None, mark=None):
-            calls.append(capability)
-
-    runtime = service._Runtime.__new__(service._Runtime)
-    runtime.facade, runtime.state = Facade(), "ready"
-    runtime._t0, runtime.timeline, runtime.preloads = time.monotonic(), [], {}
-    job = SimpleNamespace(state="running", completed=None)  # E.g. its model still loads.
-    runtime.jobs = {"chat": job}
-
-    async def scenario():
-        preload = asyncio.create_task(runtime.preload_all())
-        await asyncio.sleep(0.7)
-        assert calls == ["stt"]  # Interactive models never wait.
-        job.state, job.completed = "succeeded", time.monotonic()
-        await asyncio.wait_for(preload, 5)
-
-    asyncio.run(scenario())
-    assert calls == ["stt", "image"]
+    try:
+        asyncio.run(start())
+        assert service.state == "ready"
+        assert touched == []
+    finally:
+        dispose(service)

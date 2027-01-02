@@ -198,19 +198,17 @@ Health distinctions:
   installing/ready/failed, byte progress and errors. `loaded`/`warm` are separate.
   Dependency-ready does not prove successful inference.
 
-Background preload (`provisioning.preload`, default on): once the service is
-`ready`, each selected model is downloaded if needed and then loaded into memory in
-`provisioning.priority` order (default `stt, tts, agentic, image, object_3d,
-image_to_3d, animation`). Loading runs no inference and never evicts; a model that does not fit
-free memory is skipped (`preloads.<kind>.state = "skipped"`) and loads on demand.
-Models other than the interactive ones (LLM, TTS, STT) wait until no job has been
-queued or running for 5 s, so they never compete for the disk with a model a job
-waits for. The decision model (System 1) is not in this order: it loads at once, beside the
-others, and is never evicted. Strata reads the whole text model from disk at every start (~200 s for Qwen4
-on the 125 MB/s disk of the test machine); a start fails after 600 s.
-`GET /v1/capabilities` returns `startup.timeline` (milestones, seconds since the
-service started) and `startup.preload` (per-model state and stage times); Unity logs
-both as `TIMING` lines in Player.log.
+No model is loaded into memory at the start: each one loads when the first job (for the
+decision model, the first question) needs it, so the game decides the order. This matters for
+the text model: Strata keeps all its experts in RAM only if that much is free when it starts,
+and otherwise reads them from disk during every answer. The first job of a model waits for its
+load (the job's run time starts after it); the first decisions fail with `DECISION_NOT_READY`
+meanwhile. A loaded model stays until another one needs its memory; the decision model is never
+unloaded. Downloads still start with the service, in `provisioning.priority` order. Strata reads
+the whole text model from disk at every load (about 50 s from a fast local disk, 200 s at
+125 MB/s); a load fails after 600 s.
+`GET /v1/capabilities` returns `startup.timeline` (milestones, seconds since the service
+started); Unity logs it as `TIMING` lines in Player.log.
 
 Health/capability reads are snapshots, not download triggers. After eligible
 resolution, startup prefetch and demand share a queue; requests may wait on workers
@@ -237,7 +235,7 @@ validation/admission, with no download/inference in the request handler.
 | `PUT /v1/sessions/{id}/history` | Reconcile bounded plain-data history/delivery/action snapshot using expected revision; idle/reconciling only; 409 on conflict. |
 | `DELETE /v1/sessions/{id}` | Cancel work, close streams, expire runtime context; does not delete Unity's save. |
 | `GET /v1/inspection` | For the inspector window (`orchestrator.inspector`): this PC's memory, limit and loaded models, the same of each connected PC, and the queue with the expected place of each job. Another PC of the game gets only the memory, the models and the number of jobs. |
-| `POST /v1/decide` | System 1: typed questions (choice, yes/no, score) about a short situation, answered at once with probabilities. No job, no queue; the model is always loaded. |
+| `POST /v1/decide` | System 1: typed questions (choice, yes/no, score) about a short situation, answered at once with probabilities. No job, no queue; the first question loads the model. |
 | `POST /v1/jobs` | Submit bounded typed spec, optional session/turn IDs, seed, deadline and idempotency key; returns job ID/state. |
 | `GET /v1/jobs/{id}` | State, result/artifact IDs, error, revision and selected-model diagnostics. |
 | `POST /v1/jobs/{id}/cancel` | Idempotent cancel request; returns logical/host cancellation state. Dependents are cancelled too. |

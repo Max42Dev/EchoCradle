@@ -48,7 +48,7 @@ from uuid import uuid4
 from orchestrator import service_log, service_token
 from orchestrator.admission import AdmissionError
 from orchestrator.catalog import Catalog
-from orchestrator.config import (ALWAYS_LOADED, PARALLEL_JOBS_LIMIT, ConfigurationError,
+from orchestrator.config import (PARALLEL_JOBS_LIMIT, ConfigurationError,
                                  OrchestratorConfig)
 from orchestrator.hosts.base import HostError
 from orchestrator.hosts.decision import DecisionInputError
@@ -59,7 +59,7 @@ from orchestrator.multiplayer import FRIENDS_LIMIT, Guest, Host
 from orchestrator.paths import model_store_dir
 from orchestrator.peers import PeerFailed, Peers, Work
 from orchestrator.runtimes import RuntimeCatalog
-from orchestrator.scheduler import INTERACTIVE_ROLES, Away, Scheduler, Task
+from orchestrator.scheduler import Away, Scheduler, Task
 from orchestrator.service_protocol import (
     ARTIFACT_LIMIT, BATCH_LIMIT, DECISION_QUESTIONS_LIMIT, INPUT_KINDS, JSON_LIMIT,
     MAX_TOKENS_LIMIT, PCM_LIMIT, PRIORITIES, PROTOCOL_VERSION, SITUATION_LIMIT, TERMINAL,
@@ -92,8 +92,6 @@ PLAN_SECONDS = 120.0
 ROLE_KEYS = {"agentic": "text", "animation": "animate_3d"}
 #: Jobs that may run on other PCs at the same time (each waits in a thread of its own).
 PEER_JOBS = 32
-#: Seconds without a job before models nobody asked for are preloaded.
-IDLE_SECONDS = 5.0
 #: Standalone service: a job no client has asked about for this long lost its client
 #: (e.g. a killed game) and is cancelled. Session jobs end with their socket instead.
 ABANDONED_SECONDS = 60.0
@@ -583,10 +581,10 @@ class _Runtime:
         self.state = "starting"
         self._t0 = time.monotonic()
         self.timeline: list[dict[str, Any]] = []
-        self.preloads: dict[str, dict[str, Any]] = {}
-        self.preload_task: asyncio.Task[Any] | None = None
         self.decision_task: asyncio.Task[Any] | None = None
         self.decision_tried = -math.inf
+        #: How the last load of the decision model went.
+        self.decision_load: dict[str, Any] = {"state": "not loaded", "reason": None}
         self.mark("runtime_created")
         self.startup_error: dict[str, Any] | None = None
         self.diagnostics: dict[str, Any] = {"probe": None, "planned": {}, "actual": {}}
@@ -690,68 +688,29 @@ class _Runtime:
             self.timeline.append({"event": event, "t": now, **fields})
         log.info("startup %s t=%.3f %s", event, now, fields or "")
 
-    def _idle(self) -> bool:
-        """No job is queued or running, and the last one ended a moment ago."""
-        return all(job.state in TERMINAL and (
-            job.completed is None or time.monotonic() - job.completed >= IDLE_SECONDS)
-            for job in list(self.jobs.values()))
-
-    async def preload_all(self) -> None:
-        """Load each selected model into memory, in configured order, in the background.
-
-        Downloads come from provisioning (same order). Loading runs no inference and
-        never evicts: a model that does not fit free memory is skipped and loads on demand.
-        Models that are not interactive wait until the service is idle: their load would
-        compete for the disk with one a job waits for, and the scheduler loads the models
-        of queued jobs ahead anyway.
-        """
-        selections = self.facade.resolved.selections
-        order = [c for c in self.facade.config.provisioning.priority
-                 if c in selections and c not in ALWAYS_LOADED]
-        self.mark("preload_started", order=order)
-        for capability in order:
-            while (capability not in INTERACTIVE_ROLES and not self._stopping()
-                   and not self._idle()):
-                await asyncio.sleep(0.5)
-            if self._stopping():
-                break
-            await self._preload(capability)
-        self.mark("preload_done")
-
     def _stopping(self) -> bool:
         return self.state in ("draining", "stopped")
 
-    async def _preload(self, capability: str) -> None:
-        began = time.monotonic()
-        entry: dict[str, Any] = {"state": "loading", "reason": None}
-        self.preloads[capability] = entry
-
-        def mark(stage: str) -> None:
-            entry[stage] = round(time.monotonic() - began, 3)
-            self.mark(f"{capability}.{stage}")
-
-        try:
-            await asyncio.to_thread(self.facade.preload, capability,
-                                    should_stop=self._stopping, mark=mark)
-            entry["state"] = "loaded"
-        except AdmissionError as exc:
-            entry["state"], entry["reason"] = "skipped", exc.code
-        except Exception as exc:  # noqa: BLE001 - one model must not stop the others
-            entry["state"], entry["reason"] = "failed", type(exc).__name__
-        entry["seconds"] = round(time.monotonic() - began, 3)
-        self.mark(f"{capability}.{entry['state']}", reason=entry["reason"])
-
     def load_decisions(self) -> None:
-        """Load the decision model in the background, beside every other load: at the start,
-        and again when a decision finds it missing (it failed, did not fit or died)."""
-        if (self.state != "ready" or "decision" not in self.facade.resolved.selections
-                or (self.decision_task is not None and not self.decision_task.done())
+        """Load the decision model in the background, beside every other load: a decision found
+        it missing (it is the first one, or the model failed, did not fit or died)."""
+        if ((self.decision_task is not None and not self.decision_task.done())
                 or time.monotonic() - self.decision_tried < DECISION_RETRY_SECONDS):
             return
+        self.decision_load = {"state": "loading", "reason": None}
 
         async def load() -> None:
-            await self._preload("decision")
+            try:
+                await asyncio.to_thread(self.facade.preload, "decision",
+                                        should_stop=self._stopping)
+                state, reason = "loaded", None
+            except AdmissionError as exc:
+                state, reason = "skipped", exc.code
+            except Exception as exc:  # noqa: BLE001 - jobs go on without quick decisions
+                state, reason = "failed", type(exc).__name__
+            self.decision_load = {"state": state, "reason": reason}
             self.decision_tried = time.monotonic()
+            log.info("Decision model %s (%s)", state, reason)
 
         self.decision_task = asyncio.create_task(load())
 
@@ -777,11 +736,7 @@ class _Runtime:
             if exc.code != "DECISION_NOT_READY":
                 raise self.service_error(exc) from exc
             self.load_decisions()
-            loading = self.decision_task is not None and not self.decision_task.done()
-            entry = {} if loading else self.preloads.get("decision", {})
-            error = _IntegrationError(exc.code, 503, {
-                "state": "loading" if loading else entry.get("state", "not loaded"),
-                "reason": entry.get("reason")}, retryable=True)
+            error = _IntegrationError(exc.code, 503, dict(self.decision_load), retryable=True)
             cause = exc
         else:
             elapsed = round((time.monotonic() - began) * 1000, 1)
@@ -953,9 +908,6 @@ class _Runtime:
                 self.start_scheduler()
                 self.state = "ready"
                 self.mark("ready")
-                if self.facade.config.provisioning.preload:
-                    self.load_decisions()
-                    self.preload_task = asyncio.create_task(self.preload_all())
         except Exception as exc:
             error = self.service_error(exc, startup=True)
             self.startup_error = error.body()["error"]
@@ -1030,8 +982,7 @@ class _Runtime:
             "config": self.facade.config.to_dict() if self.state == "ready" else None,
             "resolved": self.facade.resolved.to_dict() if self.state == "ready" else None,
             "provisioning": snapshot.get("provisioning", {}),
-            "startup": {"timeline": list(self.timeline),
-                        "preload": {name: dict(entry) for name, entry in self.preloads.items()}},
+            "startup": {"timeline": list(self.timeline)},
             "kinds": kinds, **self.diagnostics,
             "limits": {
                 "sessions": SESSIONS_LIMIT, "queued_active_jobs": ACTIVE_LIMIT,
@@ -2258,8 +2209,6 @@ class _Runtime:
         if self.state in ("draining", "stopped"):
             return
         self.state = "draining"
-        if self.preload_task is not None:
-            self.preload_task.cancel()  # Stops before the next model; a running load is asked to stop.
         for job in list(self.jobs.values()):
             self.cancel_job(job)
         if self.scheduler is not None:

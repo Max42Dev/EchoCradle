@@ -17,7 +17,7 @@ from orchestrator import service as service_module
 from orchestrator.admission import AdmissionError, RuntimeAdmission
 from orchestrator.catalog import Catalog
 from orchestrator.client import ServiceClientError
-from orchestrator.config import ALWAYS_LOADED
+from orchestrator.config import KEPT_LOADED
 from orchestrator.hosts.base import HostError
 from orchestrator.hosts.decision import DecisionHost, DecisionInputError
 from orchestrator.orchestrator import ModelOrchestrator
@@ -212,7 +212,7 @@ def test_nothing_evicts_the_decision_model(tmp_path: Path) -> None:
     admission, hosts = build(tmp_path, {"decision": 3, "agentic": 6, "image": 9}, total=16)
     admission = RuntimeAdmission(admission.resolved, admission.storage, hosts,
                                  admission._snapshot, lambda role: hosts[role].load(),
-                                 pinned=ALWAYS_LOADED)
+                                 pinned=KEPT_LOADED)
     preload(admission, "decision")
     preload(admission, "agentic")
     with admission.use(admission.admit("image")):
@@ -310,7 +310,7 @@ def test_a_missing_model_is_an_immediate_error_and_starts_one_load() -> None:
     def decide(*_: object) -> None:
         raise AdmissionError("decision", code="DECISION_NOT_READY", resource="model")
 
-    def load(role: str, *, should_stop, mark) -> None:
+    def load(role: str, *, should_stop) -> None:
         loads.append(role)
         raise HostError("broken")
 
@@ -321,17 +321,6 @@ def test_a_missing_model_is_an_immediate_error_and_starts_one_load() -> None:
     # It failed a moment ago: no second try yet, and the caller learns why.
     assert second.json()["error"]["details"] == {"state": "failed", "reason": "HostError"}
     assert loads == ["decision"]
-
-
-def test_the_ordinary_preload_leaves_the_decision_model_to_its_own_task() -> None:
-    service = runtime()
-    try:
-        service.facade.resolved.selections.update(decision=None, tts=None)
-        service.facade.preload = lambda role, **_: None
-        asyncio.run(service.preload_all())
-        assert list(service.preloads) == ["tts"]
-    finally:
-        dispose(service)
 
 
 def test_many_decisions_share_one_timeline_row() -> None:

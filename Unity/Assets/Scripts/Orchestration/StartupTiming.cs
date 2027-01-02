@@ -8,12 +8,10 @@ namespace EchoCradle.Orchestration
     /// <summary>
     /// Startup timeline lines in Player.log, prefixed "TIMING". The Unity side stamps its own
     /// milestones; the orchestrator's milestones arrive in its capabilities snapshot
-    /// ("startup.timeline") and are logged here once each, so one log shows both sides.
+    /// ("startup.timeline") and are logged here too, so one log shows both sides.
     /// </summary>
     public static class StartupTiming
     {
-        private static int _serviceEventsLogged;
-
         public static void Mark(string name, string details = null)
         {
             var line = new StringBuilder("TIMING ")
@@ -25,20 +23,19 @@ namespace EchoCradle.Orchestration
             Debug.Log(line.ToString());
         }
 
-        /// <summary>Logs timeline entries the service recorded since the last call.</summary>
+        /// <summary>Logs the milestones of the service's start.</summary>
         public static void LogServiceTimeline(JObject capabilities)
         {
             if (capabilities?["startup"]?["timeline"] is not JArray timeline) return;
-            for (int i = _serviceEventsLogged; i < timeline.Count; i++)
+            foreach (JToken item in timeline)
             {
-                if (timeline[i] is not JObject entry) continue;
+                if (item is not JObject entry) continue;
                 string name = (string)entry["event"] ?? "?";
                 double serviceSeconds = entry["t"]?.Value<double>() ?? 0;
                 entry.Remove("event");
                 entry.Remove("t");
                 Mark("service " + name, "service_t=" + serviceSeconds.ToString("F3") + " " + entry.ToString(Newtonsoft.Json.Formatting.None));
             }
-            _serviceEventsLogged = timeline.Count;
         }
     }
 }

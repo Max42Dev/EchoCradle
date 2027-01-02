@@ -21,7 +21,6 @@ def test_defaults_roundtrip_and_deep_immutability() -> None:
     assert config.storage.min_free_gib == 2
     assert config.storage.evict_unselected
     assert config.provisioning.startup_prefetch
-    assert config.provisioning.preload
     assert config.provisioning.priority == (
         "stt", "tts", "decision", "agentic", "image", "object_3d", "image_to_3d", "animation"
     )

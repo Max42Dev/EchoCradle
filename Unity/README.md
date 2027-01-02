@@ -7,8 +7,8 @@ per-story save slots with older snapshots (load), fullscreen/voice toggles and
 Exit, then the RPG runtime (`Assets/Scripts/Rpg`). The voice interview that sets
 up a new world runs inside it. It is generated on first import if absent.
 
-The orchestrator starts and preloads its models in the background as soon as the
-application opens; the menu shows its status. Closing the application also shuts
+The orchestrator starts in the background as soon as the application opens; the menu
+shows its status. Each model loads when the game first needs it. Closing the application also shuts
 down its owned service.
 
 Every entity is a generated 3D model (DreamShaper → TripoSG), and every humanoid
@@ -267,7 +267,7 @@ returned silent input across three Python capture backends and the original
 interview too; the tablet delivered measurable audio. Tool-calling reliability
 remains model-dependent: the user needed to explicitly encourage tool use.
 
-Player logs include preload status, detected speech onset, captured utterance
+Player logs include the service's start, detected speech onset, captured utterance
 duration and STT result length, but not transcripts or microphone recordings.
 
 Use **Window → General → Test Runner**:

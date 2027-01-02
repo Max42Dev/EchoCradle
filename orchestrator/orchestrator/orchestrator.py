@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterator
 from orchestrator import usage
 from orchestrator.catalog import Catalog, Modality
 from orchestrator.admission import AdmissionError, RuntimeAdmission, Ticket
-from orchestrator.config import (ALWAYS_LOADED, ConfigurationError, OrchestratorConfig,
+from orchestrator.config import (KEPT_LOADED, ConfigurationError, OrchestratorConfig,
                                  config_path as configuration_path, load_configuration)
 from orchestrator.deployment import RuntimeAssets
 from orchestrator.hosts.base import HostError
@@ -213,13 +213,13 @@ class ModelOrchestrator:
         # on their reload, nobody waits on a background worker's.
         self._admission = RuntimeAdmission(self.resolved, self.storage, self._hosts,
                                            snapshot, self._load, retain=INTERACTIVE_ROLES,
-                                           pinned=ALWAYS_LOADED)
+                                           pinned=KEPT_LOADED)
         self._lifecycle = threading.RLock()
         self._stopped = False
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> None:
-        """Nonblocking download prefetch. Loading into memory is ``preload``; never inference."""
+        """Nonblocking download prefetch. A model is loaded into memory at its first use."""
         with self._lifecycle:
             if self._stopped:
                 raise AdmissionError("startup", code="ORCHESTRATOR_STOPPED")
@@ -337,27 +337,24 @@ class ModelOrchestrator:
         with self._admission.request(role) as host:
             yield host
 
-    def preload(self, capability: str | Modality, *, should_stop: Callable[[], bool] | None = None,
-                mark: Callable[[str], None] | None = None) -> None:
+    def preload(self, capability: str | Modality, *,
+                should_stop: Callable[[], bool] | None = None) -> None:
         """Load one selected model into memory without running any inference.
 
         Waits for its download (provisioning), then loads it only if it fits free
         memory. Raises ``AdmissionError`` (memory, unsupported, stopped) or
-        ``ProvisioningFailed`` wrapped as ``AdmissionError``; the caller skips the model.
+        ``ProvisioningFailed`` wrapped as ``AdmissionError``.
         """
         role = self._role(capability)
         try:
             self._provisioned(role).result()
         except ProvisioningFailed as exc:
             raise self._dependency_error(role, exc) from exc
-        if mark is not None:
-            mark("provisioned")
         ticket = self._admission.admit(role, reserve=tuple(self._admission.retain),
                                        preload=True)
         ticket.should_stop = should_stop
         with self._admission.use(ticket):
-            if mark is not None:
-                mark("loaded")
+            pass
 
     def ensure_model(self, capability: str | Modality):
         """Prepare selection only; direct inference must still hold request()."""
@@ -506,7 +503,7 @@ class ModelOrchestrator:
                deadline: float) -> dict[str, dict[str, Any]]:
         """Answer typed questions about a situation until ``deadline`` (monotonic), or raise.
 
-        Takes no admission lane or lock: the model is always loaded and its memory is never
+        Takes no admission lane or lock: the model stays loaded and its memory is never
         given away, so a decision does not wait for loads, evictions or other jobs.
         """
         if self.decision is None:

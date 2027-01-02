@@ -309,35 +309,6 @@ namespace EchoCradle.Rpg
                 vad["nativeDirectory"] = InterviewLaunchOptions.Resolve(projectRoot, (string)vad["nativeDirectory"]);
         }
 
-        /// <summary>
-        /// Logs background model loading as the service reports it. Observation only: nothing
-        /// waits for it, and it stops once the service reports preload_done.
-        /// </summary>
-        private static async Task MonitorBackgroundStartupAsync(OrchestratorClient client, CancellationToken token)
-        {
-            try
-            {
-                for (int tick = 0; tick < 3600 && !token.IsCancellationRequested; tick++)
-                {
-                    JObject caps = await client.CapabilitiesAsync(token);
-                    StartupTiming.LogServiceTimeline(caps);
-                    if (caps?["startup"]?["timeline"] is JArray timeline)
-                    {
-                        foreach (JToken entry in timeline)
-                        {
-                            if ((string)entry["event"] == "preload_done") return;
-                        }
-                    }
-                    await Task.Delay(1000, token);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception error)
-            {
-                Debug.LogWarning("Startup monitor stopped: " + error.Message);
-            }
-        }
-
         private async Task BootstrapOrchestratorAsync()
         {
             _companionStatus = "Connecting to local Model Orchestrator…";
@@ -360,7 +331,7 @@ namespace EchoCradle.Rpg
                     return;
                 }
 
-                // Wait until background startup finishes resolving pipelines & loading TextHost ("ready" state)
+                // Wait until the service has chosen its pipelines ("ready"); models load when first needed.
                 var readyCts = CancellationTokenSource.CreateLinkedTokenSource(_appCts.Token);
                 readyCts.CancelAfter(TimeSpan.FromSeconds(150));
                 JObject caps = null;
@@ -387,7 +358,6 @@ namespace EchoCradle.Rpg
                 _companionReady = true;
                 StartupTiming.Mark("orchestrator-ready");
                 StartupTiming.LogServiceTimeline(caps);
-                _ = MonitorBackgroundStartupAsync(_owner.Client, _appCts.Token);
                 _companionStatus = "Local Model Orchestrator ready (" + (_voiceEnabled ? "Voice + Text" : "Text Mode") + ").";
                 RebuildAgentServices(_owner.Client);
                 string imagePipeline = (string)caps.SelectToken("kinds.image.pipeline_id");
